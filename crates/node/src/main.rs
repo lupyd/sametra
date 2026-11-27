@@ -32,7 +32,9 @@ RUN OPTIONS:
                          --no-relay-all)
   --no-relay-all         keep only what this node follows, mentions and small metadata
                          (default: relay everything)
-  --max-events N         cache size cap               [default: 200000]
+  --max-events N         events held in memory (the hot part of the cache) [default: 200000]
+  --disk-cache SIZE      size limit of the on-disk event cache (e.g. 500M, 2G, 1T), or off to
+                         keep everything in memory and write no events to disk [default: 2G]
   --max-peers N          outbound connections         [default: 8]
   --keep STRATEGY        what to keep when the cache is full: balanced (reputation and use),
                          reputation, popularity or recent [default: balanced]
@@ -98,6 +100,29 @@ fn num<T: std::str::FromStr>(args: &[String], name: &str, d: T) -> T {
         })
         .unwrap_or(d)
 }
+/// A size such as 1048576, 500K, 500M, 2G or 1T (powers of 1024).
+fn parse_size(s: &str) -> Option<u64> {
+    let s = s
+        .trim()
+        .trim_end_matches(['B', 'b'])
+        .trim_end_matches(['i']);
+    let (num, unit) = s.split_at(s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len()));
+    let shift = match unit.to_ascii_uppercase().as_str() {
+        "" => 0,
+        "K" => 10,
+        "M" => 20,
+        "G" => 30,
+        "T" => 40,
+        _ => return None,
+    };
+    let n: f64 = num
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite() && *n >= 0.0)?;
+    Some((n * (1u64 << shift) as f64) as u64)
+}
+
 fn die(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(2)
@@ -325,6 +350,24 @@ fn run(args: &[String]) {
             .collect(),
         relay_all: !args.iter().any(|a| a == "--no-relay-all"),
         max_events: num(args, "--max-events", 200_000usize).max(1000),
+        disk_cache: match opt(args, "--disk-cache") {
+            None => cfg!(feature = "disk").then_some(node::DEFAULT_DISK_CACHE),
+            Some(s) if s == "off" => None,
+            Some(s) => {
+                if !cfg!(feature = "disk") {
+                    die("this build has no disk cache (feature `disk`); use --disk-cache off");
+                }
+                Some(
+                    parse_size(&s)
+                        .unwrap_or_else(|| {
+                            die(&format!(
+                                "--disk-cache: '{s}' is not a size (e.g. 500M, 2G) or off"
+                            ))
+                        })
+                        .max(16 << 20),
+                )
+            }
+        },
         max_peers: num(args, "--max-peers", 8usize),
         keep: opt(args, "--keep")
             .map(|k| k.parse().unwrap_or_else(|e: String| die(&e)))
@@ -402,18 +445,25 @@ fn run(args: &[String]) {
         // QUIC takes the UDP port with the same number (also when port 0 picked one)
         cfg.listen = local.clone();
         let node = node::Node::new(cfg, keys).unwrap_or_else(|e| die(&format!("starting node: {e}")));
-        let cached = node.store.lock().len();
+        let (cached, disk) = {
+            let st = node.store.lock();
+            let disk = match st.disk_usage() {
+                Some((b, l, n)) => format!("{n} events on disk ({} of {} MiB), {} in memory", b >> 20, l >> 20, st.len()),
+                None => format!("{} events, in memory only", st.len()),
+            };
+            (st.len(), disk)
+        };
         let tls = node.cfg.tls_cert.is_some();
         // the banner is for people; with JSON logs the same facts go out as one event
         if !json_logs {
             eprintln!(
-                "sametra node {}\n  identity  {}\n  listening {local} (relay {}, API /api/, UI /)\n  cached    {cached} events",
+                "sametra node {}\n  identity  {}\n  listening {local} (relay {}, API /api/, UI /)\n  cache     {disk}",
                 env!("CARGO_PKG_VERSION"),
                 node.keys.npub(),
                 if tls { "ws:// + wss://" } else { "ws://" },
             );
         }
-        tracing::info!(version = env!("CARGO_PKG_VERSION"), npub = %node.keys.npub(), %local, tls, cached, relay_all = node.cfg.relay_all, "node started");
+        tracing::info!(version = env!("CARGO_PKG_VERSION"), npub = %node.keys.npub(), %local, tls, cached, cache = %disk, relay_all = node.cfg.relay_all, "node started");
         #[cfg(feature = "ipfs")]
         if let Some(c) = ipfs_cfg {
             let ipfs = std::sync::Arc::new(sametra_node::ipfs::Ipfs::new(c).unwrap_or_else(|e| die(&e)));
@@ -504,6 +554,11 @@ mod tests {
         assert_eq!(opts(&args, "--peer"), ["ws://a", "ws://b"]);
         assert_eq!(num(&args, "--max-peers", 8usize), 3);
         assert_eq!(num(&args, "--max-events", 7usize), 7);
+        assert_eq!(parse_size("2G"), Some(2 << 30));
+        assert_eq!(parse_size("500M"), Some(500 << 20));
+        assert_eq!(parse_size("1.5GiB"), Some(3 << 29));
+        assert_eq!(parse_size("4096"), Some(4096));
+        assert_eq!(parse_size("lots"), None);
         assert_eq!(opt(&a(&["--data"]), "--data"), None, "flag without value");
     }
 

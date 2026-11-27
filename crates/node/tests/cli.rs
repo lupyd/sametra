@@ -430,7 +430,7 @@ fn restart_keeps_events_state_and_identity() {
     call(&d.0, port, "follow", json!({"id": id})).unwrap();
     call(&d.0, port, "memory_set", json!({"key": "k", "value": "v"})).unwrap();
     node.interrupt();
-    for f in ["key", "state.pb", "memory.pb", "store/events.pb"] {
+    for f in ["key", "state.pb", "memory.pb", "store/events.db"] {
         assert!(d.0.join(f).exists(), "{f}");
     }
     let (_node, port) = run_node(&d.0, 0, &[]);

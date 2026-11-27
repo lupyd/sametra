@@ -680,6 +680,19 @@ describe('people and mentions', () => {
   });
 });
 
+describe('storage', () => {
+  const panel = () => $$('.panel').find((p) => p.textContent.includes('This node')).textContent;
+  const rest = { profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }), peers: () => ({ peers: [] }) };
+  it('says how much of the disk cache is used, or that everything is in memory', async () => {
+    await mount('/me', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, pinned: 0 }) });
+    await settle();
+    expect(panel()).toContain('Keeps 120000 events, 0 pinned: 1.5 GB of its 2.0 GB disk cache, 2000 events in memory.');
+    await mount('/me', { ...rest, info: () => ({ ...base.info(), events_cached: 50, pinned: 0 }) });
+    await settle();
+    expect(panel()).toContain('Keeps 50 events, 0 pinned, in memory only.');
+  });
+});
+
 describe('embeddings', () => {
   it('the node panel says how standing is measured', async () => {
     await mount('/me', {

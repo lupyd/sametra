@@ -9,6 +9,7 @@ pub use sametra_transport as transport;
 
 pub mod api;
 pub mod body;
+pub mod disk;
 pub mod embed;
 pub mod files;
 pub mod http;

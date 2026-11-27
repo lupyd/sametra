@@ -13,6 +13,13 @@ import { useLoad } from './hooks.js';
 const Err = ({ error }) => error && <p class="err">{error.message}</p>;
 const Loading = () => <p class="muted">Loading…</p>;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// bytes as people read them: 512 KB, 1.4 GB
+export const bytes = (n) => {
+  const u = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${i === 0 ? n : n < 10 ? n.toFixed(1) : Math.round(n)} ${u[i]}`;
+};
 const titleOf = (e) => e.title || e.content.split('\n')[0].slice(0, 120);
 
 function Welcome() {
@@ -317,7 +324,9 @@ function NodePanel() {
   return (
     <div class="panel">
       <h3>This node</h3>
-      <p class="small">Keeps {plural(i.events_cached, 'event', 'events')}, {i.pinned} pinned. Relaying {i.relay_all ? 'everything' : 'only what it follows'}.{i.public_addr && <> Reachable at <code>{i.public_addr}</code>.</>}</p>
+      <p class="small">Keeps {plural(i.events_cached, 'event', 'events')}, {i.pinned} pinned{i.disk_limit
+        ? <>: {bytes(i.disk_bytes)} of its {bytes(i.disk_limit)} disk cache, {plural(i.events_in_memory, 'event', 'events')} in memory</>
+        : <>, in memory only</>}. Relaying {i.relay_all ? 'everything' : 'only what it follows'}.{i.public_addr && <> Reachable at <code>{i.public_addr}</code>.</>}</p>
       <p class="small">{i.embed_model
         ? <>Standing by meaning: {plural(i.vectors, 'post', 'posts')} embedded with <code>{i.embed_model}</code>{i.embed_pending > 0 && <>, {i.embed_pending} waiting</>}.{i.embed_error && <span class="neg"> The service is not answering ({i.embed_error}); the post tree stands in.</span>}</>
         : <span class="muted">Standing by the post tree. Give the node an embeddings service (<code>--embed-api</code>) to carry it across close subjects. <a href="/docs/reputation">How</a></span>}</p>

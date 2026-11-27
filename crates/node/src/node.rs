@@ -21,6 +21,9 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
 
+/// The disk cache's default size limit: 2 GiB.
+pub const DEFAULT_DISK_CACHE: u64 = 2 << 30;
+
 pub struct Config {
     pub listen: String,
     pub data: PathBuf,
@@ -29,7 +32,11 @@ pub struct Config {
     /// Posts whose subtrees a scoped node keeps (`--follow`).
     pub follow: Vec<H32>,
     pub relay_all: bool,
+    /// How many events memory holds (the hot part of the cache).
     pub max_events: usize,
+    /// The disk cache's size limit in bytes; None: everything stays in memory
+    /// and no events are written to disk.
+    pub disk_cache: Option<u64>,
     pub max_peers: usize,
     /// What to forget first when the cache is full.
     pub keep: Keep,
@@ -96,6 +103,7 @@ impl Default for Config {
             follow: vec![],
             relay_all: true,
             max_events: 200_000,
+            disk_cache: cfg!(feature = "disk").then_some(DEFAULT_DISK_CACHE),
             max_peers: 8,
             keep: Keep::Balanced,
             max_age: None,
@@ -256,7 +264,12 @@ impl Node {
             .iter()
             .filter_map(|p| Some(H32(p.as_slice().try_into().ok()?)))
             .collect();
-        let mut store = Store::open(cfg.data.join("store"), pins)?;
+        let storage = crate::store::Storage {
+            dir: cfg.data.join("store"),
+            disk_limit: cfg.disk_cache,
+            hot: cfg.max_events,
+        };
+        let mut store = Store::open(&storage, keys.pubkey, pins)?;
         store.load_popularity(&state.popularity);
         let mut following: BTreeSet<H32> = state
             .following
@@ -608,7 +621,7 @@ impl Node {
             }
             {
                 let st = self.store.lock();
-                vs.retain(|id| st.get(id).is_some());
+                vs.retain(|id| st.holds(id));
             }
             vs.calibrate();
             vs.dirty = false;
@@ -903,11 +916,7 @@ pub fn spawn_background(node: Arc<Node>) {
                         max_age: n.cfg.max_age,
                     };
                     let mut st = n.store.lock();
-                    let k = st.evict(&n.keys.pubkey, &r, |s, e| rank(s, e));
-                    if let Err(e) = st.compact_if_needed(false) {
-                        tracing::warn!(error = %e, "compacting the event log failed");
-                    }
-                    k
+                    st.evict(&r, |s, e| rank(s, e))
                 };
                 if evicted > 0 {
                     *n.model_cache.lock() = None;

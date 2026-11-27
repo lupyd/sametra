@@ -10,11 +10,11 @@ Sametra has no permanent server, so "how long does a post live?" has a precise a
 
 1. events its own identity wrote: **you host your own work for as long as you run a node**,
 2. events **pinned** on it,
-3. small metadata every node needs: profiles, ratings, capabilities, file metadata.
+3. small metadata every node needs: profiles, ratings, capabilities, file metadata, deletions.
 
 ## What it forgets, and in which order
 
-Everything else stays until the node needs room. Each node caps its cache at `--max-events` (200 000 by default). When the cache overflows, the node drops its lowest-ranked events down to 90 % of the cap. How it ranks is its own choice, `--keep`:
+Everything else stays until the node needs room. A node's cache has two parts: memory holds up to `--max-events` events (200 000 by default), and the disk cache holds everything kept, up to `--disk-cache` (2 GiB by default). When memory overflows, its lowest-ranked events leave memory but stay on disk; when the disk cache passes its limit, it forgets its lowest-ranked events (as they ranked when they left memory, minus age) down to 90 % of the limit. With `--disk-cache off` there is only memory, and what leaves it is forgotten. How a node ranks is its own choice, `--keep`:
 
 | strategy | keeps first |
 |---|---|

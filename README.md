@@ -48,7 +48,8 @@ If `web/dist` is missing, the node still builds and serves a page explaining how
                                           │
             ingest: verify sig → interest check → store → gossip + client subscriptions
                                           │
-   store: in-memory indexes (time, top-level topics, refs, replaceable) + append-only protobuf log
+   store: hot part in memory, indexed (time, top-level topics, refs, replaceable),
+          over a size-limited SQLite disk cache (or memory only, --disk-cache off)
    p2p: keeps --max-peers outbound connections from the address book and the Kademlia table
 ```
 
@@ -58,7 +59,7 @@ If `web/dist` is missing, the node still builds and serves a page explaining how
 - **Lookups.** Request-response on `/sametra/req/1`: protobuf `PeerRequest{filters, hops, search_id}` → `PeerResponse{events, error}`. Used to catch up when a peer connects (sync filters since an hour before the newest cached event, at most 5000 events per filter), for fetch/follow/thread lookups (up to 16 peers), and for network searches, forwarded with a hop budget and a search id as loop guard.
 - **Peer discovery.** Start from `--peer` bootstraps (`host:port` or a multiaddr). Identify (`/sametra/id/1`) feeds Kademlia (`/sametra/kad/1.0.0`); `--public ADDR` adds an external address and makes the node a Kademlia server. Every 10 s the node tops up its outbound connections to `--max-peers` from its address book (bootstraps and saved peers, backing off from 15 s to 1 h) and from the Kademlia routing table.
 - **Clients use WebSocket.** The relay on the TCP port serves browsers, agents and tools: binary protobuf frames only (a text message is a protocol error), every `PUBLISH` answered with `OK`, search `REQ`s with `hops` answered locally and then from the network.
-- **Interest scoping.** With the default `relay_all`, a node stores and forwards everything, bounded by `--max-events`. With `--no-relay-all`, it keeps only followed posts and everything under them (one `#e` filter, since every post names its ancestors), its own events, mentions and events addressed to it, plus small global metadata (profiles, ratings, deletions, capabilities, file metadata) and capability jobs.
+- **Interest scoping.** With the default `relay_all`, a node stores and forwards everything, bounded by `--max-events` in memory and `--disk-cache` on disk. With `--no-relay-all`, it keeps only followed posts and everything under them (one `#e` filter, since every post names its ancestors), its own events, mentions and events addressed to it, plus small global metadata (profiles, ratings, deletions, capabilities, file metadata) and capability jobs.
 - **Efficiency.** Signatures are verified only for events not yet known. Ids, keys and signatures are held as fixed-size bytes. Queries use the narrowest index available (ids → `#e` refs → time range). The log is append-only and gets compacted once it is mostly garbage. Each client connection has limits: 32 subscriptions, 256 KiB messages, 200 events/s. The node accepts at most 1024 client connections.
 
 ### Event kinds
@@ -76,7 +77,7 @@ If `web/dist` is missing, the node still builds and serves a page explaining how
 
 ## Retention
 
-Content fades when nodes forget it, never because its author went quiet. A node never forgets its own events, its pins, or small metadata (profiles, ratings, capabilities, file metadata). Everything else stays until the cache passes `--max-events`; then the node drops its lowest-ranked events down to 90 % of the cap, ranked by its own `--keep` strategy:
+Content fades when nodes forget it, never because its author went quiet. A node never forgets its own events, its pins, or small metadata (profiles, ratings, capabilities, file metadata, deletions). Everything else stays until the node needs room: past `--max-events`, the lowest-ranked events leave memory but stay in the disk cache; past `--disk-cache` (2 GiB by default), the disk cache forgets its lowest-ranked events down to 90 % of the limit. With `--disk-cache off` everything stays in memory and what leaves it is forgotten. Ranking is the node's own `--keep` strategy:
 
 - `balanced` (default): `2·standing + ln(1 + popularity + 2·citations) − age in months`, where standing is the post's own score plus its author's standing near it
 - `reputation`: standing first, use breaks ties

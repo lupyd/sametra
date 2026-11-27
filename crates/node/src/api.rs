@@ -244,7 +244,7 @@ fn tree(st: &Store, m: &Model, e: &Ev, depth: usize, budget: &mut usize, cx: &Cx
 }
 
 async fn get_or_fetch(node: &Arc<Node>, id: &H32) -> Option<Ev> {
-    if let Some(e) = node.store.lock().get(id).cloned() {
+    if let Some(e) = node.store.lock().load(id) {
         return Some(e);
     }
     let f = Filter {
@@ -279,7 +279,13 @@ async fn info(node: &Arc<Node>, _: Empty) -> R<InfoResponse> {
         pubkey: node.keys.pubkey.hex(),
         npub: node.keys.npub(),
         name: name_of(&st, &node.keys.pubkey),
-        events_cached: st.len() as u32,
+        events_cached: st
+            .disk_usage()
+            .map(|(_, _, n)| n as u32)
+            .unwrap_or(st.len() as u32),
+        events_in_memory: st.len() as u32,
+        disk_bytes: st.disk_usage().map(|(b, _, _)| b).unwrap_or(0),
+        disk_limit: st.disk_usage().map(|(_, l, _)| l).unwrap_or(0),
         pinned: st.pinned.len() as u32,
         following: node.following.lock().iter().map(H32::hex).collect(),
         relay_all: node.cfg.relay_all,

@@ -197,6 +197,9 @@ message InfoResponse {
   uint32 known_addrs = 21;         // addresses this node knows to try (--peer, saved, announced)
   uint32 retry_in = 22;            // seconds until the next connection attempt (alone: 0 = trying now)
   string dial_error = 23;          // why the last connection attempt failed
+  uint64 disk_bytes = 24;          // what the disk cache takes (about); 0 with no disk cache
+  uint64 disk_limit = 25;          // its size limit; 0: no disk cache, everything in memory
+  uint32 events_in_memory = 26;    // the hot part of events_cached, held in memory
 }
 
 // Follow a post: keep and sync everything under it (matters on scoped nodes).

@@ -935,13 +935,13 @@ async fn answer(node: &Arc<Node>, peer: PeerId, r: pb::PeerRequest) -> pb::PeerR
                 ..f.clone()
             })
             .collect();
-        let st = node.store.lock();
+        let mut st = node.store.lock();
         for (id, _) in close {
-            if let Some(e) = st.get(&id)
-                && rest.iter().any(|f| f.matches(e))
+            if let Some(e) = st.load(&id)
+                && rest.iter().any(|f| f.matches(&e))
                 && seen.insert(e.id)
             {
-                hits.push(e.clone());
+                hits.push(e);
             }
         }
     }
@@ -1230,7 +1230,7 @@ impl Node {
         };
         let work = async {
             // where to look: the post's nearest anchor (itself if we do not hold it yet)
-            let known = self.store.lock().get(&id).cloned();
+            let known = self.store.lock().load(&id);
             let mut fetched = 0;
             let known = match known {
                 Some(e) => Some(e),
