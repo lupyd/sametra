@@ -1,10 +1,8 @@
 // The landing page's globe: a scripted film, replayed. Everything (the land, the
-// nodes, the mesh between them, the networks at work and when each grows, who
-// joins them, the arc of every link) is decided at build time (earth.js). The
-// film is one turn of the globe long, so a network is in front during its turn.
-// The networks are always there; in its turn one grows stronger (brighter,
-// heavier links, more work flowing, new members joining) and it settles back
-// only when it is round the back of the globe. Not interactive: it just turns.
+// nodes, the mesh between them, which groups form where and when, who joins
+// them, the arc of every link) is decided at build time (earth.js). The film is
+// one turn of the globe long, so its hubs face the viewer while they work.
+// Not interactive: it just turns.
 //
 // What is left for the browser is the final rendering: each frame rotates the
 // precomputed points (a few multiply-adds each, no trigonometry, no allocation)
@@ -17,7 +15,6 @@
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const rad = Math.PI / 180;
 const GROW = 900, FADE = 1500, FPS = 30, PULSES = 28;
-const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
 // lon/lat (hundredths of a degree, int16 pairs) -> unit vectors, once
 function units(b64) {
@@ -141,7 +138,6 @@ export function globe(canvas, { avoid, clip } = {}) {
   };
 
   // ---- one frame -------------------------------------------------------------------
-  const bands = [null, null, null, null];
   const draw = (T) => {
     orient(T);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -149,19 +145,15 @@ export function globe(canvas, { avoid, clip } = {}) {
     ctx.drawImage(sphere, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, -ox * dpr, -oy * dpr);
 
-    // land in four bands of depth
-    const s = Math.max(1.5, R / 180);
-    for (let k = 0; k < 4; k++) bands[k] = new Path2D();
+    // land: one even tone, so nothing flickers as it turns
+    const w = Math.max(1.5, R / 180) * 0.8;
+    const ground = new Path2D();
     for (let i = 0; i < land.length; i += 3) {
       const x = land[i], y = land[i + 1], z = land[i + 2];
-      const d = x * c0 + y * c1 + z * c2;
-      if (d <= 0.03) continue;
-      const k = d < 0.3 ? 0 : d < 0.55 ? 1 : d < 0.8 ? 2 : 3;
-      const w = s * (0.65 + 0.12 * k);
-      bands[k].rect(cx + R * (x * e0 + y * e1) - w / 2, cy - R * (x * u0 + y * u1 + z * u2) - w / 2, w, w);
+      if (x * c0 + y * c1 + z * c2 <= 0.03) continue;
+      ground.rect(cx + R * (x * e0 + y * e1) - w / 2, cy - R * (x * u0 + y * u1 + z * u2) - w / 2, w, w);
     }
-    ctx.fillStyle = C.ink;
-    for (let k = 0; k < 4; k++) { ctx.globalAlpha = 0.14 + 0.12 * k; ctx.fill(bands[k]); }
+    ctx.fillStyle = C.ink; ctx.globalAlpha = 0.26; ctx.fill(ground);
 
     // nodes, projected
     for (let i = 0, k = 0; i < N; i++, k += 3) {
@@ -205,22 +197,21 @@ export function globe(canvas, { avoid, clip } = {}) {
     }
     ctx.fillStyle = C.acc; ctx.globalAlpha = 0.75; ctx.fill(gossip);
 
-    // the networks: always there; in its turn one grows stronger
+    // groups at work
     const tau = T % S.period;
     const busy = new Map();
     ctx.lineCap = 'round';
     for (const g of groups) {
       const age = (tau - g.s + S.period) % S.period;
-      const grown = age < g.r; // its turn has come, and it is not yet round the back
-      const str = !grown ? 0 : age < g.d ? ease(age / (g.d * 0.7)) : 1;
+      if (age >= g.d) { g.now = null; continue; }
+      const alpha = Math.min(1, age / 500) * (age > g.d - FADE ? Math.max(0, (g.d - age) / FADE) : 1);
       const color = C.hues[g.h];
       const spokes = new Path2D(), ties = new Path2D(), work = new Path2D();
       let joined = 1;
       for (const l of g.links) {
-        const since = l.at < 0 ? Infinity : grown ? age - l.at : -1;
+        const since = age - l.at;
         if (since < 0) continue;
         const last = l.n - 1;
-        // a new member's link draws itself in; the rest are already there
         const head = Math.min(1, since / GROW) * last;
         const path = l.b === g.hub ? spokes : ties;
         let pen = false;
@@ -239,23 +230,19 @@ export function globe(canvas, { avoid, clip } = {}) {
         if (head < last) continue;
         if (l.b === g.hub) joined++;
         for (const nd of [l.a, l.b]) { let gs = busy.get(nd); if (!gs) busy.set(nd, (gs = [])); if (!gs.includes(g)) gs.push(g); }
-        // work on its way to the hub, faster as the network grows stronger
-        const t = ((T * (1 + str)) / (1600 + l.d * 900) + l.seed) % 1;
+        // a contribution on its way
+        const t = (since / (1600 + l.d * 900) + l.seed) % 1;
         const j = Math.min(last - 1, Math.floor(t * last)), f = t * last - j;
         if (l.ok[j]) {
           const x = l.xs[j] + (l.xs[j + 1] - l.xs[j]) * f, y = l.ys[j] + (l.ys[j + 1] - l.ys[j]) * f;
-          const r = 1.6 + 0.8 * str;
-          work.moveTo(x + r, y); work.arc(x, y, r, 0, 2 * Math.PI);
+          work.moveTo(x + 2.3, y); work.arc(x, y, 2.3, 0, 2 * Math.PI);
         }
       }
-      const wide = Math.max(1.3, R / 320);
       ctx.strokeStyle = color; ctx.fillStyle = color;
-      ctx.globalAlpha = 0.28 + 0.5 * str; ctx.lineWidth = wide * (0.75 + 0.6 * str); ctx.stroke(spokes);
-      ctx.globalAlpha = 0.16 + 0.32 * str; ctx.lineWidth = 0.9; ctx.stroke(ties);
-      ctx.globalAlpha = 0.45 + 0.55 * str; ctx.fill(work);
-      // the label shows during the turn
-      const label = age < g.d ? Math.min(1, age / 500) * (age > g.d - FADE ? Math.max(0, (g.d - age) / FADE) : 1) : 0;
-      g.now = { str, label, joined, color };
+      ctx.globalAlpha = 0.7 * alpha; ctx.lineWidth = Math.max(1.3, R / 320); ctx.stroke(spokes);
+      ctx.globalAlpha = 0.45 * alpha; ctx.lineWidth = 0.9; ctx.stroke(ties);
+      ctx.globalAlpha = alpha; ctx.fill(work);
+      g.now = { alpha, joined, color };
     }
 
     // working nodes: a ring with a segment for each group
@@ -269,7 +256,7 @@ export function globe(canvas, { avoid, clip } = {}) {
       const seg = (2 * Math.PI) / gs.length, gap = gs.length > 1 ? 0.45 : 0;
       const ring = r + 2.6 + Math.min(gs.length, 4) * 0.5;
       gs.forEach((g, i) => {
-        ctx.globalAlpha = 0.35 + 0.65 * g.now.str; ctx.strokeStyle = g.now.color;
+        ctx.globalAlpha = g.now.alpha; ctx.strokeStyle = g.now.color;
         const a0 = -Math.PI / 2 + i * seg + gap / 2;
         ctx.beginPath(); ctx.arc(x, y, ring, a0, a0 + seg - gap); ctx.stroke();
       });
@@ -281,7 +268,7 @@ export function globe(canvas, { avoid, clip } = {}) {
     ctx.textAlign = 'left'; ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = C.bg;
     const placed = [];
     for (const g of groups) {
-      if (!g.now.label || nz[g.hub] <= 0.1) { g.spot = -1; continue; }
+      if (!g.now || nz[g.hub] <= 0.1) { g.spot = -1; continue; }
       const x = nx[g.hub], y = ny[g.hub], w = g.w;
       const spots = [[x + 14, y - 4], [x - 14 - w, y - 4], [x - w / 2, y + 24], [x - w / 2, y - 30]];
       const free = ([sx, sy]) =>
@@ -291,7 +278,7 @@ export function globe(canvas, { avoid, clip } = {}) {
       if (g.spot < 0) continue;
       const [tx, ty] = spots[g.spot];
       placed.push({ x: tx, y: ty - 14, w });
-      ctx.globalAlpha = g.now.label;
+      ctx.globalAlpha = g.now.alpha;
       ctx.font = tf;
       ctx.strokeText(g.t, tx, ty); ctx.fillStyle = C.ink; ctx.fillText(g.t, tx, ty);
       ctx.font = sf;
