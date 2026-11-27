@@ -1,5 +1,6 @@
 target/
 web/node_modules/
 web/dist/
+web/dist-site/
 web/.astro/
 web/src/lib/proto/

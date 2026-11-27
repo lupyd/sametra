@@ -7,7 +7,8 @@
     "dev": "pnpm proto && astro dev",
     "build": "pnpm proto && astro build",
     "preview": "astro preview",
-    "test": "pnpm proto && vitest run"
+    "test": "pnpm proto && vitest run",
+    "build:site": "pnpm proto && SAMETRA_SITE=1 astro build"
   },
   "dependencies": {
     "@astrojs/preact": "6.1.6",
