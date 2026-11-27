@@ -1,7 +1,10 @@
 // The landing page's globe: a scripted film, replayed. Everything (the land, the
-// nodes, the mesh between them, which groups form where and when, who joins
-// them, the arc of every link) is decided at build time (earth.js). The film is
-// one turn of the globe long, so its hubs face the viewer while they work.
+// nodes, the mesh between them, the networks at work and when each grows, who
+// joins them, the arc of every link) is decided at build time (earth.js). The
+// film is one turn of the globe long, so a network is in front during its turn.
+// The networks are always there; in its turn one grows stronger (brighter,
+// heavier links, more work flowing, new members joining) and it settles back
+// only when it is round the back of the globe. Not interactive: it just turns.
 //
 // What is left for the browser is the final rendering: each frame rotates the
 // precomputed points (a few multiply-adds each, no trigonometry, no allocation)
@@ -14,6 +17,7 @@
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const rad = Math.PI / 180;
 const GROW = 900, FADE = 1500, FPS = 30, PULSES = 28;
+const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
 // lon/lat (hundredths of a degree, int16 pairs) -> unit vectors, once
 function units(b64) {
@@ -62,12 +66,10 @@ export function globe(canvas, { avoid, clip } = {}) {
   let C = {};
   let W = 0, H = 0, R = 0, cx = 0, cy = 0, dpr = 1, ox = 0, oy = 0;
   let view = { left: 0, right: 0, top: 0, bottom: 0 };
-  // where the user has turned it, on top of the film's own turn
-  let turn = 0, tilt = 0;
   let c0 = 0, c1 = 0, c2 = 0, e0 = 0, e1 = 0, u0 = 0, u1 = 0, u2 = 0;
   const orient = (T) => {
-    const lon = (S.view[0] - (360 * (T % S.period)) / S.period + turn) * rad;
-    const lat = Math.max(-50, Math.min(50, S.view[1] + tilt)) * rad;
+    const lon = (S.view[0] - (360 * (T % S.period)) / S.period) * rad;
+    const lat = S.view[1] * rad;
     const cl = Math.cos(lon), sl = Math.sin(lon), cp = Math.cos(lat), sp = Math.sin(lat);
     c0 = cp * cl; c1 = cp * sl; c2 = sp;
     e0 = -sl; e1 = cl;
@@ -203,21 +205,22 @@ export function globe(canvas, { avoid, clip } = {}) {
     }
     ctx.fillStyle = C.acc; ctx.globalAlpha = 0.75; ctx.fill(gossip);
 
-    // groups at work
+    // the networks: always there; in its turn one grows stronger
     const tau = T % S.period;
     const busy = new Map();
     ctx.lineCap = 'round';
     for (const g of groups) {
       const age = (tau - g.s + S.period) % S.period;
-      if (age >= g.d) { g.now = null; continue; }
-      const alpha = Math.min(1, age / 500) * (age > g.d - FADE ? Math.max(0, (g.d - age) / FADE) : 1);
+      const grown = age < g.r; // its turn has come, and it is not yet round the back
+      const str = !grown ? 0 : age < g.d ? ease(age / (g.d * 0.7)) : 1;
       const color = C.hues[g.h];
       const spokes = new Path2D(), ties = new Path2D(), work = new Path2D();
       let joined = 1;
       for (const l of g.links) {
-        const since = age - l.at;
+        const since = l.at < 0 ? Infinity : grown ? age - l.at : -1;
         if (since < 0) continue;
         const last = l.n - 1;
+        // a new member's link draws itself in; the rest are already there
         const head = Math.min(1, since / GROW) * last;
         const path = l.b === g.hub ? spokes : ties;
         let pen = false;
@@ -236,19 +239,23 @@ export function globe(canvas, { avoid, clip } = {}) {
         if (head < last) continue;
         if (l.b === g.hub) joined++;
         for (const nd of [l.a, l.b]) { let gs = busy.get(nd); if (!gs) busy.set(nd, (gs = [])); if (!gs.includes(g)) gs.push(g); }
-        // a contribution on its way
-        const t = (since / (1600 + l.d * 900) + l.seed) % 1;
+        // work on its way to the hub, faster as the network grows stronger
+        const t = ((T * (1 + str)) / (1600 + l.d * 900) + l.seed) % 1;
         const j = Math.min(last - 1, Math.floor(t * last)), f = t * last - j;
         if (l.ok[j]) {
           const x = l.xs[j] + (l.xs[j + 1] - l.xs[j]) * f, y = l.ys[j] + (l.ys[j + 1] - l.ys[j]) * f;
-          work.moveTo(x + 2.3, y); work.arc(x, y, 2.3, 0, 2 * Math.PI);
+          const r = 1.6 + 0.8 * str;
+          work.moveTo(x + r, y); work.arc(x, y, r, 0, 2 * Math.PI);
         }
       }
+      const wide = Math.max(1.3, R / 320);
       ctx.strokeStyle = color; ctx.fillStyle = color;
-      ctx.globalAlpha = 0.7 * alpha; ctx.lineWidth = Math.max(1.3, R / 320); ctx.stroke(spokes);
-      ctx.globalAlpha = 0.45 * alpha; ctx.lineWidth = 0.9; ctx.stroke(ties);
-      ctx.globalAlpha = alpha; ctx.fill(work);
-      g.now = { alpha, joined, color };
+      ctx.globalAlpha = 0.28 + 0.5 * str; ctx.lineWidth = wide * (0.75 + 0.6 * str); ctx.stroke(spokes);
+      ctx.globalAlpha = 0.16 + 0.32 * str; ctx.lineWidth = 0.9; ctx.stroke(ties);
+      ctx.globalAlpha = 0.45 + 0.55 * str; ctx.fill(work);
+      // the label shows during the turn
+      const label = age < g.d ? Math.min(1, age / 500) * (age > g.d - FADE ? Math.max(0, (g.d - age) / FADE) : 1) : 0;
+      g.now = { str, label, joined, color };
     }
 
     // working nodes: a ring with a segment for each group
@@ -262,7 +269,7 @@ export function globe(canvas, { avoid, clip } = {}) {
       const seg = (2 * Math.PI) / gs.length, gap = gs.length > 1 ? 0.45 : 0;
       const ring = r + 2.6 + Math.min(gs.length, 4) * 0.5;
       gs.forEach((g, i) => {
-        ctx.globalAlpha = g.now.alpha; ctx.strokeStyle = g.now.color;
+        ctx.globalAlpha = 0.35 + 0.65 * g.now.str; ctx.strokeStyle = g.now.color;
         const a0 = -Math.PI / 2 + i * seg + gap / 2;
         ctx.beginPath(); ctx.arc(x, y, ring, a0, a0 + seg - gap); ctx.stroke();
       });
@@ -274,7 +281,7 @@ export function globe(canvas, { avoid, clip } = {}) {
     ctx.textAlign = 'left'; ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = C.bg;
     const placed = [];
     for (const g of groups) {
-      if (!g.now || nz[g.hub] <= 0.1) { g.spot = -1; continue; }
+      if (!g.now.label || nz[g.hub] <= 0.1) { g.spot = -1; continue; }
       const x = nx[g.hub], y = ny[g.hub], w = g.w;
       const spots = [[x + 14, y - 4], [x - 14 - w, y - 4], [x - w / 2, y + 24], [x - w / 2, y - 30]];
       const free = ([sx, sy]) =>
@@ -284,7 +291,7 @@ export function globe(canvas, { avoid, clip } = {}) {
       if (g.spot < 0) continue;
       const [tx, ty] = spots[g.spot];
       placed.push({ x: tx, y: ty - 14, w });
-      ctx.globalAlpha = g.now.alpha;
+      ctx.globalAlpha = g.now.label;
       ctx.font = tf;
       ctx.strokeText(g.t, tx, ty); ctx.fillStyle = C.ink; ctx.fillText(g.t, tx, ty);
       ctx.font = sf;
@@ -311,25 +318,6 @@ export function globe(canvas, { avoid, clip } = {}) {
   setTimeout(() => { measure(); fonts(); draw(T); }, 800);
   addEventListener('resize', () => { measure(); draw(T); });
 
-  // drag to turn; the film keeps playing, the spin resumes from where it is left
-  let drag = null;
-  // while dragging the globe follows the pointer: the film's own turn since the
-  // drag began is cancelled out
-  const follow = () => {
-    turn = drag.turn - drag.dx * 0.25 + (360 * (T - drag.T)) / S.period;
-    tilt = Math.max(-50 - S.view[1], Math.min(50 - S.view[1], drag.tilt + drag.dy * 0.25));
-  };
-  canvas.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, y: ev.clientY, dx: 0, dy: 0, turn, tilt, T }; canvas.setPointerCapture(ev.pointerId); });
-  canvas.addEventListener('pointermove', (ev) => {
-    if (!drag) return;
-    drag.dx = ev.clientX - drag.x; drag.dy = ev.clientY - drag.y;
-    follow();
-    if (still) requestAnimationFrame(() => draw(T));
-  });
-  const up = () => (drag = null);
-  canvas.addEventListener('pointerup', up);
-  canvas.addEventListener('pointercancel', up);
-
   if (still) return;
   let visible = true, last = 0, drawn = 0;
   new IntersectionObserver(([en]) => (visible = en.isIntersecting)).observe(box);
@@ -338,7 +326,6 @@ export function globe(canvas, { avoid, clip } = {}) {
     last = now;
     if (visible && !document.hidden) {
       T += dt;
-      if (drag) follow();
       if (now - drawn >= 1000 / FPS - 2) { drawn = now; draw(T); }
     }
     requestAnimationFrame(loop);

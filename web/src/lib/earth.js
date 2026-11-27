@@ -5,14 +5,16 @@
 //   via world-atlas), as base64 int16 pairs (lon, lat in hundredths of a degree);
 // - nodes: places on every inhabited continent and one land point in ten;
 // - the mesh: each node linked to its three nearest within ~1700 km;
-// - a loop of groups: each one problem, a hub, members (mostly near, some far,
-//   many in several groups at once), links between them, and when each forms,
-//   joins and dissolves. Hubs of groups that overlap in time are kept apart.
+// - the groups: networks already at work on a problem each, a hub and members
+//   (mostly near, some far, many in several groups at once) with links between
+//   them. In its turn a group grows stronger: new members join, its links carry
+//   more. Hubs of groups whose turns overlap are kept apart.
 // - every link's great-circle arc, as points (same int16 encoding).
 //
 // The film lasts exactly one turn of the globe, so where everything is on the
-// sphere at any moment is known here: each hub is picked to face the viewer
-// for its group's whole life, starting clear of the text on the left.
+// sphere at any moment is known here: each hub is picked to face the viewer for
+// its group's turn, starting clear of the text on the left, and each group
+// settles back to how it began only once its hub has gone round the back.
 //
 // Seeded, so every build draws the same film. A demo, not live data.
 import { geoContains, geoDistance, geoInterpolate } from 'd3-geo';
@@ -147,13 +149,18 @@ function build() {
     const fits = (i) => depth(nodes[i], s) > 0.45 && dot(nodes[i].v, start.e) > -0.3 && dot(nodes[i].v, start.e) < 0.25 && depth(nodes[i], s + d) > 0.3 && Math.abs(dot(nodes[i].v, start.u)) < 0.7;
     let hubs = nodes.map((n, i) => i).filter((i) => nodes[i].named && fits(i));
     if (!hubs.length) hubs = nodes.map((n, i) => i).filter(fits); // over the ocean-heavy side: any node
+    if (!hubs.length) {
+      // nothing fits: the node that stays most in front
+      const front = (i) => Math.min(depth(nodes[i], s), depth(nodes[i], s + d));
+      hubs = [nodes.reduce((b, n, i) => (front(i) > front(b) ? i : b), 0)];
+    }
     const free = hubs.filter((h) => now.every((o) => o.hub !== h && geoDistance(nodes[o.hub].p, nodes[h].p) > 0.45));
     const hub = (free.length ? free : hubs)[(rand() * (free.length || hubs.length)) | 0];
     const pool = nodes.map((n, i) => i).filter((i) => i !== hub && depth(nodes[i], s + 500) > 0.1 && depth(nodes[i], s + d / 2) > 0.15);
     const near = pool.filter((i) => geoDistance(nodes[i].p, nodes[hub].p) < 0.55);
     const busy = new Set(now.flatMap((o) => [o.hub, ...o.m]));
     const region = pool.filter((i) => busy.has(i) && geoDistance(nodes[i].p, nodes[hub].p) < 1.0);
-    const count = 5 + ((rand() * 6) | 0);
+    const count = 6 + ((rand() * 6) | 0);
     const m = [];
     for (let tries = 0; m.length < count && tries < 80; tries++) {
       const r = rand();
@@ -164,9 +171,12 @@ function build() {
     const ties = [];
     m.forEach((x, i) => { if (i > 0 && rand() < 0.45) ties.push([x, m[(rand() * i) | 0]]); });
     const [t, f] = PROBLEMS[(g * 7 + 3) % PROBLEMS.length];
-    // links: each member to the hub, joining one after another, and the ties
-    // between members; [from, to, joins at (ms into the group), arc offset, arc points]
+    // links: each member to the hub, and ties between members; [from, to, joins
+    // at (ms into the group's turn; -1: there from the start), arc offset, arc points].
+    // Most members are there already; the rest join during the turn
     const links = [];
+    const k0 = Math.ceil(m.length * 0.6);
+    const joins = m.map((x, k) => (k < k0 ? -1 : Math.round(d * 0.12 + ((k - k0) * d * 0.5) / Math.max(1, m.length - k0))));
     const link = (a, b, at) => {
       const pa = nodes[a].p, pb = nodes[b].p;
       const steps = Math.max(4, Math.round(geoDistance(pa, pb) * 14));
@@ -174,9 +184,15 @@ function build() {
       links.push([a, b, at, arcs.length / 2, steps + 1]);
       for (let j = 0; j <= steps; j++) { const [lon, lat] = f(j / steps); arcs.push(Math.round(lon * 100), Math.round(lat * 100)); }
     };
-    m.forEach((x, k) => link(x, hub, 250 + k * 320));
-    for (const [x, y] of ties) link(x, y, 250 + m.indexOf(x) * 320 + 200);
-    groups.push({ t, f, h: g % 6, hub, m, links, s, d });
+    m.forEach((x, k) => link(x, hub, joins[k]));
+    for (const [x, y] of ties) {
+      const at = Math.max(joins[m.indexOf(x)], joins[m.indexOf(y)]);
+      link(x, y, at < 0 ? -1 : at + 400);
+    }
+    // when the hub is round the back, the group quietly returns to how it began
+    let r = d;
+    while (r < PERIOD - 1000 && depth(nodes[hub], s + r) > -0.1) r += 250;
+    groups.push({ t, f, h: g % 6, hub, m, links, s, d, r });
   }
 
   const ints = dots.flatMap(([lon, lat]) => [Math.round(lon * 100), Math.round(lat * 100)]);
