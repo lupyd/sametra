@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as P from '../src/lib/proto/sametra.ts';
-import { TOOLS, call } from '../src/lib/api.js';
+import { Offline, TOOLS, call, reachable } from '../src/lib/api.js';
 import { decode, encode, fakeNode } from './fake-node.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -30,8 +30,22 @@ describe('call()', () => {
   });
 
   it('falls back to the HTTP status when the error body is not protobuf', async () => {
-    globalThis.fetch = async () => new Response(new Uint8Array([0xff, 0xff, 0xff]), { status: 502 });
-    await expect(call('info')).rejects.toThrow('HTTP 502');
+    globalThis.fetch = async () => new Response(new Uint8Array([0xff, 0xff, 0xff]), { status: 500 });
+    await expect(call('info')).rejects.toThrow('HTTP 500');
+  });
+
+  it('tells an unreachable node from a node that answers with an error', async () => {
+    globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    await expect(call('info')).rejects.toBeInstanceOf(Offline);
+    expect(reachable.value).toBe(false);
+    // a proxy answering for a node that is not there
+    globalThis.fetch = async () => new Response('Bad Gateway', { status: 502, headers: { 'content-type': 'text/html' } });
+    await expect(call('info')).rejects.toBeInstanceOf(Offline);
+    // the node itself refusing is not being offline
+    fakeNode({ rate: () => new Error('score must be in -10..10') });
+    const e = await call('rate', { score: 50 }).catch((e) => e);
+    expect(e).not.toBeInstanceOf(Offline);
+    expect(reachable.value).toBe(true);
   });
 
   it('round-trips nested messages', async () => {

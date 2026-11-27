@@ -33,7 +33,7 @@ description: How one small node serves people, agents and other nodes, and how n
 <figcaption>Green links carry events both ways; the dashed link is every new event going back out, to its gossip topics and to the clients subscribed to it. Grey links are requests.</figcaption>
 </figure>
 
-A node is a single Rust binary built on `tokio`, with a hand-rolled HTTP/1.1 reader instead of a web framework. That keeps the binary around 3.5 MB with TLS and the web app and these docs embedded (2 MB without TLS), and an idle node around 5 MB of memory.
+A node is a single Rust binary built on `tokio`, with a hand-rolled HTTP/1.1 reader instead of a web framework. With libp2p, tantivy, TLS, and the web app and these docs embedded, the release binary is about 25 MB (stripped, x86-64).
 
 ## One port number for nodes and clients
 
@@ -119,9 +119,20 @@ A node that stores an event new to it publishes it on every other topic the even
 
 1. You give at least one `--peer` to bootstrap: `host:port` (QUIC on that UDP port) or a multiaddr such as `/ip4/1.2.3.4/udp/42424/quic-v1/p2p/<peer id>`.
 2. Connected nodes tell each other their addresses and protocols (libp2p identify, `/sametra/id/1`), which feeds a [Kademlia](https://docs.libp2p.io/concepts/discovery-routing/kaddht/) routing table (`/sametra/kad/1.0.0`). A node started with `--public ADDR` announces that address and answers Kademlia queries, so others learn about it; a node without it only uses the table, since nobody could dial it anyway.
-3. Every 10 seconds the node tops up its outbound connections to `--max-peers` (default 8): first from its address book (the bootstrap peers and the addresses saved from earlier runs), then from peers in its Kademlia routing table. A failing address backs off exponentially, from 15 seconds up to an hour.
+3. Every 5 seconds the node tops up its outbound connections to `--max-peers` (default 8): first from its address book, then from peers in its Kademlia routing table. The address book holds the `--peer` addresses, those saved from earlier runs, and the public addresses that DHT peers announce, so a node can find them again later.
 
 The address book is saved with the node's state, minus addresses that failed eight times in a row, so a restarted node reconnects without its bootstrap peer.
+
+### When connections drop
+
+Connections drop: a peer restarts, a laptop sleeps, a network changes. The node repairs this on its own:
+
+- **Retrying.** An address that fails is retried after 4 seconds, then 8, 16 and so on, up to 5 minutes for a `--peer` address (never given up) and an hour for others (forgotten after eight failures in a row).
+- **Losing the last peer.** The node is then *alone*. It retries every address it knows at once, and keeps backing off to at most a minute between tries, so it notices quickly when the network is reachable again.
+- **Coming back.** On the first connection after being alone, the node refreshes its Kademlia routing table and announces again which trees, words and meanings it holds. Every new connection also reconciles what each side missed (Negentropy, as on any connection), so posts written while apart, on either side, cross over.
+- **Saying goodbye.** A node that shuts down closes its connections, so its peers notice at once instead of after a timeout.
+
+Meanwhile nothing is lost: you can read what your node holds and post; posts are kept and go out when it reconnects. `info` reports the state (`peers`, `alone_since`, `known_addrs`, `retry_in`, and `dial_error`, why the last attempt failed). The web app shows it: a banner when the node has been without peers for more than a few seconds, and another when the page can't reach the node itself, which it retries after 1 second, doubling up to 15, and at once when the browser comes back online.
 
 ### Heartbeats
 

@@ -3,7 +3,8 @@ import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/components/App.jsx';
 import { loc, navigate } from '../src/lib/router.js';
-import { cites, info, toast } from '../src/lib/state.js';
+import { cites, info, refreshNode, toast } from '../src/lib/state.js';
+import { reachable } from '../src/lib/api.js';
 import { fakeNode, item } from './fake-node.js';
 
 const ME = 'e'.repeat(64);
@@ -32,6 +33,7 @@ afterEach(() => {
   root.remove();
   info.value = null;
   cites.value = [];
+  reachable.value = true;
   toast.value = '';
 });
 
@@ -42,6 +44,64 @@ const byPlaceholder = (p) => $$('input, textarea').find((e) => (e.getAttribute('
 const type = (el, v) => act(() => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); });
 const click = async (el) => { await act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))); await settle(); };
 const sent = (tool) => calls.filter((c) => c.tool === tool).map((c) => c.req);
+
+describe('connection', () => {
+  const now = () => Math.floor(Date.now() / 1e3);
+
+  it('says when the node cannot be reached, retries, and reloads when it is back', async () => {
+    await mount('/');
+    const working = globalThis.fetch;
+    globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    await act(() => refreshNode());
+    await settle();
+    const b = $('.banner.down');
+    expect(b.getAttribute('role')).toBe('alert');
+    expect(b.textContent).toContain("Can't reach your node.");
+    expect(b.textContent).toMatch(/Trying again (in \d+ s|now)\./);
+    expect($('article'), 'the view keeps what it showed').not.toBeNull();
+    expect($('.err'), 'and does not show the failure itself').toBeNull();
+    // back: "Try now" reconnects, says so, and reloads the view
+    globalThis.fetch = working;
+    const feeds = sent('feed').length;
+    await click(button('Try now'));
+    expect($('.banner')).toBeNull();
+    expect(toast.value).toBe('Reconnected to your node');
+    expect(sent('feed').length).toBeGreaterThan(feeds);
+  });
+
+  it('says when the node is cut off from the network, and what it is doing', async () => {
+    await mount('/', { info: () => ({ ...base.info(), peers: 0, alone_since: now() - 60, known_addrs: 2, retry_in: 7, dial_error: '/ip4/1.2.3.4/udp/42424/quic-v1: timed out' }) });
+    const b = $('.banner.alone');
+    expect(b.textContent).toContain('Not connected to other nodes.');
+    expect(b.textContent).toContain('keeps trying the 2 addresses it knows, next in 7 s');
+    expect(b.textContent).toContain('posts stay on your node and go out when it reconnects');
+    expect(b.textContent).toContain('Last attempt: /ip4/1.2.3.4/udp/42424/quic-v1: timed out');
+    expect(b.querySelector('a').getAttribute('href')).toBe('/docs/start#run-a-node');
+  });
+
+  it('tells a node with nowhere to connect how to join', async () => {
+    await mount('/', { info: () => ({ ...base.info(), peers: 0, alone_since: now() - 60, known_addrs: 0 }) });
+    expect($('.banner.alone').textContent).toContain('Start it with --peer host:port');
+  });
+
+  it('gives a node that just started a moment to connect', async () => {
+    await mount('/', { info: () => ({ ...base.info(), peers: 0, alone_since: now() - 2, known_addrs: 1 }) });
+    expect($('.banner')).toBeNull();
+  });
+
+  it('says when the node is back on the network, and reloads', async () => {
+    let peers = 0;
+    await mount('/', { info: () => ({ ...base.info(), peers, alone_since: peers ? 0 : now() - 60, known_addrs: 1 }) });
+    expect($('.banner.alone')).not.toBeNull();
+    peers = 2;
+    const feeds = sent('feed').length;
+    await act(() => refreshNode());
+    await settle();
+    expect($('.banner')).toBeNull();
+    expect(toast.value).toBe('Connected to the network again (2 peers)');
+    expect(sent('feed').length).toBeGreaterThan(feeds);
+  });
+});
 
 describe('shell', () => {
   it('shows identity, followed topics and node stats', async () => {

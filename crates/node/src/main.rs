@@ -346,6 +346,9 @@ fn run(args: &[String]) {
             _ = tokio::signal::ctrl_c() => { tracing::info!("shutting down"); }
             _ = terminated() => { tracing::info!("terminated; shutting down"); }
         }
+        if let Some(p) = node.p2p.get() {
+            p.stop().await;
+        }
         node.store.lock().unwrap().flush();
         node.save_vectors();
     });

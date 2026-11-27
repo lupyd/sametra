@@ -469,8 +469,14 @@ async fn search_finds_topics_through_the_word_directory() {
     holder.connect(&boot).await;
     holder.node.announce_anchors();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // a newcomer that only knows the bootstrap node searches the network
-    let newcomer = spawn(scoped).await;
+    // a newcomer that only knows the bootstrap node searches the network: not
+    // public (nobody dials it) and one connection (it does not meet the holder by
+    // topping up its peers first), so only the search can lead it there
+    let newcomer = spawn(|c| {
+        c.relay_all = false;
+        c.max_peers = 1;
+    })
+    .await;
     newcomer.connect(&boot).await;
     let hp = holder.node.p2p.get().unwrap().peer_id;
     assert!(!newcomer.node.p2p.get().unwrap().peers().iter().any(|(p, _)| *p == hp));

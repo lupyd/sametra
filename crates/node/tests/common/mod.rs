@@ -65,6 +65,27 @@ pub async fn spawn(f: impl FnOnce(&mut Config)) -> TestNode {
 
 pub async fn spawn_with(keys: Keys, dir: TempDir, f: impl FnOnce(&mut Config)) -> TestNode {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    start_on(keys, dir, listener, f).await
+}
+
+/// Start a node on a given address (e.g. to bring one back where it was), waiting
+/// for the port to be free again.
+pub async fn spawn_on(keys: Keys, dir: TempDir, addr: SocketAddr, f: impl FnOnce(&mut Config)) -> TestNode {
+    let end = Instant::now() + Duration::from_secs(10);
+    let listener = loop {
+        match TcpListener::bind(addr).await {
+            Ok(l) => break l,
+            Err(e) if Instant::now() < end => {
+                let _ = e;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("{addr} stayed busy: {e}"),
+        }
+    };
+    start_on(keys, dir, listener, f).await
+}
+
+async fn start_on(keys: Keys, dir: TempDir, listener: TcpListener, f: impl FnOnce(&mut Config)) -> TestNode {
     let addr = listener.local_addr().unwrap();
     let mut cfg = Config { listen: addr.to_string(), data: dir.0.clone(), ..Default::default() };
     f(&mut cfg);

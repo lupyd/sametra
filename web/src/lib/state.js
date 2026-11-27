@@ -1,5 +1,5 @@
-import { signal } from '@preact/signals';
-import { call } from './api.js';
+import { effect, signal } from '@preact/signals';
+import { Offline, call, reachable } from './api.js';
 
 export const info = signal(null);
 export const cites = signal([]); // event ids to cite in the next post/reply
@@ -8,11 +8,59 @@ export const toast = signal('');
 
 export async function refreshNode() {
   try {
-    info.value = await call('info');
+    const prev = info.value;
+    const i = await call('info');
+    info.value = i;
+    // back on the network after being cut off: say so, and reload what is shown
+    // (the node catches up from its peers as it reconnects)
+    if (prev && prev.peers === 0 && i.peers > 0) {
+      flash(`Connected to the network again (${i.peers} ${i.peers === 1 ? 'peer' : 'peers'})`);
+      tick.value++;
+    }
   } catch (e) {
-    toast.value = e.message;
+    if (!(e instanceof Offline)) toast.value = e.message;
   }
 }
+
+// While the node can't be reached: try again after 1 s, doubling up to 15 s, and
+// at once when the browser comes back online or the tab is shown again.
+export const retryAt = signal(0);
+let wait = 1000;
+let timer = 0;
+function retryLater() {
+  clearTimeout(timer);
+  retryAt.value = Date.now() + wait;
+  timer = setTimeout(async () => {
+    retryAt.value = 0;
+    await refreshNode();
+    if (!reachable.value) {
+      wait = Math.min(wait * 2, 15000);
+      retryLater();
+    }
+  }, wait);
+}
+export function retryNow() {
+  clearTimeout(timer);
+  retryAt.value = 0;
+  refreshNode().then(() => !reachable.value && retryLater());
+}
+let down = false;
+effect(() => {
+  const up = reachable.value;
+  if (!up && !down) {
+    down = true;
+    wait = 1000;
+    retryLater();
+  } else if (up && down) {
+    down = false;
+    clearTimeout(timer);
+    retryAt.value = 0;
+    flash('Reconnected to your node');
+    tick.value++;
+  }
+});
+addEventListener('online', () => !reachable.value && retryNow());
+document.addEventListener('visibilitychange', () => !document.hidden && !reachable.value && retryNow());
 
 export function flash(msg) {
   toast.value = msg;
@@ -29,7 +77,7 @@ export const fmtScore = (s) => (s > 0 ? '+' : '') + (Math.round(s * 10) / 10).to
 
 // Refresh views in the background unless the user is typing.
 setInterval(() => {
-  if (document.hidden || document.querySelector('textarea:focus, input:focus, select:focus, .box')) return;
+  if (document.hidden || !reachable.value || document.querySelector('textarea:focus, input:focus, select:focus, .box')) return;
   tick.value++;
   refreshNode();
 }, 6000);

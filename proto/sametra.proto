@@ -193,6 +193,10 @@ message InfoResponse {
   uint32 vectors = 17;             // posts embedded and held
   uint32 embed_pending = 18;       // posts waiting to be embedded
   string embed_error = 19;         // why the service is not answering, while it is not
+  uint64 alone_since = 20;         // no peers since then (unix seconds); 0 while connected
+  uint32 known_addrs = 21;         // addresses this node knows to try (--peer, saved, announced)
+  uint32 retry_in = 22;            // seconds until the next connection attempt (alone: 0 = trying now)
+  string dial_error = 23;          // why the last connection attempt failed
 }
 
 // Follow a post: keep and sync everything under it (matters on scoped nodes).

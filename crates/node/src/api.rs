@@ -212,6 +212,10 @@ async fn get_or_fetch(node: &Arc<Node>, id: &H32) -> Option<Ev> {
 
 async fn info(node: &Arc<Node>, _: Empty) -> R<InfoResponse> {
     let ipfs = ipfs_info(node).await;
+    let net = node.p2p.get().map(|p| {
+        let s = p.state.lock().unwrap();
+        crate::p2p::NetState { alone_since: s.alone_since, known_addrs: s.known_addrs, retry_at: s.retry_at, dial_error: s.dial_error.clone() }
+    }).unwrap_or_default();
     let st = node.store.lock().unwrap();
     Ok(InfoResponse {
         pubkey: node.keys.pubkey.hex(),
@@ -222,6 +226,10 @@ async fn info(node: &Arc<Node>, _: Empty) -> R<InfoResponse> {
         following: node.following.lock().unwrap().iter().map(H32::hex).collect(),
         relay_all: node.cfg.relay_all,
         peers: node.peer_count() as u32,
+        alone_since: net.alone_since,
+        known_addrs: net.known_addrs as u32,
+        retry_in: if net.retry_at == 0 { 0 } else { net.retry_at.saturating_sub(now()) as u32 },
+        dial_error: net.dial_error,
         public_addr: node.cfg.public_addr.clone().unwrap_or_default(),
         unread: addressed_to_me(&st, &node.keys.pubkey, node.notifications_read.load(std::sync::atomic::Ordering::Relaxed), 1000).len() as u32,
         ..ipfs

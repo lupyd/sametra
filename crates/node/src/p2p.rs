@@ -6,6 +6,15 @@
 //!   same key.
 //! - **Discovery**: Kademlia (`/sametra/kad/1.0.0`) over the peers we know, fed
 //!   by identify; the node keeps dialing until it has `max_peers` connections.
+//! - **Reconnection**: an address book of where peers were reached (`--peer`
+//!   addresses, saved ones, and those peers announce), each retried with
+//!   exponential backoff: up to 5 minutes for `--peer` addresses, which are never
+//!   given up, and an hour for the rest, which are forgotten after 8 failures in a
+//!   row. When the last peer drops, the node is *alone*: it retries every address
+//!   at once, then backs off to at most a minute. On the first connection after
+//!   that it rejoins the DHT (bootstrap), announces what it holds again, and each
+//!   new connection reconciles what was missed (see `catch_up`). `info` reports
+//!   all of this (`alone_since`, `known_addrs`, `retry_in`, `dial_error`).
 //! - **Propagation**: GossipSub. Every event goes to `sametra/1/all` (relay-all
 //!   nodes subscribe), small metadata and mentions to `sametra/1/meta` (everyone
 //!   subscribes), and posts to `sametra/1/tree/<root>` (nodes that follow or take
@@ -156,6 +165,54 @@ pub struct State {
     /// keys this node announces in the DHT: anchors it holds posts under, and
     /// the word directory (words in the titles of the topics it holds)
     pub provided: BTreeSet<H32>,
+    /// since when this node has had no peers (unix seconds; 0 while connected)
+    pub alone_since: u64,
+    /// addresses in the address book
+    pub known_addrs: usize,
+    /// when the next connection attempt is due (unix seconds; 0: none planned)
+    pub retry_at: u64,
+    /// why the last connection attempt failed
+    pub dial_error: String,
+}
+
+/// The network side of `info`.
+#[derive(Default)]
+pub struct NetState {
+    pub alone_since: u64,
+    pub known_addrs: usize,
+    pub retry_at: u64,
+    pub dial_error: String,
+}
+
+/// An address in the book: how often it failed in a row, when to try it again,
+/// and whether the operator gave it (`--peer`: never forgotten).
+#[derive(Clone, Copy, Debug, Default)]
+struct Entry {
+    fails: u32,
+    next: u64,
+    configured: bool,
+}
+
+/// Wait before retrying an address that failed `fails` times in a row: 4 s,
+/// doubling, at most a minute while alone, else 5 minutes for `--peer`
+/// addresses and an hour for the rest.
+fn backoff(fails: u32, configured: bool, alone: bool) -> u64 {
+    let cap = if alone { 60 } else if configured { 300 } else { 3600 };
+    (2u64 << fails.min(16)).min(cap)
+}
+
+/// Addresses worth remembering from those a peer announces: public ones, or any
+/// when we reached that peer on a private network ourselves (a LAN, tests).
+fn worth_dialing(addr: &Multiaddr, via: &Multiaddr) -> bool {
+    let global = |a: &Multiaddr| {
+        a.iter().all(|p| match p {
+            Protocol::Ip4(ip) => !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()),
+            Protocol::Ip6(ip) => !(ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80),
+            _ => true,
+        })
+    };
+    let unspecified = addr.iter().any(|p| matches!(p, Protocol::Ip4(ip) if ip.is_unspecified()) || matches!(p, Protocol::Ip6(ip) if ip.is_unspecified()));
+    !unspecified && (global(addr) || !global(via))
 }
 
 enum Cmd {
@@ -169,6 +226,8 @@ enum Cmd {
     FindProviders(H32, mpsc::UnboundedSender<PeerId>),
     /// announce exactly these anchors
     SetProvided(BTreeSet<H32>),
+    /// close every connection and stop; the sender is dropped once stopped
+    Stop(#[allow(dead_code)] oneshot::Sender<()>),
 }
 
 pub struct P2p {
@@ -235,6 +294,54 @@ impl P2p {
     pub fn listen_addrs(&self) -> Vec<Multiaddr> {
         self.state.lock().unwrap().listen.clone()
     }
+    /// Close every connection (peers are told, so they notice at once) and stop
+    /// networking; returns once done, or after 3 s. The node keeps serving its API.
+    pub async fn stop(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.cmd.send(Cmd::Stop(tx)).is_ok() {
+            let _ = tokio::time::timeout(Duration::from_secs(3), rx).await;
+        }
+    }
+}
+
+/// Dial addresses from the book that are due, up to `want`, then peers Kademlia
+/// knows about. Returns how many dials started.
+fn fill(swarm: &mut libp2p::Swarm<Behaviour>, book: &mut HashMap<Multiaddr, Entry>, dialing: &mut HashMap<libp2p::swarm::ConnectionId, Multiaddr>, me: PeerId, mut want: usize) -> usize {
+    let connected: HashSet<PeerId> = swarm.connected_peers().copied().collect();
+    let t = now();
+    let mut due: Vec<(Multiaddr, Entry)> = book
+        .iter()
+        .filter(|(a, e)| e.next <= t && !dialing.values().any(|d| d == *a) && !matches!(a.iter().last(), Some(Protocol::P2p(p)) if connected.contains(&p) || p == me))
+        .map(|(a, e)| (a.clone(), *e))
+        .collect();
+    // the operator's addresses first, then those that failed least
+    due.sort_by_key(|(_, e)| (!e.configured, e.fails));
+    let mut started = 0;
+    for (a, _) in due.into_iter().take(want) {
+        let opts = DialOpts::unknown_peer_id().address(a.clone()).build();
+        dialing.insert(opts.connection_id(), a.clone());
+        // not again until this attempt has had its chance
+        book.entry(a.clone()).or_default().next = t + 30;
+        if let Err(e) = swarm.dial(opts) {
+            tracing::debug!(addr = %a, error = %e, "dial failed");
+        }
+        want = want.saturating_sub(1);
+        started += 1;
+    }
+    let found: Vec<PeerId> = swarm.behaviour_mut().kad.kbuckets().flat_map(|b| b.iter().map(|e| *e.node.key.preimage()).collect::<Vec<_>>()).filter(|p| !connected.contains(p) && *p != me).take(want).collect();
+    for p in found {
+        let _ = swarm.dial(DialOpts::peer_id(p).build());
+        started += 1;
+    }
+    started
+}
+
+/// Mirror the address book into `State` for `info`.
+fn report(book: &HashMap<Multiaddr, Entry>, dialing: &HashMap<libp2p::swarm::ConnectionId, Multiaddr>, p2p: &P2p) {
+    let retry_at = book.iter().filter(|(a, _)| !dialing.values().any(|d| d == *a)).map(|(_, e)| e.next).min().unwrap_or(0);
+    let mut st = p2p.state.lock().unwrap();
+    st.known_addrs = book.len();
+    st.retry_at = retry_at;
 }
 
 /// Start the swarm for `node`, listening on `listen` (the node's `host:port`).
@@ -310,32 +417,52 @@ fn now() -> u64 {
 
 async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceiver<Cmd>, node: Weak<Node>, p2p: Arc<P2p>) {
     let mut pending: HashMap<OutboundRequestId, oneshot::Sender<Result<pb::PeerResponse, String>>> = HashMap::new();
-    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
     // the address book: where peers were reached, and when to try again
-    let mut book: HashMap<Multiaddr, (u32, u64)> = HashMap::new();
+    let mut book: HashMap<Multiaddr, Entry> = HashMap::new();
     let mut dialing: HashMap<libp2p::swarm::ConnectionId, Multiaddr> = HashMap::new();
     let hello = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut finding: HashMap<kad::QueryId, (mpsc::UnboundedSender<PeerId>, Vec<PeerId>)> = HashMap::new();
     let mut routed = false;
     let mut ticks = 0u64;
     if let Some(n) = node.upgrade() {
+        let configured: Vec<&String> = n.cfg.peers.iter().collect();
         for a in n.cfg.peers.iter().chain(n.saved_peers().iter()) {
             match parse_addr(a) {
-                Ok(a) => {
-                    book.insert(a, (0, 0));
+                Ok(m) => {
+                    book.entry(m).or_default().configured |= configured.contains(&a);
                 }
                 Err(e) => tracing::warn!(peer = %a, error = %e, "skipping peer address"),
             }
         }
+        if book.is_empty() {
+            tracing::warn!("no peers to connect to: this node is on its own until one dials it (start it with --peer host:port to join a network)");
+        }
     }
+    p2p.state.lock().unwrap().alone_since = now();
     loop {
         tokio::select! {
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break };
                 let b = swarm.behaviour_mut();
                 match cmd {
+                    Cmd::Stop(_done) => {
+                        // say goodbye, so peers notice at once rather than by timeout
+                        let peers: Vec<PeerId> = swarm.connected_peers().copied().collect();
+                        for p in peers {
+                            let _ = swarm.disconnect_peer_id(p);
+                        }
+                        let until = tokio::time::Instant::now() + Duration::from_secs(2);
+                        while swarm.connected_peers().next().is_some() {
+                            tokio::select! {
+                                _ = swarm.select_next_some() => {}
+                                _ = tokio::time::sleep_until(until) => break,
+                            }
+                        }
+                        break;
+                    }
                     Cmd::Dial(a) => {
-                        book.entry(a.clone()).or_insert((0, 0));
+                        book.entry(a.clone()).or_default();
                         let opts = DialOpts::unknown_peer_id().address(a.clone()).build();
                         let id = opts.connection_id();
                         dialing.insert(id, a.clone());
@@ -389,7 +516,16 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                         let outbound = endpoint.is_dialer();
                         let addr = endpoint.get_remote_address().clone();
                         if let Some(a) = dialing.remove(&connection_id) {
-                            book.insert(a, (0, 0));
+                            let e = book.entry(a).or_default();
+                            (e.fails, e.next) = (0, 0);
+                        }
+                        let was_alone = std::mem::take(&mut p2p.state.lock().unwrap().alone_since);
+                        if was_alone > 0 {
+                            // back on the network: rejoin the DHT and announce what we hold
+                            // again (on the first route); `catch_up` below fetches what we missed
+                            tracing::info!(peer = %peer_id, alone_for = now().saturating_sub(was_alone), "connected to the network");
+                            routed = false;
+                            p2p.state.lock().unwrap().dial_error.clear();
                         }
                         if num_established.get() == 1 {
                             tracing::info!(peer = %peer_id, %addr, outbound, "peer connected");
@@ -397,30 +533,70 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                             if outbound {
                                 swarm.behaviour_mut().kad.add_address(&peer_id, addr);
                             }
+                            if was_alone > 0 && swarm.behaviour_mut().kad.kbuckets().any(|b| b.num_entries() > 0) {
+                                let _ = swarm.behaviour_mut().kad.bootstrap();
+                            }
                             let (n, p) = (n.clone(), p2p.clone());
                             tokio::spawn(async move { catch_up(&n, &p, peer_id).await });
                         }
                     }
-                    SwarmEvent::ConnectionClosed { peer_id, num_established: 0, .. } => {
-                        tracing::info!(peer = %peer_id, "peer disconnected");
-                        p2p.state.lock().unwrap().peers.remove(&peer_id);
+                    SwarmEvent::ConnectionClosed { peer_id, num_established: 0, cause, .. } => {
+                        let alone = {
+                            let mut st = p2p.state.lock().unwrap();
+                            st.peers.remove(&peer_id);
+                            st.peers.is_empty() && st.alone_since == 0
+                        };
+                        tracing::info!(peer = %peer_id, cause = ?cause.map(|c| c.to_string()), "peer disconnected");
+                        if alone {
+                            // the last one: look for the network again, every address at once
+                            tracing::warn!(known = book.len(), "lost every peer; reconnecting");
+                            p2p.state.lock().unwrap().alone_since = now();
+                            for e in book.values_mut() {
+                                (e.fails, e.next) = (0, 0);
+                            }
+                            fill(&mut swarm, &mut book, &mut dialing, p2p.peer_id, n.cfg.max_peers);
+                            report(&book, &dialing, &p2p);
+                        }
                     }
                     SwarmEvent::OutgoingConnectionError { connection_id, error, .. } => {
                         if let Some(a) = dialing.remove(&connection_id) {
-                            let e = book.entry(a.clone()).or_insert((0, 0));
-                            e.0 += 1;
-                            e.1 = now() + (15u64 << e.0.min(8)).min(3600);
-                            if e.0 == 1 {
-                                tracing::warn!(addr = %a, %error, "dial failed");
+                            let alone = p2p.state.lock().unwrap().alone_since > 0;
+                            let e = book.entry(a.clone()).or_default();
+                            e.fails += 1;
+                            let wait = backoff(e.fails, e.configured, alone);
+                            e.next = now() + wait;
+                            let (fails, configured) = (e.fails, e.configured);
+                            if fails == 1 {
+                                tracing::warn!(addr = %a, %error, retry_in = wait, "dial failed");
                             } else {
-                                tracing::debug!(addr = %a, %error, fails = e.0, "dial failed again");
+                                tracing::debug!(addr = %a, %error, fails, retry_in = wait, "dial failed again");
                             }
+                            // addresses peers announced are forgotten after 8 failures in a row
+                            if !configured && fails >= 8 {
+                                book.remove(&a);
+                            }
+                            p2p.state.lock().unwrap().dial_error = format!("{a}: {error}");
+                            report(&book, &dialing, &p2p);
                         }
                     }
                     SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received { peer_id, info, .. })) => {
                         if info.protocols.contains(&KAD_PROTOCOL) {
+                            // a peer that serves the DHT: remember where it can be dialed,
+                            // so it can be found again if we lose touch
+                            let via = p2p.state.lock().unwrap().peers.get(&peer_id).map(|p| p.addr.clone());
                             for a in info.listen_addrs {
+                                if via.as_ref().is_some_and(|v| worth_dialing(&a, v)) {
+                                    let full = if matches!(a.iter().last(), Some(Protocol::P2p(_))) { a.clone() } else { a.clone().with(Protocol::P2p(peer_id)) };
+                                    book.entry(full).or_default();
+                                }
                                 swarm.behaviour_mut().kad.add_address(&peer_id, a);
+                            }
+                            if !routed {
+                                routed = true;
+                                let provided = p2p.state.lock().unwrap().provided.clone();
+                                for a in provided {
+                                    let _ = swarm.behaviour_mut().kad.start_providing(kad::RecordKey::new(&a.0));
+                                }
                             }
                         }
                     }
@@ -535,28 +711,16 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                 // then peers Kademlia knows about
                 let outbound = p2p.state.lock().unwrap().peers.values().filter(|p| p.outbound).count();
                 if outbound < n.cfg.max_peers {
-                    let connected: HashSet<PeerId> = swarm.connected_peers().copied().collect();
-                    let t = now();
-                    let mut want = n.cfg.max_peers - outbound;
-                    let addrs: Vec<Multiaddr> = book.iter().filter(|(a, (_, next))| *next <= t && !dialing.values().any(|d| d == *a) && !matches!(a.iter().last(), Some(Protocol::P2p(p)) if connected.contains(&p))).map(|(a, _)| a.clone()).take(want).collect();
-                    for a in addrs {
-                        let opts = DialOpts::unknown_peer_id().address(a.clone()).build();
-                        dialing.insert(opts.connection_id(), a.clone());
-                        book.entry(a).or_default().1 = t + 30;
-                        let _ = swarm.dial(opts);
-                        want = want.saturating_sub(1);
-                    }
-                    let found: Vec<PeerId> = swarm.behaviour_mut().kad.kbuckets().flat_map(|b| b.iter().map(|e| *e.node.key.preimage()).collect::<Vec<_>>()).filter(|p| !connected.contains(p) && *p != p2p.peer_id).take(want).collect();
-                    for p in found {
-                        let _ = swarm.dial(DialOpts::peer_id(p).build());
-                    }
+                    fill(&mut swarm, &mut book, &mut dialing, p2p.peer_id, n.cfg.max_peers - outbound);
                 }
-                if !swarm.behaviour_mut().kad.kbuckets().all(|b| b.num_entries() == 0) {
+                report(&book, &dialing, &p2p);
+                // refresh the DHT routing table every 30 s
+                if ticks.is_multiple_of(6) && swarm.behaviour_mut().kad.kbuckets().any(|b| b.num_entries() > 0) {
                     let _ = swarm.behaviour_mut().kad.bootstrap();
                 }
-                n.remember_peers(book.iter().filter(|(_, (fails, _))| *fails < 8).map(|(a, _)| a.to_string()).collect());
+                n.remember_peers(book.iter().filter(|(_, e)| e.fails < 8).map(|(a, _)| a.to_string()).collect());
                 // every minute (and soon after start): announce the anchors we hold posts under
-                if ticks % 6 == 1 {
+                if ticks % 12 == 1 {
                     let (n, p) = (n.clone(), p2p.clone());
                     tokio::task::spawn_blocking(move || p.set_provided(n.to_provide()));
                 }

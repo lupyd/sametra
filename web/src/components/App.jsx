@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
-import { call } from '../lib/api.js';
+import { call, reachable } from '../lib/api.js';
 import { loc, match, navigate } from '../lib/router.js';
-import { info, refreshNode, tick, toast } from '../lib/state.js';
+import { info, refreshNode, retryAt, retryNow, tick, toast } from '../lib/state.js';
 import { FindHelp, Inbox } from './Capabilities.jsx';
 import { Chain } from './Chain.jsx';
 import { Mark, ThemeToggle } from './Mark.jsx';
@@ -52,6 +52,7 @@ export default function App() {
         <a class="me" href="/me">{info.value ? (info.value.name || info.value.npub.slice(0, 14) + '…') : '…'}</a>
         <ThemeToggle />
       </header>
+      <Connection />
       <div class="wrap">
         <aside class={menu ? 'open' : ''}><Sidebar path={path} /></aside>
         <main>{route(path)}</main>
@@ -59,6 +60,51 @@ export default function App() {
       {toast.value && <div class="toast" role="status" onClick={() => (toast.value = '')}>{toast.value}</div>}
     </>
   );
+}
+
+/** Seconds until `at` (ms), ticking while shown. */
+function useCountdown(at) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!at) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [at]);
+  return at ? Math.max(0, Math.ceil((at - now) / 1000)) : 0;
+}
+
+// How long a node may be without peers before the app says so (it is normal for
+// a moment after starting).
+const ALONE_GRACE = 10;
+
+/** Says when this page can't reach its node, or the node can't reach the network,
+ *  and what is being done about it. */
+function Connection() {
+  const secs = useCountdown(retryAt.value);
+  const i = info.value;
+  if (!reachable.value) {
+    return (
+      <div class="banner down" role="alert">
+        <p><b>Can't reach your node.</b> It may have stopped, or the connection to it dropped. What's on screen may be out of date, and nothing you post will be sent until it's back. {secs > 0 ? `Trying again in ${secs} s.` : 'Trying again now.'}</p>
+        <button onClick={retryNow}>Try now</button>
+      </div>
+    );
+  }
+  if (i && i.peers === 0 && i.alone_since > 0 && Date.now() / 1e3 - i.alone_since > ALONE_GRACE) {
+    return (
+      <div class="banner alone" role="status">
+        <p>
+          <b>Not connected to other nodes.</b>{' '}
+          {i.known_addrs > 0
+            ? <>Your node keeps trying the {i.known_addrs === 1 ? 'address' : `${i.known_addrs} addresses`} it knows{i.retry_in > 0 ? `, next in ${i.retry_in} s` : ''}. You can still read and post: posts stay on your node and go out when it reconnects.</>
+            : <>Your node has no other node to connect to. Start it with <code>--peer host:port</code>, or wait for another node to connect to it. Posts stay on your node until then.</>}
+          {i.dial_error && <small class="why">Last attempt: {i.dial_error}</small>}
+        </p>
+        <a href="/docs/start#run-a-node">How to connect</a>
+      </div>
+    );
+  }
+  return null;
 }
 
 /** The topics, and the posts this node follows. */
