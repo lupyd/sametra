@@ -51,19 +51,17 @@ pub fn plan(harness: &str, target: &Target) -> Result<Vec<String>, String> {
 
 /// Run the harness's own registration command.
 pub fn register(argv: &[String]) -> Result<(), String> {
-    let status = Command::new(&argv[0])
-        .args(&argv[1..])
+    let Some((cmd, args)) = argv.split_first() else {
+        return Err("no registration command".into());
+    };
+    let status = Command::new(cmd)
+        .args(args)
         .status()
-        .map_err(|e| {
-            format!(
-                "could not run {}: {e} (is it installed and on PATH?)",
-                argv[0]
-            )
-        })?;
+        .map_err(|e| format!("could not run {}: {e} (is it installed and on PATH?)", cmd))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("{} exited with {status}", argv[0]))
+        Err(format!("{} exited with {status}", cmd))
     }
 }
 

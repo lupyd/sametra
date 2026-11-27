@@ -1031,10 +1031,11 @@ async fn post(node: &Arc<Node>, r: PostRequest) -> R<Ack> {
     // NIP-32 labels, so scoped nodes can subscribe to them (`#l`): mentions, and replies
     // written outside what this node follows (e.g. answering a mention), addressed to
     // the people they reply to; both travel through every node to reach them
-    let outsider = !node.cfg.relay_all && tags.iter().any(|x| x[0] == "p") && {
-        let f = node.following.lock();
-        !ancestors.iter().any(|a| f.contains(a))
-    };
+    let outsider =
+        !node.cfg.relay_all && tags.iter().any(|x| x.first().is_some_and(|k| k == "p")) && {
+            let f = node.following.lock();
+            !ancestors.iter().any(|a| f.contains(a))
+        };
     if !mentioned.is_empty() || outsider {
         tags.push(t("L", "sametra"));
         tags.push(vec![

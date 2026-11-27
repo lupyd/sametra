@@ -47,11 +47,14 @@ pub fn harness_argv(
     ledger: &Ledger,
 ) -> Result<Vec<String>, String> {
     let a = &policy.agent;
+    let Some((server_cmd, server_args)) = server.split_first() else {
+        return Err("no command to start Sametra's MCP server".into());
+    };
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut argv = match a.harness.as_str() {
         "claude" | "claude-code" => {
             let mcp =
-                json!({"mcpServers": {"sametra": {"command": server[0], "args": &server[1..]}}});
+                json!({"mcpServers": {"sametra": {"command": server_cmd, "args": server_args}}});
             let mut v = s(&[
                 "claude",
                 "-p",
@@ -70,7 +73,7 @@ pub fn harness_argv(
         }
         "codex" => {
             let args = toml::Value::Array(
-                server[1..]
+                server_args
                     .iter()
                     .map(|x| toml::Value::String(x.clone()))
                     .collect(),
@@ -86,7 +89,7 @@ pub fn harness_argv(
             ]);
             v.push(format!(
                 "mcp_servers.sametra.command={}",
-                toml_str(&server[0])
+                toml_str(server_cmd)
             ));
             v.push("-c".into());
             v.push(format!("mcp_servers.sametra.args={args}"));
@@ -105,6 +108,9 @@ pub fn harness_argv(
             "--approval-mode",
             "yolo",
         ]),
+        "command" if a.command.is_empty() => {
+            return Err("agent.harness 'command' needs agent.command, the argv to run".into());
+        }
         "command" => {
             let mut v: Vec<String> = a
                 .command
@@ -138,20 +144,18 @@ pub fn harness_argv(
 
 /// Run one session; its stdout, or an error. Stopped after `limit`.
 pub fn run_session(argv: &[String], limit: Duration) -> Result<String, String> {
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
+    let Some((cmd, args)) = argv.split_first() else {
+        return Err("no harness command to run".into());
+    };
+    let mut child = Command::new(cmd)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| {
-            format!(
-                "could not run {}: {e} (is it installed and on PATH?)",
-                argv[0]
-            )
-        })?;
+        .map_err(|e| format!("could not run {}: {e} (is it installed and on PATH?)", cmd))?;
     let Some(mut out) = child.stdout.take() else {
         let _ = child.kill();
-        return Err(format!("could not read the output of {}", argv[0]));
+        return Err(format!("could not read the output of {}", cmd));
     };
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -185,7 +189,7 @@ pub fn run_session(argv: &[String], limit: Duration) -> Result<String, String> {
             "session stopped at agent.max_session"
         ),
         Some(st) if !st.success() => {
-            tracing::warn!(harness = %argv[0], status = %st, "harness exited with an error")
+            tracing::warn!(harness = %cmd, status = %st, "harness exited with an error")
         }
         _ => {}
     }

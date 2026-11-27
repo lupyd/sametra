@@ -339,8 +339,12 @@ impl Store {
             out.truncate(limit);
             return out;
         }
-        for (_, id) in self.by_time.range(lo..=hi).rev() {
-            let e = &self.ev[id];
+        for e in self
+            .by_time
+            .range(lo..=hi)
+            .rev()
+            .filter_map(|(_, id)| self.ev.get(id))
+        {
             if f.matches(e) {
                 out.push(e.clone());
                 if out.len() >= limit {
@@ -526,8 +530,8 @@ impl Store {
             let tmp = self.dir.join("events.pb.tmp");
             {
                 let mut w = BufWriter::new(File::create(&tmp)?);
-                for (_, id) in &self.by_time {
-                    crate::pb::write_delimited(&mut w, &self.ev[id].to_pb())?;
+                for e in self.by_time.iter().filter_map(|(_, id)| self.ev.get(id)) {
+                    crate::pb::write_delimited(&mut w, &e.to_pb())?;
                 }
                 w.flush()?;
             }
