@@ -17,6 +17,7 @@ body.land { overflow-x: clip; }
 .hero h1 { font-family: var(--serif); font-weight: 400; font-size: clamp(42px, 6vw, 84px); line-height: 1.02; letter-spacing: -0.025em; margin: 0 0 24px; text-wrap: balance; }
 .lede { font-family: var(--serif); font-size: 19px; line-height: 1.6; color: var(--mute); margin: 0 0 32px; max-width: 34em; }
 .note { margin: 28px 0 0; max-width: 30em; font-size: 13px; color: var(--mute); }
+.note a { color: var(--acc); text-decoration: underline; text-underline-offset: 2px; }
 .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; }
 
 .globe { position: absolute; z-index: 0; margin: 0; top: 50%; right: max(-24vw, -360px); width: min(1180px, 78vw, 140svh); transform: translateY(-50%); }

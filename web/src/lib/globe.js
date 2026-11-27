@@ -12,7 +12,7 @@
 // idle nodes batched by colour, and at most 30 frames a second.
 import { geoInterpolate, geoDistance } from 'd3-geo';
 
-// Places on every inhabited continent: big labs and small ones.
+// Places on every inhabited continent, where groups gather (never shown by name).
 const PLACES = [
   ['Lagos', 3.4, 6.5], ['Nairobi', 36.8, -1.3], ['Kinshasa', 15.3, -4.3], ['Addis Ababa', 38.7, 9.0], ['Accra', -0.2, 5.6],
   ['Cape Town', 18.4, -33.9], ['Cairo', 31.2, 30.0], ['Casablanca', -7.6, 33.6], ['Dakar', -17.4, 14.7], ['Kampala', 32.6, 0.3],
@@ -383,8 +383,9 @@ export function globe(canvas, { avoid, clip } = {}) {
     for (const g of groups) {
       const [x, y, z] = at(g.hub.v);
       if (z <= 0) continue;
+      // how many nodes have connected to it so far: it grows as they join
       const joined = g.links.filter((l) => l.b === g.hub && now >= l.at).length + 1;
-      const sub = `${g.field}, ${joined} nodes, ${g.hub.name} and beyond`;
+      const sub = `${g.field}, ${joined} nodes connected`;
       ctx.font = titleFont;
       let w = ctx.measureText(g.title).width;
       ctx.font = subFont;
