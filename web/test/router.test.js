@@ -72,6 +72,7 @@ describe('link interception', () => {
     [{ href: '/c/x' }, { button: 1 }],
     [{ href: '/docs' }, {}],
     [{ href: '/docs/architecture#the-network' }, {}],
+    [{ href: '/about' }, {}],
   ])('leaves %o %o to the browser', (attrs, init) => {
     const ev = click(attrs, init);
     expect(ev.defaultPrevented).toBe(false);

@@ -193,6 +193,10 @@ async fn docs_are_static_pages_with_working_links() {
         assert!(r.text().contains("Sametra docs</title>"), "{p} is a docs page, not the app");
         assert!(r.header("content-security-policy").is_some());
     }
+    // the landing page is its own static page too, not the app's not-found view
+    let about = n.get("/about").await;
+    assert_eq!(about.status, 200);
+    assert!(about.text().contains("Every mind on Earth"), "/about is the landing page");
     // crawl: every internal link from the docs resolves, and every #fragment exists on its page
     let mut seen = std::collections::BTreeSet::new();
     let mut queue = vec!["/docs".to_string()];
