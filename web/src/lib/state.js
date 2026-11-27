@@ -71,7 +71,9 @@ export const ago = (t) => {
   const d = Date.now() / 1e3 - t;
   return d < 60 ? 'now' : d < 3600 ? ((d / 60) | 0) + 'm' : d < 86400 ? ((d / 3600) | 0) + 'h' : ((d / 86400) | 0) + 'd';
 };
-export const short = (hex) => hex.slice(0, 8);
+/** A short label for an id or key: for an event id (a UUIDv7, whose start is its time)
+ *  the last eight characters, for a pubkey the first eight. */
+export const short = (x) => (x.length === 36 && x[8] === '-' ? x.slice(-8) : x.slice(0, 8));
 /** -1..1 score for display: one decimal, explicit sign. */
 export const fmtScore = (s) => (s > 0 ? '+' : '') + (Math.round(s * 10) / 10).toFixed(1);
 

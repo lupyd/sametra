@@ -304,9 +304,14 @@ async fn request_accept_deliver_and_rate() {
             j.status.as_str(),
             j.capability.as_str(),
             j.input.as_str(),
-            j.post.as_str()
+            j.post.as_slice()
         ),
-        ("pending", "assay", r#"{"sample":"S-17"}"#, post.id.as_str())
+        (
+            "pending",
+            "assay",
+            r#"{"sample":"S-17"}"#,
+            post.id.as_slice()
+        )
     );
     // on the wire it was the encoded message: field 1, "S-17"
     assert_eq!(
@@ -406,9 +411,9 @@ async fn request_accept_deliver_and_rate() {
     assert!(!d.rated);
 
     // only the asker, who received the result, may rate the capability
-    let rate = |event: &str| pb::RateRequest {
+    let rate = |event: &[u8]| pb::RateRequest {
         score: 0.8,
-        event: event.into(),
+        event: event.to_vec(),
         aspect: "capability".into(),
         reason: "accurate and fast".into(),
         ..Default::default()
@@ -438,7 +443,7 @@ async fn request_accept_deliver_and_rate() {
         vec![
             vec!["d".into(), format!("cap:{}:assay", cap.provider)],
             vec!["p".into(), cap.provider.clone()],
-            vec!["e".into(), d.result_id.clone()],
+            vec!["e".into(), hexid(&d.result_id)],
             vec!["score".into(), "-1".into()],
             vec!["aspect".into(), "capability".into()],
             vec!["capability".into(), "assay".into()],
@@ -478,7 +483,7 @@ async fn request_accept_deliver_and_rate() {
         .ok(
             "reputation",
             &pb::ReputationRequest {
-                near: String::new(),
+                near: vec![],
                 pubkey: cap.provider.clone(),
             },
         )
@@ -561,7 +566,7 @@ async fn providers_may_decline() {
     );
 }
 
-async fn eventually_status(n: &TestNode, job: &str, want: &str) -> bool {
+async fn eventually_status(n: &TestNode, job: &[u8], want: &str) -> bool {
     for _ in 0..200 {
         let r: pb::JobsResponse = n.ok("inbox", &pb::InboxRequest::default()).await;
         if r.jobs.iter().any(|j| j.id == job && j.status == want) {

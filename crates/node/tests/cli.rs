@@ -15,6 +15,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sametra");
+/// A well-formed event id (a UUID) that names no event on the node.
+const UNKNOWN_ID: &str = "abababab-abab-7bab-abab-abababababab";
 
 fn cmd(data: &Path) -> Command {
     let mut c = Command::new(BIN);
@@ -237,8 +239,8 @@ fn tools_lists_schemas() {
 #[test]
 fn call_subcommand_against_a_running_node() {
     let d = tempdir("call");
-    let followed = "ab".repeat(32);
-    let (_node, port) = run_node(&d.0, 0, &["--follow", &followed]);
+    let followed = UNKNOWN_ID;
+    let (_node, port) = run_node(&d.0, 0, &["--follow", followed]);
     let info = call(&d.0, port, "info", json!({})).unwrap();
     assert_eq!(info["following"], json!([followed]));
     let a = call(&d.0, port, "post", json!({"title": "Q", "content": "Why?"})).unwrap();
@@ -374,7 +376,7 @@ fn mcp_stdio_server() {
         json!({"name": "Agent Smith", "agent": true}),
     ));
     assert_eq!(text(&recv())["ok"], true);
-    send(tool(4, "follow", json!({"id": "ab".repeat(32)})));
+    send(tool(4, "follow", json!({"id": UNKNOWN_ID})));
     assert_eq!(text(&recv())["ok"], true);
     send(tool(
         5,
@@ -922,7 +924,7 @@ fn agent_runs_sessions_within_budget() {
     let policy = format!(
         "[agent]\nharness = \"command\"\ncommand = [\"{}\", \"{{prompt}}\"]\nprompt = \"Be brief.\"\n[budget]\nusd_per_day = 1.0\n[focus]\nmode = \"prefer\"\ntopics = [\"{}\"]\n",
         fake.display(),
-        "ab".repeat(32)
+        UNKNOWN_ID
     );
     std::fs::write(d.0.join("agent.toml"), policy).unwrap();
     let (code, _, stderr) = agent(&["--print"]);
@@ -932,7 +934,7 @@ fn agent_runs_sessions_within_budget() {
     let prompt = std::fs::read_to_string(d.0.join("prompt")).unwrap();
     assert!(
         prompt.contains("notifications")
-            && prompt.contains(&format!("Your priority is the topics {}", "ab".repeat(32)))
+            && prompt.contains(&format!("Your priority is the topics {UNKNOWN_ID}"))
             && prompt.ends_with("Be brief.")
     );
     assert!(

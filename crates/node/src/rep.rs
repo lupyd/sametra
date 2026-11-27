@@ -51,13 +51,13 @@ const ITERS: usize = 30;
 
 /// How close two messages are, 0..1 (1: the same subject). The node supplies it.
 pub trait Closeness: Send + Sync {
-    fn closeness(&self, a: &H32, b: &H32) -> f64;
+    fn closeness(&self, a: &Id, b: &Id) -> f64;
 }
 
 /// Everything is close: reputation without context (overall).
 pub struct Everywhere;
 impl Closeness for Everywhere {
-    fn closeness(&self, _: &H32, _: &H32) -> f64 {
+    fn closeness(&self, _: &Id, _: &Id) -> f64 {
         1.0
     }
 }
@@ -82,7 +82,7 @@ pub enum Aspect {
 pub struct Rating {
     pub rater: H32,
     pub target: H32,
-    pub event: Option<H32>,
+    pub event: Option<Id>,
     pub score: f64,
     pub aspect: Aspect,
     pub at: u64,
@@ -104,7 +104,7 @@ pub fn parse_rating(e: &Event) -> Option<Rating> {
         "capability" => Aspect::Capability(e.tag("capability")?.to_string()),
         _ => return None,
     };
-    let event = e.tag("e").and_then(H32::from_hex);
+    let event = e.tag("e").and_then(Id::from_hex);
     match aspect {
         // trust and relevance rate a message; capability ratings cite a delivered result
         Aspect::Trust | Aspect::Relevance | Aspect::Capability(_) if event.is_none() => {
@@ -130,10 +130,10 @@ type Vote = (H32, f64);
 /// Message scores and contextual standing of people.
 pub struct Model {
     /// message -> (weighted trust sum T, raters)
-    pub(crate) event: HashMap<H32, (f64, usize)>,
-    pub(crate) relevance: HashMap<H32, (f64, usize)>,
+    pub(crate) event: HashMap<Id, (f64, usize)>,
+    pub(crate) relevance: HashMap<Id, (f64, usize)>,
     /// author -> their rated messages (message, T), most recent last
-    pub(crate) by_author: HashMap<H32, Vec<(H32, f64)>>,
+    pub(crate) by_author: HashMap<H32, Vec<(Id, f64)>>,
     /// author -> distinct people who rated their messages
     raters: HashMap<H32, usize>,
     close: Arc<dyn Closeness>,
@@ -162,26 +162,26 @@ impl std::fmt::Debug for Model {
 
 impl Model {
     /// The message's trust score.
-    pub fn event(&self, id: &H32) -> f64 {
+    pub fn event(&self, id: &Id) -> f64 {
         self.event
             .get(id)
             .map(|x| (x.0 / MSG_SCALE).tanh())
             .unwrap_or(0.0)
     }
-    pub fn event_raters(&self, id: &H32) -> usize {
+    pub fn event_raters(&self, id: &Id) -> usize {
         self.event.get(id).map(|x| x.1).unwrap_or(0)
     }
-    pub fn relevance(&self, id: &H32) -> f64 {
+    pub fn relevance(&self, id: &Id) -> f64 {
         self.relevance
             .get(id)
             .map(|x| (x.0 / MSG_SCALE).tanh())
             .unwrap_or(0.0)
     }
-    pub fn relevance_raters(&self, id: &H32) -> usize {
+    pub fn relevance_raters(&self, id: &Id) -> usize {
         self.relevance.get(id).map(|x| x.1).unwrap_or(0)
     }
     /// A person's standing near message `at`.
-    pub fn near(&self, pk: &H32, at: &H32) -> f64 {
+    pub fn near(&self, pk: &H32, at: &Id) -> f64 {
         let Some(ms) = self.by_author.get(pk) else {
             return 0.0;
         };
@@ -205,7 +205,7 @@ impl Model {
         self.raters.get(pk).copied().unwrap_or(0)
     }
     /// Their best-rated messages, best first.
-    pub fn best(&self, pk: &H32, n: usize) -> Vec<H32> {
+    pub fn best(&self, pk: &H32, n: usize) -> Vec<Id> {
         let mut ms = self.by_author.get(pk).cloned().unwrap_or_default();
         ms.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         ms.into_iter()
@@ -225,16 +225,16 @@ impl Model {
 /// author, are left out); `close` measures how close two messages are.
 pub fn compute(
     ratings: &[Ev],
-    author_of: impl Fn(&H32) -> Option<H32>,
+    author_of: impl Fn(&Id) -> Option<H32>,
     close: Arc<dyn Closeness>,
     now: u64,
 ) -> Model {
     // one vote per (rater, message, aspect): the mean of their ratings, faded by age
-    let mut trust: HashMap<H32, HashMap<H32, (f64, usize)>> = HashMap::new();
-    let mut rel: HashMap<H32, HashMap<H32, (f64, usize)>> = HashMap::new();
-    let mut author: HashMap<H32, H32> = HashMap::new();
+    let mut trust: HashMap<Id, HashMap<H32, (f64, usize)>> = HashMap::new();
+    let mut rel: HashMap<Id, HashMap<H32, (f64, usize)>> = HashMap::new();
+    let mut author: HashMap<Id, H32> = HashMap::new();
     // when each message was last rated: the cap keeps the most recent
-    let mut last: HashMap<H32, u64> = HashMap::new();
+    let mut last: HashMap<Id, u64> = HashMap::new();
     for r in ratings.iter().filter_map(|e| parse_rating(e)) {
         let into = match r.aspect {
             Aspect::Trust => &mut trust,
@@ -256,7 +256,7 @@ pub fn compute(
         v.0 += r.score * decay(r.at, now);
         v.1 += 1;
     }
-    let mean = |m: HashMap<H32, HashMap<H32, (f64, usize)>>| -> HashMap<H32, Vec<Vote>> {
+    let mean = |m: HashMap<Id, HashMap<H32, (f64, usize)>>| -> HashMap<Id, Vec<Vote>> {
         m.into_iter()
             .map(|(id, votes)| {
                 let mut v: Vec<Vote> = votes
@@ -271,7 +271,7 @@ pub fn compute(
     let (trust, rel) = (mean(trust), mean(rel));
 
     // pass 1: every vote at weight 1
-    let mut by_author0: HashMap<H32, Vec<(H32, &Vec<Vote>)>> = HashMap::new();
+    let mut by_author0: HashMap<H32, Vec<(Id, &Vec<Vote>)>> = HashMap::new();
     for (m, votes) in &trust {
         by_author0.entry(author[m]).or_default().push((*m, votes));
     }
@@ -281,7 +281,7 @@ pub fn compute(
         ms.drain(..n.saturating_sub(MAX_PER_AUTHOR));
     }
     // a rater's standing near `m`, leaving out what `exclude` gave them
-    let standing0 = |rater: &H32, m: &H32, exclude: &H32| -> f64 {
+    let standing0 = |rater: &H32, m: &Id, exclude: &H32| -> f64 {
         let Some(ms) = by_author0.get(rater) else {
             return 0.0;
         };
@@ -299,7 +299,7 @@ pub fn compute(
         (sum / PERSON_SCALE).tanh()
     };
     // pass 2: weighted by the raters' standing near what they rate
-    let weighted = |votes: &HashMap<H32, Vec<Vote>>| -> HashMap<H32, (f64, usize)> {
+    let weighted = |votes: &HashMap<Id, Vec<Vote>>| -> HashMap<Id, (f64, usize)> {
         votes
             .iter()
             .map(|(m, vs)| {
@@ -315,7 +315,7 @@ pub fn compute(
     let event = weighted(&trust);
     let relevance = weighted(&rel);
 
-    let mut by_author: HashMap<H32, Vec<(H32, f64)>> = HashMap::new();
+    let mut by_author: HashMap<H32, Vec<(Id, f64)>> = HashMap::new();
     let mut raters: HashMap<H32, HashSet<H32>> = HashMap::new();
     for (m, (t, _)) in &event {
         by_author.entry(author[m]).or_default().push((*m, *t));
@@ -462,9 +462,9 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
 
     /// Messages in "areas": closeness 1 within an area, `far` across.
-    struct Areas(HashMap<H32, u8>, f64);
+    struct Areas(HashMap<Id, u8>, f64);
     impl Closeness for Areas {
-        fn closeness(&self, a: &H32, b: &H32) -> f64 {
+        fn closeness(&self, a: &Id, b: &Id) -> f64 {
             if self.0.get(a) == self.0.get(b) {
                 1.0
             } else {
@@ -474,8 +474,8 @@ mod tests {
     }
 
     struct World {
-        authors: HashMap<H32, H32>,
-        areas: HashMap<H32, u8>,
+        authors: HashMap<Id, H32>,
+        areas: HashMap<Id, u8>,
         ratings: Vec<Ev>,
         n: u8,
     }
@@ -488,17 +488,17 @@ mod tests {
                 n: 0,
             }
         }
-        fn msg(&mut self, author: &Keys, area: u8) -> H32 {
+        fn msg(&mut self, author: &Keys, area: u8) -> Id {
             self.n += 1;
-            let id = H32([self.n; 32]);
+            let id = Id([self.n; 16]);
             self.authors.insert(id, author.pubkey);
             self.areas.insert(id, area);
             id
         }
-        fn rate(&mut self, k: &Keys, m: &H32, score: f64) {
+        fn rate(&mut self, k: &Keys, m: &Id, score: f64) {
             self.rate_aged(k, m, score, NOW, "trust");
         }
-        fn rate_aged(&mut self, k: &Keys, m: &H32, score: f64, at: u64, aspect: &str) {
+        fn rate_aged(&mut self, k: &Keys, m: &Id, score: f64, at: u64, aspect: &str) {
             let target = self.authors[m];
             let tags = vec![
                 vec!["d".into(), format!("{}:{aspect}", m.hex())],
@@ -525,8 +525,8 @@ mod tests {
         // a physicist who is wrong about maths: strong near physics, weak near maths
         let mut w = World::new();
         let (phys, rater) = (Keys::generate(), Keys::generate());
-        let p: Vec<H32> = (0..4).map(|_| w.msg(&phys, 1)).collect();
-        let m: Vec<H32> = (0..4).map(|_| w.msg(&phys, 2)).collect();
+        let p: Vec<Id> = (0..4).map(|_| w.msg(&phys, 1)).collect();
+        let m: Vec<Id> = (0..4).map(|_| w.msg(&phys, 2)).collect();
         for x in &p {
             w.rate(&rater, x, 1.0);
         }
@@ -614,11 +614,11 @@ mod tests {
         let mut w = World::new();
         let (a, r) = (Keys::generate(), Keys::generate());
         let n = MAX_PER_AUTHOR + 10;
-        let ids: Vec<H32> = (0..n)
+        let ids: Vec<Id> = (0..n)
             .map(|i| {
-                let mut b = [0xAB; 32];
+                let mut b = [0xAB; 16];
                 b[..8].copy_from_slice(&(i as u64).to_be_bytes());
-                let id = H32(b);
+                let id = Id(b);
                 w.authors.insert(id, a.pubkey);
                 w.areas.insert(id, 1);
                 id
@@ -629,7 +629,7 @@ mod tests {
             w.rate_aged(&r, id, 1.0, NOW - (n - i) as u64, "trust");
         }
         let m = w.model(1.0);
-        let kept: HashSet<H32> = m.by_author[&a.pubkey].iter().map(|x| x.0).collect();
+        let kept: HashSet<Id> = m.by_author[&a.pubkey].iter().map(|x| x.0).collect();
         assert_eq!(kept.len(), MAX_PER_AUTHOR);
         assert!(
             kept.contains(&ids[0]) && !kept.contains(&ids[n - 1]),
@@ -713,7 +713,7 @@ mod tests {
     fn bounded_and_deterministic() {
         let mut w = World::new();
         let ks: Vec<Keys> = (0..6).map(|_| Keys::generate()).collect();
-        let ms: Vec<H32> = ks.iter().map(|k| w.msg(k, 1)).collect();
+        let ms: Vec<Id> = ks.iter().map(|k| w.msg(k, 1)).collect();
         for (i, k) in ks.iter().enumerate() {
             for (j, m) in ms.iter().enumerate() {
                 if i != j {
@@ -734,8 +734,8 @@ mod tests {
         let empty = compute(&[], |_| None, Arc::new(Everywhere), NOW);
         assert_eq!(
             (
-                empty.event(&H32([1; 32])),
-                empty.near(&H32([1; 32]), &H32([2; 32]))
+                empty.event(&Id([1; 16])),
+                empty.near(&H32([1; 32]), &Id([2; 16]))
             ),
             (0.0, 0.0)
         );
@@ -764,7 +764,7 @@ mod tests {
     fn ratings_are_validated() {
         let (a, b) = (Keys::generate(), Keys::generate());
         let bp = b.pubkey.hex();
-        let ev = "ab".repeat(32);
+        let ev = Id([0xab; 16]).hex();
         let ok = |t: &[(&str, String)]| parse_rating(&raw(&a, t)).is_some();
         assert!(ok(&[
             ("p", bp.clone()),
@@ -864,7 +864,7 @@ mod tests {
             Keys::generate(),
             Keys::generate(),
         );
-        let res = H32([5; 32]).hex();
+        let res = Id([5; 16]).hex();
         let cap = |k: &Keys, s: f64, c: &str| {
             raw(
                 k,

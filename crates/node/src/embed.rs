@@ -20,7 +20,7 @@
 //! - Posts are embedded in small batches in the background. If the service is
 //!   down the node keeps working on tree closeness and retries.
 
-use crate::event::H32;
+use crate::event::{H32, Id};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 
@@ -79,7 +79,7 @@ impl Vector {
 #[derive(Default)]
 pub struct Vectors {
     pub model: String,
-    map: HashMap<H32, Vector>,
+    map: HashMap<Id, Vector>,
     /// mean similarity of random pairs: what "unrelated" looks like for this model
     base: f64,
     pub dirty: bool,
@@ -92,13 +92,13 @@ impl Vectors {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
-    pub fn has(&self, id: &H32) -> bool {
+    pub fn has(&self, id: &Id) -> bool {
         self.map.contains_key(id)
     }
-    pub fn get(&self, id: &H32) -> Option<&Vector> {
+    pub fn get(&self, id: &Id) -> Option<&Vector> {
         self.map.get(id)
     }
-    pub fn insert(&mut self, id: H32, v: Vector) {
+    pub fn insert(&mut self, id: Id, v: Vector) {
         if let Some(d) = self.map.values().next().map(|x| x.q.len())
             && d != v.q.len()
         {
@@ -125,7 +125,7 @@ impl Vectors {
         }
     }
     /// Forget vectors of posts the node no longer holds.
-    pub fn retain(&mut self, keep: impl Fn(&H32) -> bool) {
+    pub fn retain(&mut self, keep: impl Fn(&Id) -> bool) {
         let n = self.map.len();
         self.map.retain(|id, _| keep(id));
         self.dirty |= self.map.len() != n;
@@ -155,7 +155,7 @@ impl Vectors {
         };
     }
     /// How close two posts are in meaning, 0..1; None if either has no vector.
-    pub fn closeness(&self, a: &H32, b: &H32) -> Option<f64> {
+    pub fn closeness(&self, a: &Id, b: &Id) -> Option<f64> {
         let (x, y) = (self.map.get(a)?, self.map.get(b)?);
         let base = if self.map.len() < CALIBRATE_FROM {
             DEFAULT_BASE
@@ -183,7 +183,7 @@ impl Vectors {
             .items
             .into_iter()
             .filter_map(|v| {
-                let id = H32(v.id.as_slice().try_into().ok()?);
+                let id = Id::from_bytes(&v.id)?;
                 Some((
                     id,
                     Vector::from_q(v.q.into_iter().map(|b| b as i8).collect()),
@@ -218,15 +218,15 @@ impl Vectors {
 /// the post tree otherwise.
 pub struct Closeness {
     pub vectors: std::sync::Arc<RwLock<Vectors>>,
-    pub root_of: HashMap<H32, H32>,
+    pub root_of: HashMap<Id, Id>,
 }
 
 impl crate::rep::Closeness for Closeness {
-    fn closeness(&self, a: &H32, b: &H32) -> f64 {
+    fn closeness(&self, a: &Id, b: &Id) -> f64 {
         if a == b {
             return 1.0;
         }
-        let r = |x: &H32| self.root_of.get(x).copied().unwrap_or(*x);
+        let r = |x: &Id| self.root_of.get(x).copied().unwrap_or(*x);
         let same_tree = r(a) == r(b);
         match self.vectors.read().closeness(a, b) {
             Some(c) => c.max(if same_tree { SAME_TREE } else { FLOOR }),
@@ -311,13 +311,13 @@ impl Vectors {
     /// The posts closest in meaning to `q`, best first: (id, rescaled closeness
     /// at least `min`), at most `k`. A scan of the byte vectors; fine for the
     /// hundred thousand or so posts a node keeps.
-    pub fn nearest(&self, q: &Vector, k: usize, min: f64) -> Vec<(H32, f64)> {
+    pub fn nearest(&self, q: &Vector, k: usize, min: f64) -> Vec<(Id, f64)> {
         let base = if self.map.len() < CALIBRATE_FROM {
             DEFAULT_BASE
         } else {
             self.base
         };
-        let mut hits: Vec<(H32, f64)> = self
+        let mut hits: Vec<(Id, f64)> = self
             .map
             .iter()
             .map(|(id, v)| (*id, ((q.cosine(v) - base) / (1.0 - base)).clamp(0.0, 1.0)))
@@ -353,7 +353,7 @@ pub use client::*;
 
 #[cfg(not(feature = "embed"))]
 impl crate::node::Node {
-    pub async fn semantic_hits(&self, _: &str, _: usize) -> Vec<(H32, f64)> {
+    pub async fn semantic_hits(&self, _: &str, _: usize) -> Vec<(Id, f64)> {
         vec![]
     }
     pub async fn semantic_keys(&self, _: &str) -> Vec<H32> {
@@ -388,7 +388,7 @@ mod client {
     pub struct Embedder {
         http: Client<HttpConnector, Full<Bytes>>,
         pub cfg: Config,
-        queue: Mutex<(VecDeque<H32>, BTreeSet<H32>)>,
+        queue: Mutex<(VecDeque<Id>, BTreeSet<Id>)>,
         wake: tokio::sync::Notify,
         /// the last error from the service, while it fails
         pub error: Mutex<Option<String>>,
@@ -402,7 +402,7 @@ mod client {
             Vector::quantize(&v)
         }
         /// Posts close in meaning to `q`: (id, closeness), best first.
-        pub async fn semantic_hits(&self, q: &str, k: usize) -> Vec<(H32, f64)> {
+        pub async fn semantic_hits(&self, q: &str, k: usize) -> Vec<(Id, f64)> {
             let Some(v) = self.embed_query(q).await else {
                 return vec![];
             };
@@ -442,7 +442,7 @@ mod client {
         }
 
         /// Embed this post when the worker gets to it.
-        pub fn enqueue(&self, id: H32) {
+        pub fn enqueue(&self, id: Id) {
             let mut q = self.queue.lock();
             if q.1.insert(id) {
                 q.0.push_back(id);
@@ -453,10 +453,10 @@ mod client {
         pub fn pending(&self) -> usize {
             self.queue.lock().0.len()
         }
-        fn take(&self, n: usize) -> Vec<H32> {
+        fn take(&self, n: usize) -> Vec<Id> {
             let mut q = self.queue.lock();
             let k = n.min(q.0.len());
-            let ids: Vec<H32> = q.0.drain(..k).collect();
+            let ids: Vec<Id> = q.0.drain(..k).collect();
             for id in &ids {
                 q.1.remove(id);
             }
@@ -565,7 +565,7 @@ mod client {
                     continue;
                 }
                 let ids = emb.take(BATCH);
-                let posts: Vec<(H32, String)> = {
+                let posts: Vec<(Id, String)> = {
                     let st = node.store.lock();
                     ids.iter()
                         .filter_map(|id| st.get(id).map(|e| (*id, text_of(e))))
@@ -613,8 +613,8 @@ mod client {
 mod tests {
     use super::*;
 
-    fn h(b: u8) -> H32 {
-        H32([b; 32])
+    fn h(b: u8) -> Id {
+        Id([b; 16])
     }
 
     #[test]
@@ -651,11 +651,11 @@ mod tests {
         );
         let mut vs = Vectors::default();
         vs.use_model("m");
-        vs.insert(H32([1; 32]), qn);
-        vs.insert(H32([2; 32]), qf);
+        vs.insert(Id([1; 16]), qn);
+        vs.insert(Id([2; 16]), qf);
         assert_eq!(
             vs.nearest(&qa, 5, 0.5).first().map(|x| x.0),
-            Some(H32([1; 32]))
+            Some(Id([1; 16]))
         );
     }
 

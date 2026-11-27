@@ -1,6 +1,7 @@
 //! Events, filters and keys. Nostr's model (secp256k1 keys, kinds, tags, BIP-340
-//! signatures, NIP-19 npub/nsec), with a binary event format of our own: the id is
-//! a hash of the canonical protobuf encoding and content is bytes with a media type.
+//! signatures, NIP-19 npub/nsec), with a binary event format of our own: the id is a
+//! UUIDv7 made of the time and the hash of the canonical protobuf encoding, the
+//! signature is over that hash, and content is bytes with a media type.
 
 use k256::schnorr::{Signature, SigningKey, VerifyingKey};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -26,8 +27,8 @@ pub const MAX_CONTENT: usize = 64 * 1024;
 /// Media types of the payloads Sametra defines. `""` is UTF-8 text (markdown).
 pub const TYPE_PROFILE: &str = "application/x-protobuf; message=sametra.Profile";
 pub const TYPE_CAPABILITY: &str = "application/x-protobuf; message=sametra.CapabilitySpec";
-/// Domain separation for event ids.
-const ID_DOMAIN: &[u8] = b"sametra/event/1\0";
+/// Domain separation for event digests.
+const ID_DOMAIN: &[u8] = b"sametra/event/2\0";
 pub const MAX_TAGS: usize = 256;
 /// A post carries at most this many ancestors besides its root (`path` markers):
 /// enough that subtree queries are one tag filter for any realistic depth.
@@ -76,12 +77,103 @@ macro_rules! hexbytes {
 hexbytes!(H32, 32);
 hexbytes!(H64, 64);
 
+/// An event id: a UUIDv7. 48 bits of the time in milliseconds, the version, then
+/// 74 bits of the event's digest (see [`Event::digest`]), so ids sort by time and
+/// anyone can check one against its event. Text form: the usual lowercase UUID.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct Id(pub [u8; 16]);
+
+impl Id {
+    /// The id of an event made at `ms` (unix milliseconds) with this digest.
+    pub fn v7(ms: u64, digest: &[u8; 32]) -> Id {
+        let mut b = [0u8; 16];
+        b[..6].copy_from_slice(&ms.to_be_bytes()[2..]);
+        b[6] = 0x70 | (digest[0] & 0x0f);
+        b[7] = digest[1];
+        b[8] = 0x80 | (digest[2] & 0x3f);
+        b[9..].copy_from_slice(&digest[3..10]);
+        Id(b)
+    }
+    /// When the event was made, in unix milliseconds.
+    pub fn ms(&self) -> u64 {
+        let mut t = [0u8; 8];
+        t[2..].copy_from_slice(&self.0[..6]);
+        u64::from_be_bytes(t)
+    }
+    /// The lowercase UUID text form, e.g. `0190a3b2-6c1e-7a4f-9d2e-1c3b5a7f9e01`.
+    pub fn hex(&self) -> String {
+        let h = hex::encode(self.0);
+        format!(
+            "{}-{}-{}-{}-{}",
+            &h[..8],
+            &h[8..12],
+            &h[12..16],
+            &h[16..20],
+            &h[20..]
+        )
+    }
+    /// Parses the UUID text form (any case), or 32 hex characters without dashes.
+    pub fn from_hex(s: &str) -> Option<Id> {
+        let h: String = match s.len() {
+            36 => {
+                let b = s.as_bytes();
+                if [8, 13, 18, 23].iter().any(|&i| b.get(i) != Some(&b'-')) {
+                    return None;
+                }
+                s.chars().filter(|c| *c != '-').collect()
+            }
+            32 => s.to_string(),
+            _ => return None,
+        };
+        let mut b = [0u8; 16];
+        hex::decode_to_slice(&h, &mut b).ok()?;
+        Some(Id(b))
+    }
+    pub fn from_bytes(b: &[u8]) -> Option<Id> {
+        Some(Id(b.try_into().ok()?))
+    }
+}
+impl fmt::Debug for Id {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.hex())
+    }
+}
+impl fmt::Display for Id {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.hex())
+    }
+}
+impl Serialize for Id {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hex())
+    }
+}
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Self::from_hex(&s).ok_or_else(|| serde::de::Error::custom("not a UUID"))
+    }
+}
+
+/// Is `s` an id in its canonical text form (a lowercase UUID)?
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36 && Id::from_hex(s).is_some_and(|id| id.hex() == s)
+}
+
+/// Unix time in milliseconds.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 // ---- event ---------------------------------------------------------------
-/// An event in memory. Tags are kept as strings for convenience: 32-byte values
-/// (ids, pubkeys) as 64 lowercase hex characters, which the binary form carries raw.
+/// An event in memory. Tags are kept as strings for convenience: ids as lowercase
+/// UUIDs and pubkeys as 64 lowercase hex characters, which the binary form carries raw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
-    pub id: H32,
+    pub id: Id,
     pub pubkey: H32,
     pub created_at: u64,
     pub kind: u32,
@@ -98,14 +190,21 @@ fn is_hex32(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// A tag value as it travels: 32-byte values raw, the rest as text.
+/// A tag value as it travels: ids (16 bytes) and pubkeys (32 bytes) raw, the rest as text.
 pub fn value_to_pb(s: &str) -> crate::pb::TagValue {
-    match hex::decode(s) {
-        Ok(raw) if is_hex32(s) => crate::pb::TagValue {
+    let raw = if is_uuid(s) {
+        Id::from_hex(s).map(|id| id.0.to_vec())
+    } else if is_hex32(s) {
+        hex::decode(s).ok()
+    } else {
+        None
+    };
+    match raw {
+        Some(raw) => crate::pb::TagValue {
             raw,
             ..Default::default()
         },
-        _ => crate::pb::TagValue {
+        None => crate::pb::TagValue {
             text: s.to_string(),
             ..Default::default()
         },
@@ -114,8 +213,9 @@ pub fn value_to_pb(s: &str) -> crate::pb::TagValue {
 pub fn value_from_pb(v: &crate::pb::TagValue) -> Option<String> {
     match (v.raw.len(), v.text.is_empty()) {
         (0, _) => Some(v.text.clone()),
+        (16, true) => Id::from_bytes(&v.raw).map(|id| id.hex()),
         (32, true) => Some(hex::encode(&v.raw)),
-        _ => None, // raw values are 32 bytes, and never text as well
+        _ => None, // raw values are ids or pubkeys, and never text as well
     }
 }
 fn tags_to_pb(tags: &[Vec<String>]) -> Vec<crate::pb::Tag> {
@@ -154,7 +254,7 @@ impl Event {
     /// Structural conversion only; call `validate()` before trusting it.
     pub fn from_pb(p: crate::pb::Event) -> Option<Event> {
         Some(Event {
-            id: H32(p.id.try_into().ok()?),
+            id: Id::from_bytes(&p.id)?,
             pubkey: H32(p.pubkey.try_into().ok()?),
             created_at: p.created_at,
             kind: p.kind,
@@ -169,7 +269,33 @@ impl Event {
         })
     }
 
-    /// sha256 of the domain tag and the canonical encoding of everything but id and sig.
+    /// What the signature covers: sha256 of the domain tag and the canonical
+    /// encoding of everything but id and sig (`ms` is the time in milliseconds).
+    #[allow(clippy::too_many_arguments)]
+    pub fn digest(
+        pk: &H32,
+        ms: u64,
+        kind: u32,
+        tags: &[Vec<String>],
+        content: &[u8],
+        content_type: &str,
+    ) -> [u8; 32] {
+        let body = crate::pb::EventBody {
+            pubkey: pk.0.to_vec(),
+            created_at: ms / 1000,
+            kind,
+            tags: tags_to_pb(tags),
+            content: content.to_vec(),
+            content_type: content_type.to_string(),
+            millis: (ms % 1000) as u32,
+        };
+        let mut h = Sha256::new();
+        h.update(ID_DOMAIN);
+        h.update(crate::pb::encode(&body));
+        h.finalize().into()
+    }
+    /// The id of an event made at the start of second `created_at` (tests and tools
+    /// that set times by hand).
     pub fn compute_id(
         pk: &H32,
         created_at: u64,
@@ -177,19 +303,9 @@ impl Event {
         tags: &[Vec<String>],
         content: &[u8],
         content_type: &str,
-    ) -> H32 {
-        let body = crate::pb::EventBody {
-            pubkey: pk.0.to_vec(),
-            created_at,
-            kind,
-            tags: tags_to_pb(tags),
-            content: content.to_vec(),
-            content_type: content_type.to_string(),
-        };
-        let mut h = Sha256::new();
-        h.update(ID_DOMAIN);
-        h.update(crate::pb::encode(&body));
-        H32(h.finalize().into())
+    ) -> Id {
+        let ms = created_at.saturating_mul(1000);
+        Id::v7(ms, &Self::digest(pk, ms, kind, tags, content, content_type))
     }
 
     /// The content as text: for text media types, valid UTF-8; else empty.
@@ -215,20 +331,24 @@ impl Event {
         if is_text(&self.content_type) && std::str::from_utf8(&self.content).is_err() {
             return Err("invalid: text content is not UTF-8");
         }
-        if Self::compute_id(
+        let ms = self.id.ms();
+        if ms / 1000 != self.created_at {
+            return Err("invalid: id time does not match created_at");
+        }
+        let digest = Self::digest(
             &self.pubkey,
-            self.created_at,
+            ms,
             self.kind,
             &self.tags,
             &self.content,
             &self.content_type,
-        ) != self.id
-        {
+        );
+        if Id::v7(ms, &digest) != self.id {
             return Err("invalid: bad id");
         }
         let vk = VerifyingKey::from_slice(&self.pubkey.0).map_err(|_| "invalid: bad pubkey")?;
         let sig = Signature::from_slice(&self.sig.0).map_err(|_| "invalid: bad sig")?;
-        vk.verify_raw(&self.id.0, &sig)
+        vk.verify_raw(&digest, &sig)
             .map_err(|_| "invalid: bad signature")
     }
 
@@ -254,16 +374,16 @@ impl Event {
         (30000..40000).contains(&self.kind)
     }
     /// The parent post (`e` tag marked "reply"), if this is not a top-level topic.
-    pub fn parent(&self) -> Option<H32> {
+    pub fn parent(&self) -> Option<Id> {
         self.marked("reply").next()
     }
     /// The top-level topic of this post's tree (`e` tag marked "root").
-    pub fn root(&self) -> Option<H32> {
+    pub fn root(&self) -> Option<Id> {
         self.marked("root").next().or_else(|| self.parent())
     }
     /// Every ancestor this post names: root first, then the path, then the parent.
-    pub fn ancestors(&self) -> Vec<H32> {
-        let mut v: Vec<H32> = self
+    pub fn ancestors(&self) -> Vec<Id> {
+        let mut v: Vec<Id> = self
             .marked("root")
             .chain(self.marked("path"))
             .chain(self.marked("reply"))
@@ -277,8 +397,8 @@ impl Event {
     /// and itself if it is a top-level post or has a title. Nodes announce the
     /// anchors they hold posts under; anyone looking for a subtree asks for the
     /// nearest one. Root first, the post itself (if an anchor) last.
-    pub fn anchors(&self) -> Vec<H32> {
-        let mut v: Vec<H32> = self.root().into_iter().collect();
+    pub fn anchors(&self) -> Vec<Id> {
+        let mut v: Vec<Id> = self.root().into_iter().collect();
         v.extend(
             self.tags
                 .iter()
@@ -288,7 +408,7 @@ impl Event {
                         && t[4] == "topic"
                         && (t[3] == "path" || t[3] == "reply")
                 })
-                .filter_map(|t| H32::from_hex(&t[1])),
+                .filter_map(|t| Id::from_hex(&t[1])),
         );
         if self.root().is_none() || self.tag("title").is_some_and(|t| !t.trim().is_empty()) {
             v.push(self.id);
@@ -297,24 +417,24 @@ impl Event {
         v.retain(|x| seen.insert(*x));
         v
     }
-    fn marked<'a>(&'a self, marker: &'a str) -> impl Iterator<Item = H32> + 'a {
+    fn marked<'a>(&'a self, marker: &'a str) -> impl Iterator<Item = Id> + 'a {
         self.tags
             .iter()
             .filter(move |t| t.len() >= 4 && t[0] == "e" && t[3] == marker)
-            .filter_map(|t| H32::from_hex(&t[1]))
+            .filter_map(|t| Id::from_hex(&t[1]))
     }
 }
 
 /// Tags that place a post under `parent`, whose own ancestors are `parent_ancestors`
 /// (root first): the root, up to `MAX_PATH` nearest other ancestors, and the parent.
-pub fn ancestry_tags(parent: &H32, parent_ancestors: &[H32]) -> Vec<Vec<String>> {
+pub fn ancestry_tags(parent: &Id, parent_ancestors: &[Id]) -> Vec<Vec<String>> {
     ancestry_tags_marked(parent, parent_ancestors, &[])
 }
 
 /// The tags that place a post directly under `parent`, marking which ancestors
 /// are titled subtopics (see [`Event::anchors`]).
 pub fn tags_under(parent: &Event) -> Vec<Vec<String>> {
-    let titled: Vec<H32> = parent
+    let titled: Vec<Id> = parent
         .anchors()
         .into_iter()
         .filter(|a| Some(*a) != parent.root() || *a == parent.id)
@@ -322,12 +442,8 @@ pub fn tags_under(parent: &Event) -> Vec<Vec<String>> {
     ancestry_tags_marked(&parent.id, &parent.ancestors(), &titled)
 }
 
-fn ancestry_tags_marked(
-    parent: &H32,
-    parent_ancestors: &[H32],
-    titled: &[H32],
-) -> Vec<Vec<String>> {
-    let e = |id: &H32, m: &str| {
+fn ancestry_tags_marked(parent: &Id, parent_ancestors: &[Id], titled: &[Id]) -> Vec<Vec<String>> {
+    let e = |id: &Id, m: &str| {
         let mut t = vec!["e".to_string(), id.hex(), String::new(), m.to_string()];
         if titled.contains(id) && m != "root" {
             t.push("topic".into());
@@ -336,7 +452,7 @@ fn ancestry_tags_marked(
     };
     let root = parent_ancestors.first().unwrap_or(parent);
     let mut tags = vec![e(root, "root")];
-    let inner: Vec<&H32> = parent_ancestors.iter().skip(1).collect();
+    let inner: Vec<&Id> = parent_ancestors.iter().skip(1).collect();
     for a in inner.iter().skip(inner.len().saturating_sub(MAX_PATH)) {
         tags.push(e(a, "path"));
     }
@@ -431,14 +547,15 @@ impl Keys {
         content_type: &str,
         created_at: u64,
     ) -> Event {
-        let id = Event::compute_id(
-            &self.pubkey,
-            created_at,
-            kind,
-            &tags,
-            &content,
-            content_type,
-        );
+        // the id carries milliseconds: the current ones when the event is made now
+        let now = now_ms();
+        let ms = if now / 1000 == created_at {
+            now
+        } else {
+            created_at.saturating_mul(1000)
+        };
+        let digest = Event::digest(&self.pubkey, ms, kind, &tags, &content, content_type);
+        let id = Id::v7(ms, &digest);
         // BIP-340 auxiliary randomness only hardens against side channels; a
         // signature made with zeros (if the OS has no randomness) is still valid and safe
         let mut aux = [0u8; 32];
@@ -447,7 +564,7 @@ impl Keys {
             clippy::expect_used,
             reason = "fails only for a zero nonce, with probability 2^-256"
         )]
-        let sig = self.sk.sign_raw(&id.0, &aux).expect("BIP-340 signing");
+        let sig = self.sk.sign_raw(&digest, &aux).expect("BIP-340 signing");
         let mut sb = [0u8; 64];
         sb.copy_from_slice(&sig.to_bytes());
         Event {
@@ -505,8 +622,14 @@ impl Filter {
                 .map(hex::encode)
                 .collect::<Vec<_>>()
         };
+        let ids = |v: &Vec<Vec<u8>>| {
+            v.iter()
+                .filter_map(|b| Id::from_bytes(b))
+                .map(|id| id.hex())
+                .collect::<Vec<_>>()
+        };
         Filter {
-            ids: (!p.ids.is_empty()).then(|| hex32(&p.ids)),
+            ids: (!p.ids.is_empty()).then(|| ids(&p.ids)),
             authors: (!p.authors.is_empty()).then(|| hex32(&p.authors)),
             kinds: (!p.kinds.is_empty()).then(|| p.kinds.clone()),
             tags: p
@@ -537,7 +660,13 @@ impl Filter {
                 .collect::<Vec<_>>()
         };
         crate::pb::Filter {
-            ids: raw(&self.ids),
+            ids: self
+                .ids
+                .iter()
+                .flatten()
+                .filter_map(|i| Id::from_hex(i))
+                .map(|i| i.0.to_vec())
+                .collect(),
             authors: raw(&self.authors),
             kinds: self.kinds.clone().unwrap_or_default(),
             tags: self
@@ -904,7 +1033,7 @@ mod tests {
             .to_pb()
             .ids[0]
                 .len(),
-            32
+            16
         );
     }
 
@@ -919,7 +1048,7 @@ mod tests {
         let k = Keys::generate();
         let e = k.sign(K_POST, vec![], "x".into());
         let mut bad_id = e.clone();
-        bad_id.id.0[0] ^= 1;
+        bad_id.id.0[12] ^= 1;
         assert_eq!(bad_id.validate(), Err("invalid: bad id"));
         let mut bad_sig = e.clone();
         bad_sig.sig.0[5] ^= 1;
@@ -975,28 +1104,91 @@ mod tests {
     }
 
     #[test]
-    fn id_is_the_hash_of_the_canonical_encoding() {
+    fn id_is_a_uuidv7_of_the_time_and_the_hash_of_the_canonical_encoding() {
         let pk = H32([7; 32]);
-        let t = tags(&[&["c", "m"], &["e", &"ab".repeat(32)]]);
+        let uid = "0190a3b2-6c1e-7a4f-9d2e-1c3b5a7f9e01";
+        let t = tags(&[&["c", "m"], &["e", uid]]);
         let id = Event::compute_id(&pk, 1700000000, 11, &t, b"a\"b\n", "");
-        // a hand-written encoding of EventBody: field 1 pubkey, 2 created_at, 3 kind, 4 tags, 5 content
+        // a hand-written encoding of EventBody: field 1 pubkey, 2 created_at, 3 kind, 4 tags,
+        // 5 content (6 content type and 7 millis are unset)
         let mut body = vec![0x0a, 32];
         body.extend([7u8; 32]);
         body.extend([0x10, 0x80, 0xe2, 0xcf, 0xaa, 0x06]); // varint 1700000000
         body.extend([0x18, 11]);
         body.extend([0x22, 10, 0x0a, 3, 0x0a, 1, b'c', 0x0a, 3, 0x0a, 1, b'm']); // tag ["c","m"]: text values
-        body.extend([0x22, 41, 0x0a, 3, 0x0a, 1, b'e', 0x0a, 34, 0x12, 32]); // tag ["e", <raw 32 bytes>]
-        body.extend([0xab; 32]);
+        body.extend([0x22, 25, 0x0a, 3, 0x0a, 1, b'e', 0x0a, 18, 0x12, 16]); // tag ["e", <raw 16-byte id>]
+        body.extend(Id::from_hex(uid).unwrap().0);
         body.extend([0x2a, 4, b'a', b'"', b'b', b'\n']);
         let mut h = Sha256::new();
-        h.update(b"sametra/event/1\0");
+        h.update(b"sametra/event/2\0");
         h.update(&body);
-        assert_eq!(id.0, <[u8; 32]>::from(h.finalize()));
+        let digest: [u8; 32] = h.finalize().into();
+        assert_eq!(id, Id::v7(1_700_000_000_000, &digest));
+        // a UUIDv7: the time first, then version 7 and variant 0b10 around the digest bits
+        assert_eq!(id.ms(), 1_700_000_000_000);
+        assert_eq!((id.0[6] >> 4, id.0[8] >> 6), (7, 0b10));
+        assert_eq!(
+            (id.0[6] & 0x0f, id.0[7], id.0[8] & 0x3f),
+            (digest[0] & 0x0f, digest[1], digest[2] & 0x3f)
+        );
+        assert_eq!(&id.0[9..], &digest[3..10]);
         // unset content type and an empty one are the same thing; a set one changes the id
         assert_ne!(
             id,
             Event::compute_id(&pk, 1700000000, 11, &t, b"a\"b\n", "text/plain")
         );
+    }
+
+    #[test]
+    fn ids_read_and_write_as_uuids_and_sort_by_time() {
+        let k = Keys::generate();
+        let a = k.sign_at(K_POST, vec![], "a".into(), 1_700_000_000);
+        let b = k.sign_at(K_POST, vec![], "b".into(), 1_700_000_001);
+        assert!(a.id < b.id, "later events have larger ids");
+        let text = a.id.hex();
+        assert_eq!(text.len(), 36);
+        assert_eq!(&text[14..15], "7");
+        assert_eq!(Id::from_hex(&text), Some(a.id));
+        assert_eq!(Id::from_hex(&text.to_uppercase()), Some(a.id));
+        assert_eq!(Id::from_hex(&text.replace('-', "")), Some(a.id));
+        assert_eq!(Id::from_hex("not-a-uuid"), None);
+        assert_eq!(
+            Id::from_hex(&"ab".repeat(32)),
+            None,
+            "a 32-byte hash is not an id"
+        );
+        assert_eq!(serde_json::to_string(&a.id).unwrap(), format!("\"{text}\""));
+        // a reference to it travels as 16 raw bytes and reads back the same
+        let v = value_to_pb(&text);
+        assert_eq!((v.raw.len(), v.text.as_str()), (16, ""));
+        assert_eq!(value_from_pb(&v), Some(text.clone()));
+        // only the canonical (lowercase) form is taken for an id; anything else is text
+        assert_eq!(value_to_pb(&text.to_uppercase()).raw.len(), 0);
+        // events made now carry the current milliseconds
+        let now = k.sign(K_POST, vec![], "now".into());
+        assert_eq!(now.id.ms() / 1000, now.created_at);
+        assert!(now.validate().is_ok());
+    }
+
+    #[test]
+    fn ids_are_checked_against_their_events() {
+        let k = Keys::generate();
+        let e = k.sign(K_POST, vec![], "x".into());
+        // another time in the id, same digest bits: refused
+        let mut moved = e.clone();
+        moved.id.0[5] ^= 1;
+        assert!(moved.validate().is_err());
+        // an id from another second than created_at: refused
+        let mut early = e.clone();
+        early.created_at -= 1;
+        assert_eq!(
+            early.validate(),
+            Err("invalid: id time does not match created_at")
+        );
+        // flipping any digest bit of the id: refused
+        let mut flipped = e.clone();
+        flipped.id.0[15] ^= 1;
+        assert_eq!(flipped.validate(), Err("invalid: bad id"));
     }
 
     #[test]
@@ -1023,8 +1215,12 @@ mod tests {
     #[test]
     fn ancestry() {
         let k = Keys::generate();
-        let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
-        let h = |s: &str| H32::from_hex(s).unwrap();
+        let (a, b, c) = (
+            Id([0xa; 16]).hex(),
+            Id([0xb; 16]).hex(),
+            Id([0xc; 16]).hex(),
+        );
+        let h = |s: &str| Id::from_hex(s).unwrap();
         let top = k.sign(K_POST, vec![], String::new());
         assert_eq!(
             (top.parent(), top.root(), top.ancestors()),
@@ -1045,14 +1241,14 @@ mod tests {
         assert_eq!((deep.parent(), deep.root()), (Some(h(&c)), Some(h(&a))));
         assert_eq!(deep.ancestors(), [h(&a), h(&b), h(&c)]);
         // very deep: the root and the nearest MAX_PATH ancestors
-        let chain: Vec<H32> = (0..100u8).map(|i| H32([i; 32])).collect();
-        let t = ancestry_tags(&H32([200; 32]), &chain);
+        let chain: Vec<Id> = (0..100u8).map(|i| Id([i; 16])).collect();
+        let t = ancestry_tags(&Id([200; 16]), &chain);
         let e = k.sign(K_POST, t, String::new());
         let anc = e.ancestors();
         assert_eq!(anc.len(), 1 + MAX_PATH + 1);
         assert_eq!(
             (anc[0], anc[1], *anc.last().unwrap()),
-            (chain[0], chain[100 - MAX_PATH], H32([200; 32]))
+            (chain[0], chain[100 - MAX_PATH], Id([200; 16]))
         );
         let junk = k.sign(
             K_POST,
@@ -1321,7 +1517,7 @@ mod tests {
     #[test]
     fn filter_pb_conversion() {
         let p = crate::pb::Filter {
-            ids: vec![vec![0xab; 32]],
+            ids: vec![vec![0xab; 16], vec![0xcd; 32]],
             tags: vec![
                 crate::pb::TagFilter {
                     name: "c".into(),
@@ -1335,7 +1531,11 @@ mod tests {
             ..Default::default()
         };
         let f = Filter::from_pb(&p);
-        assert_eq!(f.ids, Some(vec!["ab".repeat(32)]));
+        assert_eq!(
+            f.ids,
+            Some(vec![Id([0xab; 16]).hex()]),
+            "ids are 16 bytes; others are dropped"
+        );
         assert_eq!(f.tags, vec![("c".to_string(), vec!["x".to_string()])]);
         assert!(
             f.authors.is_none()

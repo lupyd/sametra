@@ -39,6 +39,9 @@ mod imp {
     fn h32(b: &[u8]) -> Option<H32> {
         Some(H32(b.try_into().ok()?))
     }
+    fn id(b: &[u8]) -> Option<Id> {
+        Id::from_bytes(b)
+    }
 
     impl Disk {
         pub fn open(path: &Path, limit: u64) -> Result<Disk, String> {
@@ -126,7 +129,7 @@ mod imp {
             for t in &e.tags {
                 if t.len() >= 2
                     && (t[0] == "e" || t[0] == "q")
-                    && let Some(r) = H32::from_hex(&t[1])
+                    && let Some(r) = Id::from_hex(&t[1])
                 {
                     let _ = self
                         .db
@@ -136,7 +139,7 @@ mod imp {
             }
         }
 
-        pub fn get(&self, id: &H32) -> Option<Event> {
+        pub fn get(&self, id: &Id) -> Option<Event> {
             self.db
                 .prepare_cached("SELECT data FROM events WHERE id = ?1")
                 .and_then(|mut s| {
@@ -148,7 +151,7 @@ mod imp {
                 .and_then(|b| decode(&b))
         }
 
-        pub fn contains(&self, id: &H32) -> bool {
+        pub fn contains(&self, id: &Id) -> bool {
             self.db
                 .prepare_cached("SELECT 1 FROM events WHERE id = ?1")
                 .and_then(|mut s| s.exists([&id.0[..]]))
@@ -156,7 +159,7 @@ mod imp {
         }
 
         /// Forget an event entirely (replaced, deleted by its author, too old).
-        pub fn delete(&mut self, id: &H32) {
+        pub fn delete(&mut self, id: &Id) {
             let size: Option<i64> = self
                 .db
                 .prepare_cached("DELETE FROM events WHERE id = ?1 RETURNING length(data)")
@@ -174,7 +177,7 @@ mod imp {
         }
 
         /// The newest version of a replaceable event held here: (created_at, id).
-        pub fn replaceable(&self, pk: &H32, kind: u32, d: &str) -> Vec<(u64, H32)> {
+        pub fn replaceable(&self, pk: &H32, kind: u32, d: &str) -> Vec<(u64, Id)> {
             let Ok(mut s) = self.db.prepare_cached(
                 "SELECT created_at, id FROM events WHERE pubkey = ?1 AND kind = ?2 AND d = ?3",
             ) else {
@@ -185,14 +188,14 @@ mod imp {
             })
             .map(|rows| {
                 rows.flatten()
-                    .filter_map(|(t, id)| Some((t as u64, h32(&id)?)))
+                    .filter_map(|(t, i)| Some((t as u64, id(&i)?)))
                     .collect()
             })
             .unwrap_or_default()
         }
 
         /// What it ranked when memory let go of it: eviction here starts from there.
-        pub fn set_rank(&mut self, id: &H32, rank: f64) {
+        pub fn set_rank(&mut self, id: &Id, rank: f64) {
             let _ = self
                 .db
                 .prepare_cached("UPDATE events SET rank = ?2 WHERE id = ?1")
@@ -200,7 +203,7 @@ mod imp {
         }
 
         /// Events with an `e` or `q` tag naming `id`.
-        pub fn referencing(&self, id: &H32) -> Vec<H32> {
+        pub fn referencing(&self, id: &Id) -> Vec<Id> {
             let Ok(mut s) = self
                 .db
                 .prepare_cached("SELECT id FROM refs WHERE target = ?1")
@@ -208,7 +211,7 @@ mod imp {
                 return vec![];
             };
             s.query_map([&id.0[..]], |r| r.get::<_, Vec<u8>>(0))
-                .map(|rows| rows.flatten().filter_map(|b| h32(&b)).collect())
+                .map(|rows| rows.flatten().filter_map(|b| Id::from_bytes(&b)).collect())
                 .unwrap_or_default()
         }
 
@@ -243,7 +246,7 @@ mod imp {
             f: &Filter,
             limit: usize,
             scan: usize,
-            skip: impl Fn(&H32) -> bool,
+            skip: impl Fn(&Id) -> bool,
         ) -> Vec<Event> {
             let mut out = vec![];
             let mut sql =
@@ -290,7 +293,7 @@ mod imp {
         pub fn forget_before(
             &mut self,
             cutoff: u64,
-            protected: impl Fn(&H32, u32, &H32) -> bool,
+            protected: impl Fn(&Id, u32, &H32) -> bool,
         ) -> usize {
             let victims = self.candidates(
                 "WHERE created_at < ?1 ORDER BY created_at",
@@ -305,7 +308,7 @@ mod imp {
         }
 
         /// Shrink back under the limit (to 90% of it), lowest-ranked first.
-        pub fn enforce(&mut self, protected: impl Fn(&H32, u32, &H32) -> bool) -> usize {
+        pub fn enforce(&mut self, protected: impl Fn(&Id, u32, &H32) -> bool) -> usize {
             if self.size() <= self.limit {
                 return 0;
             }
@@ -339,8 +342,8 @@ mod imp {
             order: &str,
             arg: i64,
             max: usize,
-            protected: &impl Fn(&H32, u32, &H32) -> bool,
-        ) -> Vec<H32> {
+            protected: &impl Fn(&Id, u32, &H32) -> bool,
+        ) -> Vec<Id> {
             let sql = format!("SELECT id, kind, pubkey FROM events {order}");
             let Ok(mut s) = self.db.prepare(&sql) else {
                 return vec![];
@@ -355,7 +358,7 @@ mod imp {
                 return vec![];
             };
             rows.flatten()
-                .filter_map(|(id, kind, pk)| Some((h32(&id)?, kind, h32(&pk)?)))
+                .filter_map(|(i, kind, pk)| Some((id(&i)?, kind, h32(&pk)?)))
                 .filter(|(id, kind, pk)| !protected(id, *kind, pk))
                 .map(|(id, _, _)| id)
                 .take(max)
@@ -388,40 +391,34 @@ mod imp {
         pub fn put(&mut self, _: &Event) {
             match *self {}
         }
-        pub fn get(&self, _: &H32) -> Option<Event> {
+        pub fn get(&self, _: &Id) -> Option<Event> {
             match *self {}
         }
-        pub fn contains(&self, _: &H32) -> bool {
+        pub fn contains(&self, _: &Id) -> bool {
             match *self {}
         }
-        pub fn delete(&mut self, _: &H32) {
+        pub fn delete(&mut self, _: &Id) {
             match *self {}
         }
-        pub fn replaceable(&self, _: &H32, _: u32, _: &str) -> Vec<(u64, H32)> {
+        pub fn replaceable(&self, _: &H32, _: u32, _: &str) -> Vec<(u64, Id)> {
             match *self {}
         }
-        pub fn set_rank(&mut self, _: &H32, _: f64) {
+        pub fn set_rank(&mut self, _: &Id, _: f64) {
             match *self {}
         }
-        pub fn referencing(&self, _: &H32) -> Vec<H32> {
+        pub fn referencing(&self, _: &Id) -> Vec<Id> {
             match *self {}
         }
         pub fn hot(&self, _: usize, _: impl Fn(&Event) -> bool) -> Vec<Event> {
             match *self {}
         }
-        pub fn query(
-            &self,
-            _: &Filter,
-            _: usize,
-            _: usize,
-            _: impl Fn(&H32) -> bool,
-        ) -> Vec<Event> {
+        pub fn query(&self, _: &Filter, _: usize, _: usize, _: impl Fn(&Id) -> bool) -> Vec<Event> {
             match *self {}
         }
-        pub fn forget_before(&mut self, _: u64, _: impl Fn(&H32, u32, &H32) -> bool) -> usize {
+        pub fn forget_before(&mut self, _: u64, _: impl Fn(&Id, u32, &H32) -> bool) -> usize {
             match *self {}
         }
-        pub fn enforce(&mut self, _: impl Fn(&H32, u32, &H32) -> bool) -> usize {
+        pub fn enforce(&mut self, _: impl Fn(&Id, u32, &H32) -> bool) -> usize {
             match *self {}
         }
     }

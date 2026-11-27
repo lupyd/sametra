@@ -170,13 +170,13 @@ async fn standing_carries_across_trees_by_meaning() {
         "rate",
         &pb::RateRequest {
             score: 0.9,
-            event: folding.id.hex(),
+            event: uid(&folding.id),
             ..Default::default()
         },
     )
     .await;
-    let near = |x: &H32| pb::ReputationRequest {
-        near: x.hex(),
+    let near = |x: &Id| pb::ReputationRequest {
+        near: uid(x),
         pubkey: alice.npub(),
     };
     let at = |r: pb::ReputationResponse| r.entries[0].rep;
@@ -228,7 +228,7 @@ async fn a_service_that_is_down_is_retried_and_the_tree_stands_in() {
         "rate",
         &pb::RateRequest {
             score: 0.9,
-            event: a.id.hex(),
+            event: uid(&a.id),
             ..Default::default()
         },
     )
@@ -237,7 +237,7 @@ async fn a_service_that_is_down_is_retried_and_the_tree_stands_in() {
         .ok(
             "reputation",
             &pb::ReputationRequest {
-                near: b.id.hex(),
+                near: uid(&b.id),
                 pubkey: alice.npub(),
             },
         )
@@ -331,5 +331,8 @@ async fn search_by_meaning_here_and_across_the_network() {
     let r: pb::Items = newcomer
         .ok("search", &s("car motor breakdown", "network"))
         .await;
-    assert_eq!(r.items.first().map(|i| i.id.as_str()), Some(t.id.as_str()));
+    assert_eq!(
+        r.items.first().map(|i| i.id.as_slice()),
+        Some(t.id.as_slice())
+    );
 }

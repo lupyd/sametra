@@ -109,7 +109,23 @@ mod tests {
         let back: crate::pb::IpfsAddRequest = serde_json::from_value(v).unwrap();
         assert_eq!(back.data, [0, 1, 2, 255]);
         let f: crate::pb::Filter =
-            serde_json::from_value(serde_json::json!({"ids": ["q83v"]})).unwrap();
-        assert_eq!(f.ids, [vec![0xab, 0xcd, 0xef]]);
+            serde_json::from_value(serde_json::json!({"authors": ["q83v"]})).unwrap();
+        assert_eq!(f.authors, [vec![0xab, 0xcd, 0xef]]);
+        // event ids are the exception: UUID strings, so they can be read and pasted
+        let id = crate::event::Id([0x01; 16]);
+        let f: crate::pb::Filter =
+            serde_json::from_value(serde_json::json!({"ids": [id.hex()]})).unwrap();
+        assert_eq!(f.ids, [id.0.to_vec()]);
+        assert_eq!(serde_json::to_value(&f).unwrap()["ids"][0], id.hex());
+        let ack = crate::pb::Ack::default();
+        assert_eq!(
+            serde_json::to_value(&ack).unwrap()["id"],
+            "",
+            "no id: an empty string"
+        );
+        assert!(
+            serde_json::from_value::<crate::pb::IdRequest>(serde_json::json!({"id": "nope"}))
+                .is_err()
+        );
     }
 }

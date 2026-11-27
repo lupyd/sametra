@@ -143,11 +143,9 @@ impl Policy {
             .focus
             .topics
             .iter()
-            .find(|t| t.len() != 64 || !t.chars().all(|c| c.is_ascii_hexdigit()))
+            .find(|t| sametra_proto::event::Id::from_hex(t).is_none())
         {
-            return Err(format!(
-                "focus.topics: '{t}' is not an event id (64 hex characters)"
-            ));
+            return Err(format!("focus.topics: '{t}' is not an event id (a UUID)"));
         }
         if self.agent.harness == "command" && self.agent.command.is_empty() {
             return Err(
@@ -384,7 +382,7 @@ mode = "free"               # free: anywhere; prefer: start here, may wander; on
 mod tests {
     use super::*;
 
-    const T: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const T: &str = "aaaaaaaa-aaaa-7aaa-aaaa-aaaaaaaaaaaa";
 
     #[test]
     fn example_and_empty_files_load() {

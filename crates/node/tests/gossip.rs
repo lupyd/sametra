@@ -93,7 +93,7 @@ async fn ratings_and_profiles_propagate() {
         },
     )
     .await;
-    let (ka, gid) = (a.node.keys.pubkey, H32::from_hex(&good.id).unwrap());
+    let (ka, gid) = (a.node.keys.pubkey, good.id.id());
     let rep_on = |n: &TestNode| n.node.model().near(&ka, &gid);
     assert!(
         eventually(T, || rep_on(&a) > 0.0).await,
@@ -129,7 +129,7 @@ async fn scoped_nodes_only_keep_what_they_follow() {
         },
     )
     .await;
-    let tid = H32::from_hex(&topic.id).unwrap();
+    let tid = topic.id.id();
     let b = spawn(move |c| {
         c.relay_all = false;
         c.follow = vec![tid];
@@ -329,7 +329,7 @@ async fn client_subscriptions() {
     n.ok::<_, pb::Ack>("post", &post("elsewhere", "x")).await;
     let under_topic = || Filter {
         kinds: Some(vec![11]),
-        tags: vec![("e".into(), vec![topic.id.clone()])],
+        tags: vec![("e".into(), vec![hexid(&topic.id)])],
         limit: Some(2),
         ..Default::default()
     };
@@ -348,10 +348,7 @@ async fn client_subscriptions() {
         got.push(e);
     }
     assert_eq!(got.len(), 2, "limit honoured");
-    assert!(
-        got.iter()
-            .all(|e| e.parent().map(|p| p.hex()) == Some(topic.id.clone()))
-    );
+    assert!(got.iter().all(|e| e.parent() == Some(topic.id.id())));
     assert!(
         got[0].created_at <= got[1].created_at,
         "stored events are sent oldest first"
@@ -361,7 +358,7 @@ async fn client_subscriptions() {
     let live: pb::Ack = n.ok("post", &reply(&topic.id, "live")).await;
     let m = recv(&mut ws).await;
     assert_eq!(
-        (m.type_pb, hex::encode(&m.event.unwrap().id)),
+        (m.type_pb, m.event.unwrap().id),
         (pb::F_EVENT, live.id.clone())
     );
     n.ok::<_, pb::Ack>("post", &post("not for us", "x")).await;
@@ -492,16 +489,16 @@ async fn search_reaches_beyond_direct_peers() {
         !b.has(&found.id) && !c.has(&found.id),
         "not gossiped to nodes that do not follow it"
     );
-    let s = |scope: &str, within: &str| pb::SearchRequest {
+    let s = |scope: &str, within: &[u8]| pb::SearchRequest {
         query: "zebrafish regeneration".into(),
         scope: scope.into(),
-        within: within.into(),
+        within: within.to_vec(),
         ..Default::default()
     };
-    let local: pb::Items = e.ok("search", &s("node", "")).await;
+    let local: pb::Items = e.ok("search", &s("node", b"")).await;
     assert!(local.items.is_empty());
     // network scope: three levels (e -> c -> b -> a)
-    let net: pb::Items = e.ok("search", &s("network", "")).await;
+    let net: pb::Items = e.ok("search", &s("network", b"")).await;
     assert_eq!(net.items.len(), 1, "three levels reach a");
     assert_eq!(net.items[0].id, found.id);
     assert!(
@@ -521,8 +518,11 @@ async fn search_reaches_beyond_direct_peers() {
     )
     .await;
     let inside: pb::Items = c.ok("search", &s("network", &found.id)).await;
-    let ids: Vec<&str> = inside.items.iter().map(|i| i.id.as_str()).collect();
-    assert!(ids.contains(&part.id.as_str()) && ids.len() <= 2, "{ids:?}");
+    let ids: Vec<&[u8]> = inside.items.iter().map(|i| i.id.as_slice()).collect();
+    assert!(
+        ids.contains(&part.id.as_slice()) && ids.len() <= 2,
+        "{ids:?}"
+    );
     // a search REQ without hops is answered from the local index (no forwarding)
     let mut ws = client(&a).await;
     send(
@@ -539,7 +539,7 @@ async fn search_reaches_beyond_direct_peers() {
     .await;
     let m = recv(&mut ws).await;
     assert_eq!(
-        (m.type_pb, hex::encode(&m.event.unwrap().id)),
+        (m.type_pb, m.event.unwrap().id),
         (pb::F_EVENT, found.id.clone())
     );
     assert_eq!(recv(&mut ws).await.type_pb, pb::F_EOSE);
@@ -701,7 +701,7 @@ async fn mentions_reach_people_through_scoped_nodes() {
 async fn chunks_of_a_tree_are_found_where_they_are() {
     // public nodes (Kademlia servers)
     let public = |c: &mut sametra_node::node::Config| c.public_addr = Some(c.listen.clone());
-    let scoped = |follow: Vec<H32>| {
+    let scoped = |follow: Vec<Id>| {
         move |c: &mut sametra_node::node::Config| {
             c.public_addr = Some(c.listen.clone());
             c.relay_all = false;
@@ -725,7 +725,7 @@ async fn chunks_of_a_tree_are_found_where_they_are() {
         .await;
     let s1: pb::Ack = author.ok("post", &reply(&sub.id, "lemma 1")).await;
     let s2: pb::Ack = author.ok("post", &reply(&s1.id, "lemma 2, deeper")).await;
-    let sid = H32::from_hex(&sub.id).unwrap();
+    let sid = sub.id.id();
 
     // a scoped node keeps only the subtopic: one chunk of the tree
     let holder = spawn(scoped(vec![sid])).await;
@@ -815,8 +815,8 @@ async fn search_finds_topics_through_the_word_directory() {
     };
     let r: pb::Items = newcomer.ok("search", &s("regenerating zebrafish")).await;
     assert_eq!(
-        r.items.first().map(|i| i.id.as_str()),
-        Some(t.id.as_str()),
+        r.items.first().map(|i| i.id.as_slice()),
+        Some(t.id.as_slice()),
         "found where it is held, through the words of its title"
     );
     assert!(newcomer.has(&t.id), "and cached here");

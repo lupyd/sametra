@@ -1,7 +1,7 @@
 //! The relay wire codec: binary protobuf `Frame`s, one per WebSocket message.
 //! There is no text encoding; a text message on a link is a protocol error.
 
-use sametra_proto::event::{Event, Filter, H32};
+use sametra_proto::event::{Event, Filter, Id};
 use sametra_proto::pb;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -85,7 +85,7 @@ impl Wire {
             ..Default::default()
         })
     }
-    pub fn ok(&self, id: &H32, ok: bool, msg: &str) -> Message {
+    pub fn ok(&self, id: &Id, ok: bool, msg: &str) -> Message {
         Self::frame(pb::Frame {
             type_pb: pb::F_OK,
             event_id: id.0.to_vec(),

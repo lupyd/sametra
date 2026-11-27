@@ -51,21 +51,34 @@ fn slug(s: &str) -> R<String> {
     }
     Ok(s)
 }
-fn hex_id(s: &str, what: &str) -> R<H32> {
-    H32::from_hex(s.trim()).ok_or_else(|| format!("'{what}' must be a 64-char hex event id"))
+/// An event id from a request: its 16 bytes (a UUIDv7).
+fn id_arg(b: &[u8], what: &str) -> R<Id> {
+    Id::from_bytes(b).ok_or_else(|| format!("'{what}' must be an event id (16 bytes, a UUIDv7)"))
+}
+/// An id as it goes into a response.
+fn idb(id: &Id) -> Vec<u8> {
+    id.0.to_vec()
 }
 fn t(k: &str, v: impl Into<String>) -> Vec<String> {
     vec![k.to_string(), v.into()]
 }
-fn ack(id: Option<&H32>) -> Ack {
+fn ack(id: Option<&Id>) -> Ack {
     Ack {
         ok: true,
-        id: id.map(|i| i.hex()).unwrap_or_default(),
+        id: id.map(idb).unwrap_or_default(),
         ..Default::default()
     }
 }
 fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
+}
+/// An optional event id from a request: empty means none.
+fn opt_id(b: &[u8], what: &str) -> R<Option<Id>> {
+    if b.is_empty() {
+        Ok(None)
+    } else {
+        id_arg(b, what).map(Some)
+    }
 }
 fn opt_slug(s: &str) -> Option<&str> {
     let s = s.trim();
@@ -139,7 +152,7 @@ fn view(st: &Store, m: &Model, e: &Event, full: bool, cx: &Cx) -> Item {
         format!("{}…", &text[..end])
     };
     Item {
-        id: e.id.hex(),
+        id: idb(&e.id),
         kind: e.kind,
         author: e.pubkey.hex(),
         author_name: name_of(st, &e.pubkey),
@@ -153,8 +166,12 @@ fn view(st: &Store, m: &Model, e: &Event, full: bool, cx: &Cx) -> Item {
         title: e.tag("title").unwrap_or("").into(),
         content,
         created_at: e.created_at,
-        parent: e.parent().map(|p| p.hex()).unwrap_or_default(),
-        refs: e.tags_named("q").map(String::from).collect(),
+        parent: e.parent().map(|p| idb(&p)).unwrap_or_default(),
+        refs: e
+            .tags_named("q")
+            .filter_map(Id::from_hex)
+            .map(|i| idb(&i))
+            .collect(),
         pinned: st.pinned.contains(&e.id),
         mine: e.pubkey == cx.me,
         reply_count: 0,
@@ -180,7 +197,7 @@ fn view(st: &Store, m: &Model, e: &Event, full: bool, cx: &Cx) -> Item {
         } else {
             0
         },
-        root: e.root().map(|p| p.hex()).unwrap_or_default(),
+        root: e.root().map(|p| idb(&p)).unwrap_or_default(),
         depth: e.ancestors().len() as u32,
         mentions: e
             .tags
@@ -243,7 +260,7 @@ fn tree(st: &Store, m: &Model, e: &Ev, depth: usize, budget: &mut usize, cx: &Cx
     v
 }
 
-async fn get_or_fetch(node: &Arc<Node>, id: &H32) -> Option<Ev> {
+async fn get_or_fetch(node: &Arc<Node>, id: &Id) -> Option<Ev> {
     if let Some(e) = node.store.lock().load(id) {
         return Some(e);
     }
@@ -287,7 +304,7 @@ async fn info(node: &Arc<Node>, _: Empty) -> R<InfoResponse> {
         disk_bytes: st.disk_usage().map(|(b, _, _)| b).unwrap_or(0),
         disk_limit: st.disk_usage().map(|(_, l, _)| l).unwrap_or(0),
         pinned: st.pinned.len() as u32,
-        following: node.following.lock().iter().map(H32::hex).collect(),
+        following: node.following.lock().iter().map(idb).collect(),
         relay_all: node.cfg.relay_all,
         peers: node.peer_count() as u32,
         alone_since: net.alone_since,
@@ -410,7 +427,7 @@ async fn ipfs_add(node: &Arc<Node>, r: IpfsAddRequest) -> R<IpfsAddResponse> {
                 ""
             }
         ),
-        event: meta.id.hex(),
+        event: idb(&meta.id),
         sha256: sha,
         cid,
         size,
@@ -470,7 +487,7 @@ async fn ipfs_pin(node: &Arc<Node>, r: IpfsPinRequest) -> R<Ack> {
     let cid = ipfs_node(node)?.pin(&r.path, !r.unpin).await?;
     Ok(Ack {
         ok: true,
-        id: cid,
+        cid,
         ..Default::default()
     })
 }
@@ -544,7 +561,7 @@ async fn files(node: &Arc<Node>, r: FilesRequest) -> R<FilesResponse> {
                 created_at: e.created_at,
                 author: e.pubkey.hex(),
                 author_name: name_of(&st, &e.pubkey),
-                event: e.id.hex(),
+                event: idb(&e.id),
             }
         })
         .collect();
@@ -560,7 +577,7 @@ async fn peers(node: &Arc<Node>, _: Empty) -> R<PeersResponse> {
 /// Keep a post and everything under it, and sync it from peers (scoped nodes keep
 /// only what they follow; a node that relays everything keeps it anyway).
 async fn follow(node: &Arc<Node>, r: FollowRequest) -> R<Ack> {
-    let id = hex_id(&r.id, "id")?;
+    let id = id_arg(&r.id, "id")?;
     node.following.lock().insert(id);
     node.save_state();
     // from whoever holds parts of it (see Node::fetch_subtree)
@@ -582,7 +599,7 @@ async fn follow(node: &Arc<Node>, r: FollowRequest) -> R<Ack> {
 }
 
 async fn unfollow(node: &Arc<Node>, r: FollowRequest) -> R<Ack> {
-    let id = hex_id(&r.id, "id")?;
+    let id = id_arg(&r.id, "id")?;
     node.following.lock().remove(&id);
     node.save_state();
     node.update_topics();
@@ -591,9 +608,7 @@ async fn unfollow(node: &Arc<Node>, r: FollowRequest) -> R<Ack> {
 
 /// Top-level topics, or the posts directly under `parent`, ranked or newest first.
 async fn feed(node: &Arc<Node>, r: FeedRequest) -> R<Items> {
-    let parent = opt_slug(&r.parent)
-        .map(|p| hex_id(p, "parent"))
-        .transpose()?;
+    let parent = opt_id(&r.parent, "parent")?;
     let limit = if r.limit == 0 { 30 } else { r.limit.min(500) } as usize;
     if let Some(p) = parent
         && node.peer_count() > 0
@@ -632,7 +647,7 @@ async fn feed(node: &Arc<Node>, r: FeedRequest) -> R<Items> {
 /// A post with everything under it (recursively), its ancestors, what it cites and
 /// what cites it.
 async fn thread(node: &Arc<Node>, r: IdRequest) -> R<ThreadResponse> {
-    let id = hex_id(&r.id, "id")?;
+    let id = id_arg(&r.id, "id")?;
     let root = get_or_fetch(node, &id)
         .await
         .ok_or("event not found on this node or its peers")?;
@@ -662,7 +677,7 @@ async fn thread(node: &Arc<Node>, r: IdRequest) -> R<ThreadResponse> {
             .collect(),
         ref_events: root
             .tags_named("q")
-            .filter_map(H32::from_hex)
+            .filter_map(Id::from_hex)
             .filter_map(|r| st.get(&r).map(|e| view(&st, &m, e, false, &cx)))
             .collect(),
         path: path.iter().map(|e| view(&st, &m, e, false, &cx)).collect(),
@@ -670,7 +685,7 @@ async fn thread(node: &Arc<Node>, r: IdRequest) -> R<ThreadResponse> {
 }
 
 async fn event(node: &Arc<Node>, r: IdRequest) -> R<EventResponse> {
-    let id = hex_id(&r.id, "id")?;
+    let id = id_arg(&r.id, "id")?;
     let e = get_or_fetch(node, &id).await.ok_or("event not found")?;
     node.store.lock().bump(&id, 1.0); // viewed
     let m = node.model();
@@ -687,7 +702,7 @@ async fn event(node: &Arc<Node>, r: IdRequest) -> R<EventResponse> {
 /// posts that cite it, `depth` levels each way. Returns a small graph, oldest
 /// first, and who contributed (humans and which models).
 async fn chain(node: &Arc<Node>, r: ChainRequest) -> R<ChainResponse> {
-    let id = hex_id(&r.id, "id")?;
+    let id = id_arg(&r.id, "id")?;
     let depth = if r.depth == 0 { 4 } else { r.depth.min(8) } as i32;
     const MAX_NODES: usize = 300;
     let focus = get_or_fetch(node, &id)
@@ -695,19 +710,19 @@ async fn chain(node: &Arc<Node>, r: ChainRequest) -> R<ChainResponse> {
         .ok_or("event not found on this node or its peers")?;
     let is_step = |e: &Event| e.kind == K_POST;
     // what a post builds on: its parent and everything it cites
-    let upstream = |e: &Event| -> Vec<(H32, &'static str)> {
-        let mut v: Vec<(H32, &'static str)> = vec![];
+    let upstream = |e: &Event| -> Vec<(Id, &'static str)> {
+        let mut v: Vec<(Id, &'static str)> = vec![];
         if let Some(p) = e.parent() {
             v.push((p, "reply"));
         }
         v.extend(
             e.tags_named("q")
-                .filter_map(H32::from_hex)
+                .filter_map(Id::from_hex)
                 .map(|q| (q, "cites")),
         );
         v
     };
-    let mut nodes: std::collections::HashMap<H32, (Ev, i32, &'static str)> = Default::default(); // id -> (event, level, relation found while walking)
+    let mut nodes: std::collections::HashMap<Id, (Ev, i32, &'static str)> = Default::default(); // id -> (event, level, relation found while walking)
     nodes.insert(id, (focus.clone(), 0, ""));
     // upstream, fetching links this node does not have (bounded)
     let mut frontier = vec![focus.clone()];
@@ -782,13 +797,13 @@ async fn chain(node: &Arc<Node>, r: ChainRequest) -> R<ChainResponse> {
     let mut out: Vec<ChainNode> = nodes
         .values()
         .map(|(e, level, _)| {
-            let up: Vec<(H32, &str)> = upstream(e)
+            let up: Vec<(Id, &str)> = upstream(e)
                 .into_iter()
                 .filter(|(p, _)| nodes.contains_key(p))
                 .collect();
             ChainNode {
                 item: Some(view(&st, &m, e, true, &cx)),
-                builds_on: up.iter().map(|(p, _)| p.hex()).collect(),
+                builds_on: up.iter().map(|(p, _)| idb(p)).collect(),
                 level: *level,
                 // how this step joins the chain: replying to a step in it, or citing one
                 relation: up.first().map(|(_, r)| r.to_string()).unwrap_or_default(),
@@ -819,7 +834,7 @@ async fn chain(node: &Arc<Node>, r: ChainRequest) -> R<ChainResponse> {
     }
     contributors.sort_by(|a, b| b.steps.cmp(&a.steps).then(a.name.cmp(&b.name)));
     Ok(ChainResponse {
-        focus: id.hex(),
+        focus: idb(&id),
         nodes: out,
         contributors,
     })
@@ -838,9 +853,7 @@ async fn search(node: &Arc<Node>, r: SearchRequest) -> R<Items> {
     if crate::index::analyze(&q).is_empty() {
         return Err("'query' needs a word of at least two letters that is not a stopword".into());
     }
-    let within = opt_slug(&r.within)
-        .map(|w| hex_id(w, "within"))
-        .transpose()?;
+    let within = opt_id(&r.within, "within")?;
     let limit = if r.limit == 0 { 20 } else { r.limit.min(200) } as usize;
     let hops = match r.scope.trim() {
         "" | "node" => None,
@@ -848,7 +861,7 @@ async fn search(node: &Arc<Node>, r: SearchRequest) -> R<Items> {
         other => return Err(format!("unknown scope '{other}': use node or network")),
     };
     // what peers matched (by words or meaning), in the order they came
-    let mut remote: Vec<H32> = vec![];
+    let mut remote: Vec<Id> = vec![];
     if let Some(hops) = hops {
         let mut f = Filter {
             kinds: Some(vec![K_POST]),
@@ -869,7 +882,7 @@ async fn search(node: &Arc<Node>, r: SearchRequest) -> R<Items> {
     }
     let under = |e: &Event| within.is_none_or(|w| e.id == w || e.ancestors().contains(&w));
     // by meaning too, when this node has an embeddings service
-    let close: std::collections::HashMap<H32, f64> =
+    let close: std::collections::HashMap<Id, f64> =
         node.semantic_hits(&q, 200).await.into_iter().collect();
     let hits: Vec<(Ev, f64, f64, f64)> = {
         let st = node.store.lock();
@@ -893,10 +906,10 @@ async fn search(node: &Arc<Node>, r: SearchRequest) -> R<Items> {
             // reciprocal rank fusion (k = 60) of the rankings: by words here, by
             // meaning here, and what peers matched (which this node may not have
             // indexed or embedded yet); scaled so the top of one list alone is 1
-            let mut by_meaning: Vec<(H32, f64)> = close.iter().map(|(k, v)| (*k, *v)).collect();
+            let mut by_meaning: Vec<(Id, f64)> = close.iter().map(|(k, v)| (*k, *v)).collect();
             by_meaning.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             let rrf = |rank: usize| 61.0 / (61.0 + rank as f64);
-            let mut fused: std::collections::HashMap<H32, (Ev, f64, f64)> =
+            let mut fused: std::collections::HashMap<Id, (Ev, f64, f64)> =
                 std::collections::HashMap::new();
             for (i, (e, t)) in text.into_iter().enumerate() {
                 fused.insert(e.id, (e, rrf(i), t));
@@ -944,7 +957,7 @@ async fn search(node: &Arc<Node>, r: SearchRequest) -> R<Items> {
     items.sort_by(|a, b| b.0.total_cmp(&a.0));
     items.truncate(limit);
     for (_, it) in &items {
-        if let Some(id) = H32::from_hex(&it.id) {
+        if let Some(id) = Id::from_bytes(&it.id) {
             st.bump(&id, 0.2); // found by a search
         }
     }
@@ -959,9 +972,8 @@ async fn post(node: &Arc<Node>, r: PostRequest) -> R<Ack> {
     }
     let mut tags = vec![];
     // where it sits: under a parent (naming all its ancestors), or a new top-level topic
-    let mut ancestors: Vec<H32> = vec![];
-    if let Some(p) = opt_slug(&r.parent) {
-        let pid = hex_id(p, "parent")?;
+    let mut ancestors: Vec<Id> = vec![];
+    if let Some(pid) = opt_id(&r.parent, "parent")? {
         let parent = get_or_fetch(node, &pid)
             .await
             .ok_or("parent post not found")?;
@@ -981,7 +993,7 @@ async fn post(node: &Arc<Node>, r: PostRequest) -> R<Ack> {
         ));
     }
     for x in r.refs.iter().take(50) {
-        tags.push(t("q", hex_id(x, "refs")?.hex()));
+        tags.push(t("q", id_arg(x, "refs")?.hex()));
     }
     for n in r
         .needs
@@ -1265,7 +1277,7 @@ async fn find_people(node: &Arc<Node>, r: FindPeopleRequest) -> R<PeopleResponse
 /// Why an event concerns me, if it does (and is not mine).
 fn notification_reason(
     me: &H32,
-    mine: &std::collections::HashSet<H32>,
+    mine: &std::collections::HashSet<Id>,
     e: &Event,
 ) -> Option<&'static str> {
     if e.pubkey == *me {
@@ -1287,7 +1299,7 @@ fn notification_reason(
         K_POST if e.parent().is_some_and(|p| mine.contains(&p)) => Some("reply"),
         K_POST
             if e.tags_named("q")
-                .filter_map(H32::from_hex)
+                .filter_map(Id::from_hex)
                 .any(|q| mine.contains(&q)) =>
         {
             Some("citation")
@@ -1298,7 +1310,7 @@ fn notification_reason(
 
 /// Events addressed to me newer than `since`, newest first.
 fn addressed_to_me(st: &Store, me: &H32, since: u64, cap: usize) -> Vec<(&'static str, Ev)> {
-    let mine: std::collections::HashSet<H32> = st
+    let mine: std::collections::HashSet<Id> = st
         .query(
             &Filter {
                 authors: Some(vec![me.hex()]),
@@ -1396,10 +1408,7 @@ async fn rate(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
             ));
         }
     };
-    let id = hex_id(
-        opt_slug(&r.event).ok_or("ratings rate a message: give 'event'")?,
-        "event",
-    )?;
+    let id = opt_id(&r.event, "event")?.ok_or("ratings rate a message: give 'event'")?;
     let e = get_or_fetch(node, &id).await.ok_or("event not found")?;
     let target = e.pubkey;
     if target == node.keys.pubkey {
@@ -1432,7 +1441,7 @@ async fn rate(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
 /// Contextual standing: one person near a post (or overall), or the people who
 /// stand highest near a post, among those who wrote under it.
 async fn reputation(node: &Arc<Node>, r: ReputationRequest) -> R<ReputationResponse> {
-    let near = opt_slug(&r.near).map(|x| hex_id(x, "near")).transpose()?;
+    let near = opt_id(&r.near, "near")?;
     let m = node.model();
     let st = node.store.lock();
     let rep_of = |pk: &H32| match &near {
@@ -1527,7 +1536,7 @@ async fn set_profile(node: &Arc<Node>, p: Profile) -> R<Ack> {
 }
 
 async fn pin_impl(node: &Arc<Node>, r: IdRequest, on: bool) -> R<Ack> {
-    let id = hex_id(&r.id, "id")?;
+    let id = id_arg(&r.id, "id")?;
     if on {
         get_or_fetch(node, &id).await.ok_or("event not found")?;
     }
@@ -1785,7 +1794,7 @@ fn cap_scores(node: &Arc<Node>) -> Arc<CapScores> {
         return c;
     }
     // result id -> (provider, requester, capability, the post the request was about)
-    type Ctx = (H32, Option<H32>, String, Option<H32>);
+    type Ctx = (H32, Option<H32>, String, Option<Id>);
     let (ratings, ctx) = {
         let st = node.store.lock();
         let ratings: Vec<Ev> = st
@@ -1799,9 +1808,9 @@ fn cap_scores(node: &Arc<Node>) -> Arc<CapScores> {
             .into_iter()
             .filter(|e| e.tag("aspect") == Some("capability"))
             .collect();
-        let mut ctx: std::collections::HashMap<H32, Ctx> = Default::default();
+        let mut ctx: std::collections::HashMap<Id, Ctx> = Default::default();
         for rt in &ratings {
-            let Some(rid) = rt.tag("e").and_then(H32::from_hex) else {
+            let Some(rid) = rt.tag("e").and_then(Id::from_hex) else {
                 continue;
             };
             let Some(res) = st.get(&rid).filter(|e| e.kind == K_JOB_RESULT) else {
@@ -1809,7 +1818,7 @@ fn cap_scores(node: &Arc<Node>) -> Arc<CapScores> {
             };
             let req = res
                 .tag("e")
-                .and_then(H32::from_hex)
+                .and_then(Id::from_hex)
                 .and_then(|i| st.get(&i).cloned());
             let cap = param(res, "capability")
                 .or(req.as_deref().and_then(|q| param(q, "capability")))
@@ -1818,7 +1827,7 @@ fn cap_scores(node: &Arc<Node>) -> Arc<CapScores> {
             let post = req
                 .as_deref()
                 .and_then(|q| input(q, "event"))
-                .and_then(H32::from_hex);
+                .and_then(Id::from_hex);
             ctx.insert(
                 rid,
                 (res.pubkey, res.tag("p").and_then(H32::from_hex), cap, post),
@@ -1949,7 +1958,7 @@ async fn capabilities(node: &Arc<Node>, r: CapabilitiesRequest) -> R<Capabilitie
     }
     let scores = cap_scores(node);
     let st = node.store.lock();
-    let matches: std::collections::HashMap<H32, f64> = if q.is_empty() {
+    let matches: std::collections::HashMap<Id, f64> = if q.is_empty() {
         Default::default()
     } else {
         st.search(&q, 2000)
@@ -2073,8 +2082,7 @@ async fn request(node: &Arc<Node>, r: JobRequest) -> R<Ack> {
         t("p", provider.hex()),
         vec!["param".into(), "capability".into(), cap.clone()],
     ];
-    if let Some(p) = opt_slug(&r.post) {
-        let pid = hex_id(p, "post")?;
+    if let Some(pid) = opt_id(&r.post, "post")? {
         get_or_fetch(node, &pid).await.ok_or("'post' not found")?;
         tags.push(vec!["i".into(), pid.hex(), "event".into()]);
     }
@@ -2144,7 +2152,7 @@ async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
         }
         let result_id = j.result.as_ref().map(|e| e.id.hex()).unwrap_or_default();
         jobs.push(Job {
-            id: req.id.hex(),
+            id: idb(&req.id),
             requester: req.pubkey.hex(),
             requester_name: name_of(&st, &req.pubkey),
             provider: provider.hex(),
@@ -2158,7 +2166,10 @@ async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
             ),
             input_data: req.content.clone(),
             input_type: req.content_type.clone(),
-            post: input(&req, "event").unwrap_or("").into(),
+            post: input(&req, "event")
+                .and_then(Id::from_hex)
+                .map(|i| idb(&i))
+                .unwrap_or_default(),
             created_at: req.created_at,
             status: j.status.into(),
             status_text: j.text,
@@ -2184,7 +2195,7 @@ async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
                 .map(|e| e.content_type.clone())
                 .unwrap_or_default(),
             rated: !result_id.is_empty() && rated.contains(&result_id),
-            result_id,
+            result_id: j.result.as_ref().map(|e| idb(&e.id)).unwrap_or_default(),
             updated_at: j.updated,
             mine,
         });
@@ -2196,7 +2207,7 @@ async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
 
 /// The provider answers a request: accept, decline, deliver a result, or report an error.
 async fn respond(node: &Arc<Node>, r: RespondRequest) -> R<Ack> {
-    let id = hex_id(&r.request, "request")?;
+    let id = id_arg(&r.request, "request")?;
     let req = get_or_fetch(node, &id).await.ok_or("request not found")?;
     if req.kind != K_JOB || req.tag("p").and_then(H32::from_hex) != Some(node.keys.pubkey) {
         return Err("that is not a request addressed to you".into());
@@ -2241,7 +2252,7 @@ async fn respond(node: &Arc<Node>, r: RespondRequest) -> R<Ack> {
 
 /// Vouch (or not) that a participant is a human: network-wide.
 async fn rate_human(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
-    if opt_slug(&r.event).is_some() {
+    if !r.event.is_empty() {
         return Err("humanity rates a person: give 'target', not 'event'".into());
     }
     let target = parse_pubkey(&r.target).ok_or("give 'target' (pubkey/npub) of the person")?;
@@ -2264,11 +2275,8 @@ async fn rate_human(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
 /// Rate a capability after receiving its result: does it deliver what it claims?
 async fn rate_capability(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
     check_score(r.score)?;
-    let rid = hex_id(
-        opt_slug(&r.event)
-            .ok_or("a capability rating cites the result you received: give 'event'")?,
-        "event",
-    )?;
+    let rid = opt_id(&r.event, "event")?
+        .ok_or("a capability rating cites the result you received: give 'event'")?;
     let res = get_or_fetch(node, &rid).await.ok_or("result not found")?;
     if res.kind != K_JOB_RESULT {
         return Err("'event' must be a capability result".into());
@@ -2399,17 +2407,19 @@ mod tests {
 
     #[test]
     fn small_helpers() {
-        assert!(hex_id("zz", "id").unwrap_err().contains("'id'"));
-        assert_eq!(
-            hex_id(&format!(" {} ", "ab".repeat(32)), "id").unwrap(),
-            H32([0xab; 32])
+        assert!(id_arg(b"zz", "id").unwrap_err().contains("'id'"));
+        assert!(
+            id_arg(&[0xab; 32], "id").is_err(),
+            "a 32-byte hash is not an id"
         );
+        assert_eq!(id_arg(&[0xab; 16], "id").unwrap(), Id([0xab; 16]));
+        assert_eq!(opt_id(&[], "id").unwrap(), None);
         assert_eq!(round2(1.23456), 1.23);
         assert_eq!(round2(-0.005), -0.01);
         assert_eq!(opt_slug("  "), None);
         assert_eq!(opt_slug(" x "), Some("x"));
-        assert_eq!(ack(None).id, "");
-        assert!(ack(Some(&H32([1; 32]))).ok);
+        assert!(ack(None).id.is_empty());
+        assert_eq!(ack(Some(&Id([1; 16]))).id, [1; 16]);
     }
 
     #[test]
@@ -2473,7 +2483,7 @@ mod tests {
         let body = "é".repeat(400); // 800 bytes, 2 per char
         let e = k.sign(
             K_POST,
-            vec![t("title", "T"), t("q", "ab".repeat(32))],
+            vec![t("title", "T"), t("q", Id([0xab; 16]).hex())],
             body.clone(),
         );
         let st = n.store.lock();

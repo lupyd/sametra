@@ -30,7 +30,7 @@ pub struct Config {
     pub peers: Vec<String>,
     pub public_addr: Option<String>,
     /// Posts whose subtrees a scoped node keeps (`--follow`).
-    pub follow: Vec<H32>,
+    pub follow: Vec<Id>,
     pub relay_all: bool,
     /// How many events memory holds (the hot part of the cache).
     pub max_events: usize,
@@ -173,14 +173,14 @@ pub struct Node {
     pub keys: Keys,
     pub store: Mutex<Store>,
     /// Posts whose subtrees this node keeps when it does not relay everything.
-    pub following: Mutex<BTreeSet<H32>>,
+    pub following: Mutex<BTreeSet<Id>>,
     /// WebSocket clients of the relay (nodes talk to each other over libp2p)
     pub clients: Mutex<HashMap<u64, Client>>,
     /// peer addresses to try on the next start (all but those that kept failing)
     saved_peers: Mutex<Vec<String>>,
     /// the libp2p swarm (absent outside a tokio runtime, e.g. in unit tests)
     pub p2p: std::sync::OnceLock<Arc<crate::p2p::P2p>>,
-    seen: Mutex<HashMap<H32, u64>>, // recent ephemeral ids
+    seen: Mutex<HashMap<Id, u64>>, // recent ephemeral ids
     /// message scores and contextual standing, rebuilt when ratings change
     model_cache: Mutex<Option<(Arc<Model>, u64)>>,
     /// post embeddings, for closeness in meaning (see embed.rs)
@@ -258,10 +258,10 @@ impl Node {
             .ok()
             .and_then(|b| pb::decode(&b).ok())
             .unwrap_or_default();
-        let pins: HashSet<H32> = state
+        let pins: HashSet<Id> = state
             .pins
             .iter()
-            .filter_map(|p| Some(H32(p.as_slice().try_into().ok()?)))
+            .filter_map(|p| Id::from_bytes(p))
             .collect();
         let storage = crate::store::Storage {
             dir: cfg.data.join("store"),
@@ -270,10 +270,10 @@ impl Node {
         };
         let mut store = Store::open(&storage, keys.pubkey, pins)?;
         store.load_popularity(&state.popularity);
-        let mut following: BTreeSet<H32> = state
+        let mut following: BTreeSet<Id> = state
             .following
             .iter()
-            .filter_map(|b| Some(H32(b.as_slice().try_into().ok()?)))
+            .filter_map(|b| Id::from_bytes(b))
             .collect();
         following.extend(cfg.follow.iter().copied());
         let saved_peers = state.peers;
@@ -511,7 +511,7 @@ impl Node {
         // A replacement must be strictly newer than what it replaces: same-second
         // ties are broken by lowest id, which would drop quick edits at random.
         let probe = Event {
-            id: H32([0; 32]),
+            id: Id::default(),
             pubkey: self.keys.pubkey,
             created_at: t,
             kind,
@@ -577,8 +577,8 @@ impl Node {
                 },
                 usize::MAX,
             );
-            let mut authors: HashMap<H32, H32> = HashMap::new();
-            let mut roots: HashMap<H32, H32> = HashMap::new();
+            let mut authors: HashMap<Id, H32> = HashMap::new();
+            let mut roots: HashMap<Id, Id> = HashMap::new();
             for e in st.query(
                 &Filter {
                     kinds: Some(vec![K_POST]),
@@ -604,7 +604,7 @@ impl Node {
 
     /// How close two posts are: in meaning where both are embedded, else by
     /// the post tree.
-    fn closeness(&self, roots: HashMap<H32, H32>) -> Arc<dyn rep::Closeness> {
+    fn closeness(&self, roots: HashMap<Id, Id>) -> Arc<dyn rep::Closeness> {
         Arc::new(crate::embed::Closeness {
             vectors: self.vectors.clone(),
             root_of: roots,
@@ -680,7 +680,7 @@ impl Node {
                 ..Default::default()
             }];
         }
-        let following: Vec<String> = self.following.lock().iter().map(H32::hex).collect();
+        let following: Vec<String> = self.following.lock().iter().map(Id::hex).collect();
         let mut f = vec![Filter {
             kinds: Some(GLOBAL_KINDS.to_vec()),
             since: Some(since),
@@ -1223,13 +1223,13 @@ mod tests {
         let n = Node::new(
             Config {
                 data: dir.clone(),
-                follow: vec![H32([7; 32])],
+                follow: vec![Id([7; 16])],
                 ..Default::default()
             },
             Keys::generate(),
         )
         .unwrap();
-        assert!(n.following.lock().contains(&H32([7; 32])));
+        assert!(n.following.lock().contains(&Id([7; 16])));
         assert!(n.memory.lock().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }

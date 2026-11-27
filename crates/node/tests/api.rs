@@ -16,7 +16,7 @@ const E: pb::Empty = pb::Empty {};
 async fn info_and_peers() {
     let n = spawn(|c| {
         c.public_addr = Some("me.example:42424".into());
-        c.follow = vec![H32([7; 32])];
+        c.follow = vec![Id([7; 16])];
     })
     .await;
     let i: pb::InfoResponse = n.ok("info", &E).await;
@@ -24,7 +24,7 @@ async fn info_and_peers() {
     assert_eq!(i.npub, n.node.keys.npub());
     assert!(i.name.starts_with("npub1"));
     assert_eq!((i.events_cached, i.pinned, i.peers), (0, 0, 0));
-    assert_eq!(i.following, [H32([7; 32]).hex()]);
+    assert_eq!(i.following, [Id([7; 16]).0.to_vec()]);
     assert!(i.relay_all);
     assert_eq!(i.public_addr, "me.example:42424");
     let p: pb::PeersResponse = n.ok("peers", &E).await;
@@ -44,8 +44,8 @@ async fn follow_and_unfollow() {
         )
         .await;
     assert_eq!(
-        (a.id.as_str(), a.count),
-        (topic.id.as_str(), 1),
+        (a.id.as_slice(), a.count),
+        (topic.id.as_slice(), 1),
         "count: how much of it this node holds"
     );
     let i: pb::InfoResponse = n.ok("info", &E).await;
@@ -60,10 +60,10 @@ async fn follow_and_unfollow() {
     let i: pb::InfoResponse = n.ok("info", &E).await;
     assert!(i.following.is_empty());
     assert!(
-        n.err("follow", &pb::FollowRequest { id: "x".into() })
+        n.err("follow", &pb::FollowRequest { id: b"x".to_vec() })
             .await
             .1
-            .contains("hex")
+            .contains("must be an event id")
     );
 }
 
@@ -108,12 +108,12 @@ async fn posts_form_a_tree() {
     let nested = &first.replies[0];
     assert_eq!(
         (
-            nested.id.as_str(),
-            nested.parent.as_str(),
-            nested.root.as_str(),
+            nested.id.as_slice(),
+            nested.parent.as_slice(),
+            nested.root.as_slice(),
             nested.depth
         ),
-        (r2.id.as_str(), r1.id.as_str(), root.id.as_str(), 2)
+        (r2.id.as_slice(), r1.id.as_slice(), root.id.as_slice(), 2)
     );
     assert_eq!(nested.title, "A part of it", "any post may have a title");
     assert_eq!(nested.replies[0].id, deep.id, "recursively");
@@ -127,23 +127,23 @@ async fn posts_form_a_tree() {
     assert_eq!(
         t.quoted_by
             .iter()
-            .map(|x| x.id.as_str())
+            .map(|x| x.id.as_slice())
             .collect::<Vec<_>>(),
-        [cite.id.as_str()]
+        [cite.id.as_slice()]
     );
 
     // any post opens as a topic of its own, with its ancestors
     let t2: pb::ThreadResponse = n.ok("thread", &id(&r2.id)).await;
     assert_eq!(
-        t2.path.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
-        [root.id.as_str(), r1.id.as_str()],
+        t2.path.iter().map(|x| x.id.as_slice()).collect::<Vec<_>>(),
+        [root.id.as_slice(), r1.id.as_slice()],
         "top-level first"
     );
     assert_eq!(t2.root.as_ref().unwrap().replies[0].id, deep.id);
     assert_eq!(t2.quoted_by.len(), 1);
 
     let tc: pb::ThreadResponse = n.ok("thread", &id(&cite.id)).await;
-    let mut refs: Vec<String> = tc.ref_events.iter().map(|x| x.id.clone()).collect();
+    let mut refs: Vec<Vec<u8>> = tc.ref_events.iter().map(|x| x.id.clone()).collect();
     refs.sort();
     let mut want = vec![root.id.clone(), r2.id.clone()];
     want.sort();
@@ -155,7 +155,7 @@ async fn posts_form_a_tree() {
     assert!(raw.validate().is_ok());
     assert_eq!(raw.kind, K_POST);
     assert_eq!(
-        raw.ancestors().iter().map(H32::hex).collect::<Vec<_>>(),
+        raw.ancestors().iter().map(uid).collect::<Vec<_>>(),
         [root.id.clone(), r1.id.clone(), r2.id.clone()]
     );
     assert_eq!(raw.tag("p"), Some(n.node.keys.pubkey.hex().as_str()));
@@ -171,9 +171,9 @@ async fn posts_form_a_tree() {
             },
         )
         .await;
-    let mut ids: Vec<&str> = tops.items.iter().map(|x| x.id.as_str()).collect();
+    let mut ids: Vec<&[u8]> = tops.items.iter().map(|x| x.id.as_slice()).collect();
     ids.sort();
-    let mut want = [root.id.as_str(), cite.id.as_str()];
+    let mut want = [root.id.as_slice(), cite.id.as_slice()];
     want.sort();
     assert_eq!(ids, want);
     let under: pb::Items = n
@@ -186,9 +186,9 @@ async fn posts_form_a_tree() {
             },
         )
         .await;
-    let mut ids: Vec<&str> = under.items.iter().map(|x| x.id.as_str()).collect();
+    let mut ids: Vec<&[u8]> = under.items.iter().map(|x| x.id.as_slice()).collect();
     ids.sort();
-    let mut want = [r1.id.as_str(), r3.id.as_str()];
+    let mut want = [r1.id.as_slice(), r3.id.as_slice()];
     want.sort();
     assert_eq!(ids, want);
     assert_eq!(
@@ -206,9 +206,13 @@ async fn posts_form_a_tree() {
 async fn post_validation() {
     let n = spawn(|_| {}).await;
     assert!(n.err("post", &post("t", "  ")).await.1.contains("content"));
-    assert!(n.err("post", &reply("zz", "x")).await.1.contains("parent"));
+    let bad_parent = pb::PostRequest {
+        parent: b"zz".to_vec(),
+        ..post("", "x")
+    };
+    assert!(n.err("post", &bad_parent).await.1.contains("parent"));
     assert!(
-        n.err("post", &reply(&"ab".repeat(32), "x"))
+        n.err("post", &reply(&Id([0xab; 16]), "x"))
             .await
             .1
             .contains("not found")
@@ -274,7 +278,7 @@ async fn very_deep_trees_still_find_their_subtrees() {
         1 + MAX_PATH + 1,
         "the root and the nearest ancestors"
     );
-    assert_eq!(anc[0].hex(), ids[0]);
+    assert_eq!(uid(&anc[0]), ids[0]);
     let t: pb::ThreadResponse = n.ok("thread", &id(&ids[0])).await;
     assert_eq!(
         t.root.unwrap().reply_count,
@@ -335,7 +339,7 @@ async fn feed_sorting_limits_and_truncation() {
         .ok(
             "feed",
             &pb::FeedRequest {
-                parent: new.id.hex(),
+                parent: uid(&new.id),
                 ..Default::default()
             },
         )
@@ -367,31 +371,31 @@ async fn search_here_and_within_a_subtree() {
     let deep: pb::Ack = n.ok("post", &reply(&bio.id, "a CRISPR reply")).await;
     n.ok::<_, pb::Ack>("post", &reply(&other.id, "crispr elsewhere"))
         .await;
-    let s = |q: &str, within: &str, limit| pb::SearchRequest {
+    let s = |q: &str, within: &[u8], limit| pb::SearchRequest {
         query: q.into(),
-        within: within.into(),
+        within: within.to_vec(),
         limit,
         ..Default::default()
     };
-    let all: pb::Items = n.ok("search", &s("crispr", "", 0)).await;
+    let all: pb::Items = n.ok("search", &s("crispr", b"", 0)).await;
     assert_eq!(
         all.items.len(),
         4,
         "titles and bodies, at any depth, case-insensitively"
     );
     let inside: pb::Items = n.ok("search", &s("CRISPR", &bio.id, 0)).await;
-    let mut ids: Vec<&str> = inside.items.iter().map(|i| i.id.as_str()).collect();
+    let mut ids: Vec<&[u8]> = inside.items.iter().map(|i| i.id.as_slice()).collect();
     ids.sort();
-    let mut want = [bio.id.as_str(), deep.id.as_str()];
+    let mut want = [bio.id.as_slice(), deep.id.as_slice()];
     want.sort();
     assert_eq!(ids, want, "within: the post and everything under it");
-    let one: pb::Items = n.ok("search", &s("crispr", "", 1)).await;
+    let one: pb::Items = n.ok("search", &s("crispr", b"", 1)).await;
     assert_eq!(one.items.len(), 1);
-    let none: pb::Items = n.ok("search", &s("zebrafish", "", 0)).await;
+    let none: pb::Items = n.ok("search", &s("zebrafish", b"", 0)).await;
     assert!(none.items.is_empty());
-    assert!(n.err("search", &s("  ", "", 0)).await.1.contains("query"));
+    assert!(n.err("search", &s("  ", b"", 0)).await.1.contains("query"));
     assert!(
-        n.err("search", &s("crispr", "nope", 0))
+        n.err("search", &s("crispr", b"nope", 0))
             .await
             .1
             .contains("within")
@@ -412,9 +416,9 @@ async fn ratings_and_contextual_reputation() {
     for e in [&physics, &maths, &p2] {
         n.node.ingest(e.clone(), 9, false).unwrap();
     }
-    let rate = |score, event: &H32| pb::RateRequest {
+    let rate = |score, event: &Id| pb::RateRequest {
         score,
-        event: event.hex(),
+        event: uid(event),
         reason: "why".into(),
         ..Default::default()
     };
@@ -443,8 +447,8 @@ async fn ratings_and_contextual_reputation() {
     assert_eq!(ratings, 3);
 
     // standing is contextual: high near physics, low near maths
-    let near = |x: &H32| pb::ReputationRequest {
-        near: x.hex(),
+    let near = |x: &Id| pb::ReputationRequest {
+        near: uid(x),
         pubkey: alice.npub(),
     };
     let ph: pb::ReputationResponse = n.ok("reputation", &near(&physics.id)).await;
@@ -474,7 +478,7 @@ async fn ratings_and_contextual_reputation() {
         .ok(
             "reputation",
             &pb::ReputationRequest {
-                near: physics.id.hex(),
+                near: uid(&physics.id),
                 pubkey: String::new(),
             },
         )
@@ -495,8 +499,10 @@ async fn ratings_and_contextual_reputation() {
             },
         )
         .await;
-    let best: Vec<&str> = p.best.iter().map(|i| i.id.as_str()).collect();
-    assert!(best.contains(&physics.id.hex().as_str()) && !best.contains(&maths.id.hex().as_str()));
+    let best: Vec<&[u8]> = p.best.iter().map(|i| i.id.as_slice()).collect();
+    assert!(
+        best.contains(&uid(&physics.id).as_slice()) && !best.contains(&uid(&maths.id).as_slice())
+    );
 
     // validation
     assert!(
@@ -539,7 +545,7 @@ async fn ratings_and_contextual_reputation() {
         .contains("yourself")
     );
     assert!(
-        n.err("rate", &rate(0.1, &H32([0xcd; 32])))
+        n.err("rate", &rate(0.1, &Id([0xcd; 16])))
             .await
             .1
             .contains("not found")
@@ -548,7 +554,7 @@ async fn ratings_and_contextual_reputation() {
         n.err(
             "reputation",
             &pb::ReputationRequest {
-                near: String::new(),
+                near: vec![],
                 pubkey: "nope".into()
             }
         )
@@ -625,7 +631,7 @@ async fn profiles() {
         "rate",
         &pb::RateRequest {
             score: 0.5,
-            event: bp.id.hex(),
+            event: uid(&bp.id),
             ..Default::default()
         },
     )
@@ -667,7 +673,7 @@ async fn pins_and_no_deletes() {
         .ok(
             "pin",
             &pb::IdRequest {
-                id: root.id.hex(),
+                id: uid(&root.id),
                 thread: true,
             },
         )
@@ -681,7 +687,7 @@ async fn pins_and_no_deletes() {
         .ok(
             "unpin",
             &pb::IdRequest {
-                id: root.id.hex(),
+                id: uid(&root.id),
                 thread: false,
             },
         )
@@ -690,12 +696,16 @@ async fn pins_and_no_deletes() {
     let i: pb::InfoResponse = n.ok("info", &E).await;
     assert_eq!(i.pinned, 2);
     assert!(
-        n.err("pin", &id(&"ef".repeat(32)))
+        n.err("pin", &id(&Id([0xef; 16])))
             .await
             .1
             .contains("not found")
     );
-    assert!(n.err("pin", &id("x")).await.1.contains("hex"));
+    let bad = pb::IdRequest {
+        id: vec![1, 2, 3],
+        ..Default::default()
+    };
+    assert!(n.err("pin", &bad).await.1.contains("must be an event id"));
 
     // there is no delete: everything stays public, and deletion events are refused
     assert_eq!(
@@ -710,7 +720,7 @@ async fn pins_and_no_deletes() {
     );
     let del = n.node.keys.sign(
         K_DELETE,
-        vec![vec!["e".into(), r1.id.clone()]],
+        vec![vec!["e".into(), hexid(&r1.id)]],
         String::new(),
     );
     assert!(n.node.ingest(del, 9, false).is_err());
@@ -801,7 +811,7 @@ async fn fetch_and_lookups_reach_peers() {
     let c1: pb::Ack = a.ok("post", &post("C1", "x")).await;
     let c2: pb::Ack = a.ok("post", &post("C2", "x")).await;
     let filter = Filter {
-        ids: Some(vec![c1.id.clone(), c2.id.clone()]),
+        ids: Some(vec![hexid(&c1.id), hexid(&c2.id)]),
         ..Default::default()
     }
     .to_pb();
@@ -859,7 +869,7 @@ async fn ranked_search_and_scopes() {
         "rate",
         &pb::RateRequest {
             score: 0.9,
-            event: rated.id.hex(),
+            event: uid(&rated.id),
             aspect: "relevance".into(),
             ..Default::default()
         },
@@ -869,7 +879,7 @@ async fn ranked_search_and_scopes() {
         n.ok::<_, pb::Ack>(
             "post",
             &pb::PostRequest {
-                refs: vec![rated.id.hex()],
+                refs: vec![uid(&rated.id)],
                 ..post(&format!("cites {i}"), "see it")
             },
         )
@@ -881,16 +891,16 @@ async fn ranked_search_and_scopes() {
         ..Default::default()
     };
     let r: pb::Items = n.ok("search", &s("marker cohort", "")).await;
-    let ids: Vec<&str> = r.items.iter().map(|i| i.id.as_str()).collect();
+    let ids: Vec<&[u8]> = r.items.iter().map(|i| i.id.as_slice()).collect();
     assert_eq!(
         ids[0],
-        rated.id.hex(),
+        uid(&rated.id),
         "relevance and citations rank it first"
     );
-    assert_eq!(ids[1], plain.id.hex());
+    assert_eq!(ids[1], uid(&plain.id));
     assert_eq!(
         ids.last().copied(),
-        Some(partial.id.hex().as_str()),
+        Some(uid(&partial.id).as_slice()),
         "partial matches come last"
     );
     assert!(r.items[0].text_match > 0.0 && r.items[0].relevance > 0.0 && r.items[0].cited_by == 3);
@@ -925,7 +935,7 @@ async fn relevance_is_separate_from_trust() {
     n.node.ingest(msg.clone(), 9, false).unwrap();
     let rate = |score, aspect: &str| pb::RateRequest {
         score,
-        event: msg.id.hex(),
+        event: uid(&msg.id),
         aspect: aspect.into(),
         ..Default::default()
     };
@@ -1071,7 +1081,7 @@ async fn humanity_verifies_human_claims_and_agents_name_models() {
             "rate",
             &pb::RateRequest {
                 score: 1.0,
-                event: "ab".repeat(32),
+                event: uid(&Id([0xab; 16])),
                 aspect: "human".into(),
                 ..Default::default()
             }
@@ -1085,7 +1095,7 @@ async fn humanity_verifies_human_claims_and_agents_name_models() {
         .ok(
             "reputation",
             &pb::ReputationRequest {
-                near: String::new(),
+                near: vec![],
                 pubkey: alice.npub(),
             },
         )
@@ -1107,13 +1117,7 @@ async fn humanity_verifies_human_claims_and_agents_name_models() {
     assert_eq!(me.human_status, "agent");
     assert_eq!(me.profile.unwrap().model, "claude-opus-5-5");
     let mine: pb::Ack = n.ok("post", &post("Hypothesis", "step 1")).await;
-    let mine_ev = n
-        .node
-        .store
-        .lock()
-        .get(&H32::from_hex(&mine.id).unwrap())
-        .unwrap()
-        .clone();
+    let mine_ev = n.node.store.lock().get(&mine.id.id()).unwrap().clone();
     n.node
         .ingest(under(&alice, &mine_ev, "step 2"), 9, false)
         .unwrap();
@@ -1193,16 +1197,16 @@ async fn chains_of_reasoning_across_humans_and_models() {
         .ok(
             "chain",
             &pb::ChainRequest {
-                id: s1.id.hex(),
+                id: uid(&s1.id),
                 depth: 0,
             },
         )
         .await;
-    assert_eq!(c.focus, s1.id.hex());
-    let ids: Vec<&str> = c
+    assert_eq!(c.focus, uid(&s1.id));
+    let ids: Vec<String> = c
         .nodes
         .iter()
-        .map(|x| x.item.as_ref().unwrap().id.as_str())
+        .map(|x| hexid(&x.item.as_ref().unwrap().id))
         .collect();
     assert_eq!(
         ids,
@@ -1212,16 +1216,13 @@ async fn chains_of_reasoning_across_humans_and_models() {
             s2.id.hex(),
             s3.id.hex(),
             s4.id.hex()
-        ]
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>(),
+        ],
         "oldest first; the aside is not part of this chain"
     );
-    let by = |i: &H32| {
+    let by = |i: &Id| {
         c.nodes
             .iter()
-            .find(|x| x.item.as_ref().unwrap().id == i.hex())
+            .find(|x| x.item.as_ref().unwrap().id == uid(i))
             .unwrap()
     };
     assert_eq!(
@@ -1243,8 +1244,8 @@ async fn chains_of_reasoning_across_humans_and_models() {
         ),
         ("reply", "cites", "reply", "")
     );
-    assert_eq!(by(&s4.id).builds_on, [s3.id.hex()]);
-    assert_eq!(by(&s1.id).builds_on, [q.id.hex()]);
+    assert_eq!(by(&s4.id).builds_on, [uid(&s3.id)]);
+    assert_eq!(by(&s1.id).builds_on, [uid(&q.id)]);
     assert_eq!(by(&s3.id).item.as_ref().unwrap().author_model, "llama-4");
     // contributors: who took part, and as what
     let who: Vec<(String, String, u32)> = c
@@ -1260,7 +1261,7 @@ async fn chains_of_reasoning_across_humans_and_models() {
         .ok(
             "chain",
             &pb::ChainRequest {
-                id: s1.id.hex(),
+                id: uid(&s1.id),
                 depth: 1,
             },
         )
@@ -1270,22 +1271,19 @@ async fn chains_of_reasoning_across_humans_and_models() {
         .ok(
             "chain",
             &pb::ChainRequest {
-                id: s4.id.hex(),
+                id: uid(&s4.id),
                 depth: 8,
             },
         )
         .await;
-    let up: Vec<&str> = from_end
+    let up: Vec<String> = from_end
         .nodes
         .iter()
-        .map(|x| x.item.as_ref().unwrap().id.as_str())
+        .map(|x| hexid(&x.item.as_ref().unwrap().id))
         .collect();
     assert_eq!(
         up,
-        [q.id.hex(), s1.id.hex(), s3.id.hex(), s4.id.hex()]
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
+        [q.id.hex(), s1.id.hex(), s3.id.hex(), s4.id.hex()],
         "everything it builds on; branches off earlier steps are not part of it"
     );
     assert_eq!(
@@ -1296,7 +1294,7 @@ async fn chains_of_reasoning_across_humans_and_models() {
         n.err(
             "chain",
             &pb::ChainRequest {
-                id: "ab".repeat(32),
+                id: uid(&Id([0xab; 16])),
                 depth: 0
             }
         )
@@ -1304,9 +1302,12 @@ async fn chains_of_reasoning_across_humans_and_models() {
         .1
         .contains("not found")
     );
-    // same-second steps: what a step builds on still comes first
-    let t = now();
-    // a question whose id is in the upper half, so an answer that sorts before it is easy to find
+    // same-second steps: what a step builds on still comes first. An event made in an
+    // earlier second carries that second's start as its milliseconds, so both share
+    // a timestamp and their ids sort by digest alone.
+    let t = now() - 60;
+    // a question whose id (after the timestamp) is in the upper half, so an answer that
+    // sorts before it is easy to find
     let first = (0..200)
         .map(|i| {
             human.sign_at(
@@ -1316,7 +1317,7 @@ async fn chains_of_reasoning_across_humans_and_models() {
                 t,
             )
         })
-        .find(|q| q.id.0[0] >= 0x80)
+        .find(|q| q.id.0[6] >= 0x78)
         .unwrap();
     let answer = (0..50)
         .map(|i| claude.sign_at(K_POST, ancestry_tags(&first.id, &[]), format!("a{i}"), t))
@@ -1328,12 +1329,12 @@ async fn chains_of_reasoning_across_humans_and_models() {
         .ok(
             "chain",
             &pb::ChainRequest {
-                id: answer.id.hex(),
+                id: uid(&answer.id),
                 depth: 0,
             },
         )
         .await;
-    assert_eq!(c.nodes[0].item.as_ref().unwrap().id, first.id.hex());
+    assert_eq!(c.nodes[0].item.as_ref().unwrap().id, uid(&first.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1422,17 +1423,11 @@ async fn notifications_cover_replies_citations_and_requests() {
     let mine: pb::Ack = n.ok("post", &post("My result", "x")).await;
     n.ok::<_, pb::Ack>("post", &reply(&mine.id, "my own reply does not notify me"))
         .await;
-    let mine_ev = n
-        .node
-        .store
-        .lock()
-        .get(&H32::from_hex(&mine.id).unwrap())
-        .unwrap()
-        .clone();
+    let mine_ev = n.node.store.lock().get(&mine.id.id()).unwrap().clone();
     let answer = under(&other, &mine_ev, "an answer");
     let cite = other.sign(
         K_POST,
-        tags(&[&["title", "Builds on yours"], &["q", &mine.id]]),
+        tags(&[&["title", "Builds on yours"], &["q", &hexid(&mine.id)]]),
         "see".into(),
     );
     let job = other.sign(
@@ -1452,7 +1447,7 @@ async fn notifications_cover_replies_citations_and_requests() {
     let mut got: Vec<(String, String)> = r
         .notifications
         .iter()
-        .map(|x| (x.reason.clone(), x.item.as_ref().unwrap().id.clone()))
+        .map(|x| (x.reason.clone(), hexid(&x.item.as_ref().unwrap().id)))
         .collect();
     got.sort();
     assert_eq!(

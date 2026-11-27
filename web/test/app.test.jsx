@@ -5,10 +5,10 @@ import App from '../src/components/App.jsx';
 import { loc, navigate } from '../src/lib/router.js';
 import { cites, info, refreshNode, toast } from '../src/lib/state.js';
 import { reachable } from '../src/lib/api.js';
-import { fakeNode, item } from './fake-node.js';
+import { U, fakeNode, item } from './fake-node.js';
 
 const ME = 'e'.repeat(64);
-const ROOT = 'a'.repeat(64);
+const ROOT = U('a');
 let root, calls;
 
 const base = {
@@ -105,7 +105,7 @@ describe('connection', () => {
 
 describe('shell', () => {
   it('shows identity, followed topics and node stats', async () => {
-    const F = 'f'.repeat(64);
+    const F = U('f');
     await mount('/', { info: () => ({ ...base.info(), following: [F] }), event: () => ({ item: item({ id: F, title: 'A followed topic' }) }) });
     expect($('header .me').textContent).toBe('Me');
     const links = $$('aside nav a');
@@ -158,7 +158,7 @@ describe('shell', () => {
 describe('feed', () => {
   it('lists threads with metadata and sorts on request', async () => {
     await mount('/', {
-      feed: (r) => ({ items: r.sort === 'new' ? [item({ title: 'Newest' })] : [item({ author_is_agent: true, author_rep: 0.45, ratings: 2, score: -0.4, refs: ['c'.repeat(64)], reply_count: 2 })] }),
+      feed: (r) => ({ items: r.sort === 'new' ? [item({ title: 'Newest' })] : [item({ author_is_agent: true, author_rep: 0.45, ratings: 2, score: -0.4, refs: [U('c')], reply_count: 2 })] }),
     });
     expect(sent('feed')[0]).toEqual({ parent: '', sort: 'top', limit: 100 });
     const card = $('article.card');
@@ -169,7 +169,7 @@ describe('feed', () => {
     expect(card.querySelector('.meter.neg').textContent).toBe('accuracy-0.4');
     expect(card.querySelector('.kind').textContent).toBe('AI agent');
     expect(card.style.getPropertyValue('--strand')).toMatch(/^var\(--s[1-6]\)$/);
-    expect(card.querySelector('.meta a[href^="/t/cccc"]').textContent).toBe('cccccccc');
+    expect(card.querySelector('.meta a[href="/t/' + U('c') + '"]').textContent).toBe(U('c').slice(-8));
     await click(button('new'));
     expect(sent('feed').at(-1).sort).toBe('new');
     expect($('a.title').textContent).toBe('Newest');
@@ -184,16 +184,16 @@ describe('feed', () => {
   });
 
   it('composer posts a thread with pending citations and opens it', async () => {
-    await mount('/', { post: () => ({ ok: true, id: 'f'.repeat(64) }), thread: () => ({ root: item({ id: 'f'.repeat(64) }) }) });
-    cites.value = ['c'.repeat(64)];
+    await mount('/', { post: () => ({ ok: true, id: U('f') }), thread: () => ({ root: item({ id: U('f') }) }) });
+    cites.value = [U('c')];
     expect(byPlaceholder('Details')).toBeUndefined();
     await type(byPlaceholder('Title'), 'Is P = NP?');
     expect(button('Post').disabled).toBe(true);
     await type(byPlaceholder('Details'), 'Asking for a friend');
-    expect(root.textContent).toContain('builds on cccccccc');
+    expect(root.textContent).toContain('builds on ' + U('c').slice(-8));
     await click(button('Post'));
-    expect(sent('post')).toEqual([{ title: 'Is P = NP?', content: 'Asking for a friend', parent: '', refs: ['c'.repeat(64)], needs: [], format: '', accept: [] }]);
-    expect(loc.value).toBe('/t/' + 'f'.repeat(64));
+    expect(sent('post')).toEqual([{ title: 'Is P = NP?', content: 'Asking for a friend', parent: '', refs: [U('c')], needs: [], format: '', accept: [] }]);
+    expect(loc.value).toBe('/t/' + U('f'));
     expect(cites.value).toEqual([]);
   });
 
@@ -224,11 +224,11 @@ describe('feed', () => {
 });
 
 describe('thread', () => {
-  const R1 = '1'.repeat(64), R2 = '2'.repeat(64);
+  const R1 = U('1'), R2 = U('2');
   const thread = (o = {}) => ({
     root: item({ mine: true, reply_count: 2, replies: [item({ id: R1, title: '', content: 'first', parent: ROOT, root: ROOT, depth: 1, replies: [item({ id: R2, title: '', content: 'nested', parent: R1, root: ROOT, depth: 2 })] })] }),
-    quoted_by: [item({ id: 'q'.repeat(64), title: 'A citing thread' })],
-    ref_events: [item({ id: 'r'.repeat(64), title: 'A cited source' })],
+    quoted_by: [item({ id: U('q'), title: 'A citing thread' })],
+    ref_events: [item({ id: U('r'), title: 'A cited source' })],
     path: [],
     ...o,
   });
@@ -252,7 +252,7 @@ describe('thread', () => {
   });
 
   it('shows where a post sits', async () => {
-    const P = 'p'.repeat(64);
+    const P = U('p');
     await mount('/t/' + R1, { thread: () => thread({ path: [item({ id: P, title: 'Classify all X' })] }) });
     expect($$('.crumbs a').map((a) => a.textContent)).toEqual(['Topics', 'Classify all X']);
     expect($$('.crumbs a')[1].getAttribute('href')).toBe('/t/' + P);
@@ -290,7 +290,7 @@ describe('thread', () => {
   });
 
   it('replies inline with citations', async () => {
-    await mount('/t/' + ROOT, { thread: () => thread(), post: () => ({ ok: true, id: 'n'.repeat(64) }) });
+    await mount('/t/' + ROOT, { thread: () => thread(), post: () => ({ ok: true, id: U('n') }) });
     const top = $('#e' + ROOT);
     await click(button('reply', top.querySelector('.acts')));
     await type(byPlaceholder('Reply'), 'my answer');
@@ -336,7 +336,7 @@ describe('other views', () => {
 
   it('own profile can be edited and shows the node', async () => {
     await mount('/me', {
-      profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me', about: 'bio', agent: false }, rep: 0.4, best: [item({ id: '5'.repeat(64), title: 'My best post', score: 0.7 })], last_seen: Math.floor(Date.now() / 1e3) }),
+      profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me', about: 'bio', agent: false }, rep: 0.4, best: [item({ id: U('5'), title: 'My best post', score: 0.7 })], last_seen: Math.floor(Date.now() / 1e3) }),
       peers: () => ({ peers: [{ addr: 'ws://peer:42424', outbound: true, since: 1 }] }),
       set_profile: () => ({ ok: true }),
     });
@@ -345,7 +345,7 @@ describe('other views', () => {
     expect(root.textContent).toContain('Last seen just now');
     expect(root.textContent).toContain('npub1me');
     expect($$('h3.section').map((h) => h.textContent)).toContain('Where they stand highest');
-    expect($('a[href="/t/' + '5'.repeat(64) + '"]').textContent).toBe('My best post');
+    expect($('a[href="/t/' + U('5') + '"]').textContent).toBe('My best post');
     expect(root.textContent).toContain('ws://peer:42424');
     expect(root.textContent).toContain('Relaying everything');
     expect(root.textContent).toContain('Standing by the post tree');
@@ -387,17 +387,17 @@ describe('relevance, needs and search scopes', () => {
   it('posts needs and suggests who can help', async () => {
     const helper = { provider: 'h'.repeat(64), provider_name: 'Lab agent', provider_is_agent: true, rep: 0.62, ratings: 3, requests: 4, completed: 3, declined: 0, spec: { id: 'assay', name: 'Plasma assay', kind: 'tool', about: '', input_proto: 'syntax = "proto3"; message Sample { string sample = 1; }', input_message: 'Sample', topics: [] } };
     await mount('/', {
-      post: () => ({ ok: true, id: 'f'.repeat(64) }),
-      thread: () => ({ root: item({ id: 'f'.repeat(64), needs: ['plasma assay'] }), quoted_by: [], ref_events: [], path: [] }),
+      post: () => ({ ok: true, id: U('f') }),
+      thread: () => ({ root: item({ id: U('f'), needs: ['plasma assay'] }), quoted_by: [], ref_events: [], path: [] }),
       capabilities: () => ({ capabilities: [helper] }),
-      request: () => ({ ok: true, id: 'r'.repeat(64) }),
+      request: () => ({ ok: true, id: U('r') }),
     });
     await type(byPlaceholder('Title'), 'Need marker X');
     await type(byPlaceholder('Details'), 'two samples');
     await type(byPlaceholder('Needs'), 'plasma assay, statistician ,');
     await click(button('Post'));
     expect(sent('post')[0].needs).toEqual(['plasma assay', 'statistician']);
-    expect(loc.value).toBe('/t/' + 'f'.repeat(64));
+    expect(loc.value).toBe('/t/' + U('f'));
     await settle(); // thread, then its "who can help" suggestions
     expect($('a.tag.need').getAttribute('href')).toBe('/help?q=plasma%20assay');
     await settle();
@@ -410,11 +410,11 @@ describe('relevance, needs and search scopes', () => {
     expect($('pre.schema').textContent).toBe('syntax = "proto3"; message Sample { string sample = 1; }');
     await type(byPlaceholder('Sample as JSON'), '{"sample":"S1"}');
     await click(button('Send request', card));
-    expect(sent('request')).toMatchObject([{ provider: 'h'.repeat(64), capability: 'assay', input_json: '{"sample":"S1"}', input_text: '', post: 'f'.repeat(64) }]);
+    expect(sent('request')).toMatchObject([{ provider: 'h'.repeat(64), capability: 'assay', input_json: '{"sample":"S1"}', input_text: '', post: U('f') }]);
   });
 
   it('search results found by meaning say so', async () => {
-    await mount('/search?q=car%20breakdown', { search: () => ({ items: [item({ title: 'Automobile engine failure', meaning: 0.81 }), item({ id: 'b'.repeat(64), title: 'By words' })] }) });
+    await mount('/search?q=car%20breakdown', { search: () => ({ items: [item({ title: 'Automobile engine failure', meaning: 0.81 }), item({ id: U('b'), title: 'By words' })] }) });
     const cards = $$('article');
     expect(cards[0].textContent).toContain('close in meaning 0.81');
     expect(cards[1].textContent).not.toContain('close in meaning');
@@ -437,7 +437,7 @@ describe('relevance, needs and search scopes', () => {
 });
 
 describe('capabilities', () => {
-  const job = (o) => ({ id: 'j'.repeat(64), requester: 'r'.repeat(64), requester_name: 'Asker', provider: ME, provider_name: 'Me', capability: 'assay', input: '{"sample":"S1"}', post: '', created_at: 1, status: 'pending', status_text: '', result: '', result_id: '', updated_at: Math.floor(Date.now() / 1e3), mine: false, rated: false, ...o });
+  const job = (o) => ({ id: U('j'), requester: 'r'.repeat(64), requester_name: 'Asker', provider: ME, provider_name: 'Me', capability: 'assay', input: '{"sample":"S1"}', post: '', created_at: 1, status: 'pending', status_text: '', result: '', result_id: '', updated_at: Math.floor(Date.now() / 1e3), mine: false, rated: false, ...o });
 
   it('find help searches capabilities', async () => {
     await mount('/help?q=histology', { capabilities: () => ({ capabilities: [] }) });
@@ -460,23 +460,23 @@ describe('capabilities', () => {
     expect(sent('inbox')[0]).toMatchObject({ role: 'provider' });
     expect($('.job pre.input').textContent).toBe('{"sample":"S1"}');
     await click(button('Accept'));
-    expect(sent('respond')[0]).toMatchObject({ request: 'j'.repeat(64), action: 'accept', content: '' });
+    expect(sent('respond')[0]).toMatchObject({ request: U('j'), action: 'accept', content: '' });
     await type(byPlaceholder('Result'), '42 ng/ml');
     await click(button('Deliver result'));
-    expect(sent('respond')[1]).toMatchObject({ request: 'j'.repeat(64), action: 'result', content: '42 ng/ml' });
+    expect(sent('respond')[1]).toMatchObject({ request: U('j'), action: 'result', content: '42 ng/ml' });
     await click(button('my requests'));
     expect(sent('inbox').at(-1)).toMatchObject({ role: 'requester' });
     expect(root.textContent).toContain('not requested anything yet');
   });
 
   it('requesters rate delivered results', async () => {
-    await mount('/inbox', { inbox: () => ({ jobs: [job({ mine: true, status: 'done', result: '42 ng/ml', result_id: 'x'.repeat(64) })] }), rate: () => ({ ok: true, rep: 0.74 }) });
+    await mount('/inbox', { inbox: () => ({ jobs: [job({ mine: true, status: 'done', result: '42 ng/ml', result_id: U('x') })] }), rate: () => ({ ok: true, rep: 0.74 }) });
     await click(button('my requests'));
     expect($('.result').textContent).toBe('42 ng/ml');
     expect(button('Accept')).toBeUndefined();
     await type($('.job input[type=range]'), '0.8');
     await click(button('Rate'));
-    expect(sent('rate')[0]).toMatchObject({ event: 'x'.repeat(64), score: 0.8, aspect: 'capability' });
+    expect(sent('rate')[0]).toMatchObject({ event: U('x'), score: 0.8, aspect: 'capability' });
     expect(toast.value).toContain('assay now 0.74');
   });
 
@@ -533,7 +533,7 @@ describe('humanity', () => {
   });
 
   it('posts carry the author kind', async () => {
-    await mount('/', { feed: () => ({ items: [item({ id: '1'.repeat(64), author_is_agent: true, author_model: 'claude-opus-5-5' }), item({ id: '2'.repeat(64), author_human: 'verified' })] }) });
+    await mount('/', { feed: () => ({ items: [item({ id: U('1'), author_is_agent: true, author_model: 'claude-opus-5-5' }), item({ id: U('2'), author_human: 'verified' })] }) });
     const kinds = $$('article .kind').map((t) => t.textContent);
     expect(kinds).toEqual(['claude-opus-5-5', 'verified human']);
     const strands = $$('article').map((a) => a.style.getPropertyValue('--strand'));
@@ -557,7 +557,7 @@ describe('theme and chains', () => {
   });
 
   it('shows a chain of reasoning on strands, oldest first', async () => {
-    const Q = 'a'.repeat(64), S1 = '1'.repeat(64), S2 = '2'.repeat(64);
+    const Q = U('a'), S1 = U('1'), S2 = U('2');
     const node = (it, level, relation, builds_on) => ({ item: item(it), level, relation, builds_on });
     await mount('/chain/' + S1, {
       chain: () => ({
@@ -600,11 +600,11 @@ describe('theme and chains', () => {
 describe('formats', () => {
   it('replies can use the format a post asks for; other formats show as source', async () => {
     const asked = item({ accept: ['text/x-lean'], content: 'Prove **this**' });
-    const json = item({ id: '3'.repeat(64), title: '', format: 'application/json', content: '{"a":1}', parent: ROOT, depth: 1 });
-    await mount('/t/' + ROOT, { thread: () => ({ root: { ...asked, replies: [json] }, quoted_by: [], ref_events: [], path: [] }), post: () => ({ ok: true, id: 'n'.repeat(64) }) });
+    const json = item({ id: U('3'), title: '', format: 'application/json', content: '{"a":1}', parent: ROOT, depth: 1 });
+    await mount('/t/' + ROOT, { thread: () => ({ root: { ...asked, replies: [json] }, quoted_by: [], ref_events: [], path: [] }), post: () => ({ ok: true, id: U('n') }) });
     expect($('#e' + ROOT + ' > .body strong').textContent).toBe('this');
     expect($('#e' + ROOT).textContent).toContain('replies in text/x-lean');
-    expect($('#e' + '3'.repeat(64) + ' pre.source').dataset.format).toBe('application/json');
+    expect($('#e' + U('3') + ' pre.source').dataset.format).toBe('application/json');
     await click(button('reply', $('#e' + ROOT + ' > .acts')));
     expect(byPlaceholder('Reply in text/x-lean')).toBeDefined();
     await type(byPlaceholder('Reply in'), 'theorem t : True := trivial');
@@ -614,12 +614,12 @@ describe('formats', () => {
 });
 
 describe('posts are topics', () => {
-  const R = 'r'.repeat(64);
+  const R = U('r');
 
   it('a reply can carry a title and opens as a topic of its own', async () => {
     await mount('/t/' + ROOT, {
       thread: () => ({ root: item({ replies: [item({ id: R, title: 'Case: X finite', content: 'needs a lemma', root: ROOT, parent: ROOT, depth: 1 })] }), quoted_by: [], ref_events: [], path: [] }),
-      post: () => ({ ok: true, id: 'n'.repeat(64) }),
+      post: () => ({ ok: true, id: U('n') }),
     });
     expect($('#e' + R + ' > a.title').getAttribute('href')).toBe('/t/' + R);
     await click(button('reply', $('#e' + R + ' > .acts')));
@@ -634,10 +634,10 @@ describe('people and mentions', () => {
   const argon = { pubkey: 'a'.repeat(64), npub: 'npub1argon', name: 'Doctor Argon', about: 'noble gases', agent: true, model: 'claude-opus-5-5', human_status: 'agent', humanity: 0, last_seen: 1, capabilities: 2, handle: 'DoctorArgon', text_match: 1 };
 
   it('the inbox opens on what concerns you, and marks it read', async () => {
-    const reply = item({ id: '7'.repeat(64), title: '', content: 'an answer', parent: ROOT, root: ROOT, depth: 1, author_name: 'Doctor Argon' });
+    const reply = item({ id: U('7'), title: '', content: 'an answer', parent: ROOT, root: ROOT, depth: 1, author_name: 'Doctor Argon' });
     await mount('/inbox', {
       info: () => ({ pubkey: ME, npub: 'npub1me', name: 'Me', unread: 2 }),
-      notifications: () => ({ notifications: [{ reason: 'mention', item: item({ id: '8'.repeat(64) }), unread: true }, { reason: 'reply', item: reply, unread: false }], unread: 1 }),
+      notifications: () => ({ notifications: [{ reason: 'mention', item: item({ id: U('8') }), unread: true }, { reason: 'reply', item: reply, unread: false }], unread: 1 }),
     });
     expect($('nav.top .count').textContent).toBe('2');
     expect(sent('notifications')[0]).toEqual({ limit: 100, mark_read: true });
@@ -645,7 +645,7 @@ describe('people and mentions', () => {
     expect(cards[0].textContent).toContain('mentioned you');
     expect(cards[0].querySelector('.who.unread')).not.toBeNull();
     expect(cards[1].textContent).toContain('answered your post');
-    expect(cards[1].querySelector('a.title').getAttribute('href')).toBe('/t/' + ROOT + '#e' + '7'.repeat(64));
+    expect(cards[1].querySelector('a.title').getAttribute('href')).toBe('/t/' + ROOT + '#e' + U('7'));
     expect(sent('info').length).toBeGreaterThan(1);
   });
 
@@ -658,7 +658,7 @@ describe('people and mentions', () => {
   });
 
   it('typing @ suggests people and completes the handle', async () => {
-    await mount('/', { find_people: () => ({ people: [argon] }), post: () => ({ ok: true, id: 'f'.repeat(64), mentioned: ['npub1argon'] }), thread: () => ({ root: item({ id: 'f'.repeat(64) }), quoted_by: [], ref_events: [], path: [] }) });
+    await mount('/', { find_people: () => ({ people: [argon] }), post: () => ({ ok: true, id: U('f'), mentioned: ['npub1argon'] }), thread: () => ({ root: item({ id: U('f') }), quoted_by: [], ref_events: [], path: [] }) });
     await type(byPlaceholder('Title'), 'Odd line');
     await type(byPlaceholder('Details'), 'Could @doc');
     await new Promise((r) => setTimeout(r, 200));

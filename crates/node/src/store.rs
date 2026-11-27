@@ -42,20 +42,20 @@ pub enum Insert {
 }
 
 pub struct Store {
-    ev: HashMap<H32, Ev>,
-    by_time: BTreeSet<(u64, H32)>,
+    ev: HashMap<Id, Ev>,
+    by_time: BTreeSet<(u64, Id)>,
     /// top-level topics (posts without a parent), by time
-    tops: BTreeSet<(u64, H32)>,
-    refs: HashMap<H32, Vec<H32>>, // referenced id -> events with e/q tag to it
-    repl: HashMap<(H32, u32, String), H32>,
-    pub pinned: HashSet<H32>,
+    tops: BTreeSet<(u64, Id)>,
+    refs: HashMap<Id, Vec<Id>>, // referenced id -> events with e/q tag to it
+    repl: HashMap<(H32, u32, String), Id>,
+    pub pinned: HashSet<Id>,
     pub last_seen: HashMap<H32, u64>,
     /// this node's own key: its events are never forgotten
     own: H32,
     disk: Option<Disk>,
     pub index: Index,
     /// local usage counter per event: (score at `t`, t); halves every POP_HALF_LIFE
-    pop: HashMap<H32, (f32, u64)>,
+    pop: HashMap<Id, (f32, u64)>,
 }
 
 fn is_metadata(kind: u32) -> bool {
@@ -81,7 +81,7 @@ fn decayed(score: f32, at: u64, now: u64) -> f64 {
 }
 
 impl Store {
-    pub fn open(at: &Storage, own: H32, pins: HashSet<H32>) -> std::io::Result<Store> {
+    pub fn open(at: &Storage, own: H32, pins: HashSet<Id>) -> std::io::Result<Store> {
         let disk = match at.disk_limit {
             Some(limit) => {
                 std::fs::create_dir_all(&at.dir)?;
@@ -130,12 +130,12 @@ impl Store {
         self.ev.is_empty()
     }
     /// In memory only; see `load` for the disk cache too.
-    pub fn get(&self, id: &H32) -> Option<&Ev> {
+    pub fn get(&self, id: &Id) -> Option<&Ev> {
         self.ev.get(id)
     }
     /// From memory, or else from the disk cache (brought back into memory, with
     /// the events that refer to it, so its thread reads whole again).
-    pub fn load(&mut self, id: &H32) -> Option<Ev> {
+    pub fn load(&mut self, id: &Id) -> Option<Ev> {
         if let Some(e) = self.ev.get(id) {
             return Some(e.clone());
         }
@@ -154,11 +154,11 @@ impl Store {
         Some(e)
     }
     /// Is it held here, in memory or on disk?
-    pub fn holds(&self, id: &H32) -> bool {
+    pub fn holds(&self, id: &Id) -> bool {
         self.ev.contains_key(id) || self.disk.as_ref().is_some_and(|d| d.contains(id))
     }
     #[allow(dead_code)]
-    pub fn contains(&self, id: &H32) -> bool {
+    pub fn contains(&self, id: &Id) -> bool {
         self.ev.contains_key(id)
     }
     /// Top-level topics, newest first.
@@ -175,7 +175,7 @@ impl Store {
             .get(&(*pk, kind, d.to_string()))
             .and_then(|id| self.ev.get(id))
     }
-    pub fn referencing(&self, id: &H32) -> Vec<Ev> {
+    pub fn referencing(&self, id: &Id) -> Vec<Ev> {
         self.refs
             .get(id)
             .map(|v| v.iter().filter_map(|i| self.ev.get(i).cloned()).collect())
@@ -184,7 +184,7 @@ impl Store {
     /// Posts directly under `id` (whose parent is `id`). Ratings, deletions, deeper
     /// descendants and job results also carry `e` tags pointing here; they are not
     /// its children.
-    pub fn children(&self, id: &H32) -> Vec<Ev> {
+    pub fn children(&self, id: &Id) -> Vec<Ev> {
         let mut v: Vec<Ev> = self
             .referencing(id)
             .into_iter()
@@ -195,7 +195,7 @@ impl Store {
     }
     /// Everything under `id`, at any depth (posts name all their ancestors, up to
     /// MAX_PATH: deeper ones are found by walking down).
-    pub fn descendant_count(&self, id: &H32, cap: usize) -> usize {
+    pub fn descendant_count(&self, id: &Id, cap: usize) -> usize {
         let (mut n, mut stack, mut seen) = (0, vec![*id], HashSet::new());
         while let Some(x) = stack.pop() {
             for c in self.children(&x) {
@@ -280,7 +280,7 @@ impl Store {
         for t in &e.tags {
             if t.len() >= 2
                 && (t[0] == "e" || t[0] == "q")
-                && let Some(r) = H32::from_hex(&t[1])
+                && let Some(r) = Id::from_hex(&t[1])
             {
                 self.refs.entry(r).or_default().push(e.id);
             }
@@ -297,7 +297,7 @@ impl Store {
     }
 
     /// Forget an event: from memory and from the disk cache.
-    pub fn remove(&mut self, id: &H32) -> Option<Ev> {
+    pub fn remove(&mut self, id: &Id) -> Option<Ev> {
         if let Some(d) = self.disk.as_mut() {
             d.delete(id);
         }
@@ -305,7 +305,7 @@ impl Store {
     }
 
     /// Let memory go of an event (the disk cache keeps it, if there is one).
-    fn unload(&mut self, id: &H32) -> Option<Ev> {
+    fn unload(&mut self, id: &Id) -> Option<Ev> {
         let e = self.ev.remove(id)?;
         self.index.remove(id);
         self.pop.remove(id);
@@ -314,7 +314,7 @@ impl Store {
         for t in &e.tags {
             if t.len() >= 2
                 && (t[0] == "e" || t[0] == "q")
-                && let Some(r) = H32::from_hex(&t[1])
+                && let Some(r) = Id::from_hex(&t[1])
                 && let Some(v) = self.refs.get_mut(&r)
             {
                 v.retain(|x| x != id);
@@ -345,18 +345,18 @@ impl Store {
         if out.len() >= limit || f.search.is_some() {
             return out;
         }
-        let have: HashSet<H32> = out.iter().map(|e| e.id).collect();
-        let skip = |id: &H32| have.contains(id) || self.ev.contains_key(id);
+        let have: HashSet<Id> = out.iter().map(|e| e.id).collect();
+        let skip = |id: &Id| have.contains(id) || self.ev.contains_key(id);
         let more: Vec<Event> = if let Some(ids) = f.ids.as_ref() {
             ids.iter()
-                .filter_map(|i| H32::from_hex(i))
+                .filter_map(|i| Id::from_hex(i))
                 .filter(|i| !skip(i))
                 .filter_map(|i| d.get(&i))
                 .filter(|e| f.matches(e))
                 .collect()
         } else if let Some(es) = f.tags.iter().find(|(k, _)| k == "e").map(|(_, v)| v) {
             es.iter()
-                .filter_map(|x| H32::from_hex(x))
+                .filter_map(|x| Id::from_hex(x))
                 .flat_map(|r| d.referencing(&r))
                 .filter(|i| !skip(i))
                 .collect::<HashSet<_>>()
@@ -402,11 +402,11 @@ impl Store {
         if let Some(ids) = f
             .ids
             .as_ref()
-            .filter(|ids| ids.iter().all(|i| i.len() == 64))
+            .filter(|ids| ids.iter().all(|i| Id::from_hex(i).is_some()))
         {
             out = ids
                 .iter()
-                .filter_map(|i| H32::from_hex(i))
+                .filter_map(|i| Id::from_hex(i))
                 .filter_map(|i| self.ev.get(&i))
                 .filter(|e| f.matches(e))
                 .cloned()
@@ -415,12 +415,12 @@ impl Store {
             out.truncate(limit);
             return out;
         }
-        let lo = (f.since.unwrap_or(0), H32([0; 32]));
-        let hi = (f.until.unwrap_or(u64::MAX), H32([0xff; 32]));
+        let lo = (f.since.unwrap_or(0), Id([0; 16]));
+        let hi = (f.until.unwrap_or(u64::MAX), Id([0xff; 16]));
         let tag = |n: &str| f.tags.iter().find(|(k, _)| k == n).map(|(_, v)| v);
         if let Some(es) = tag("e") {
             let mut seen = HashSet::new();
-            for r in es.iter().filter_map(|x| H32::from_hex(x)) {
+            for r in es.iter().filter_map(|x| Id::from_hex(x)) {
                 for e in self.referencing(&r) {
                     if seen.insert(e.id) && f.matches(&e) {
                         out.push(e);
@@ -447,7 +447,7 @@ impl Store {
         out
     }
 
-    pub fn pin(&mut self, ids: impl IntoIterator<Item = H32>, on: bool) {
+    pub fn pin(&mut self, ids: impl IntoIterator<Item = Id>, on: bool) {
         for id in ids {
             if on {
                 self.pinned.insert(id);
@@ -464,7 +464,7 @@ impl Store {
     pub fn evict(&mut self, r: &Retention, rank: impl Fn(&Store, &Event) -> f64) -> usize {
         let now = now();
         // past this node's own age limit, if it has one
-        let dead: Vec<H32> = match r.max_age {
+        let dead: Vec<Id> = match r.max_age {
             Some(age) => self
                 .ev
                 .values()
@@ -486,14 +486,14 @@ impl Store {
         if self.ev.len() > r.max_events {
             let target = r.max_events - r.max_events / 10;
             // lowest-ranked first; ties by id, so every run agrees
-            let mut cands: Vec<(f64, H32)> = self
+            let mut cands: Vec<(f64, Id)> = self
                 .ev
                 .values()
                 .filter(|e| !self.protected(e))
                 .map(|e| (rank(self, e), e.id))
                 .collect();
             cands.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let victims: Vec<(f64, H32)> = cands.into_iter().take(self.ev.len() - target).collect();
+            let victims: Vec<(f64, Id)> = cands.into_iter().take(self.ev.len() - target).collect();
             n += victims.len();
             for (score, id) in victims {
                 // with a disk cache, memory only lets go; it stays on disk
@@ -537,7 +537,7 @@ impl Store {
     // ---- popularity ----------------------------------------------------------
 
     /// Record use of an event (viewed, fetched by a peer, returned by a search).
-    pub fn bump(&mut self, id: &H32, w: f32) {
+    pub fn bump(&mut self, id: &Id, w: f32) {
         if !self.ev.contains_key(id) {
             return;
         }
@@ -545,14 +545,14 @@ impl Store {
         let p = self.pop.entry(*id).or_insert((0.0, now));
         *p = ((decayed(p.0, p.1, now) as f32) + w, now);
     }
-    pub fn popularity(&self, id: &H32) -> f64 {
+    pub fn popularity(&self, id: &Id) -> f64 {
         self.pop
             .get(id)
             .map(|(s, t)| decayed(*s, *t, now()))
             .unwrap_or(0.0)
     }
     /// Events citing `id` with a `q` tag.
-    pub fn cited_by(&self, id: &H32) -> usize {
+    pub fn cited_by(&self, id: &Id) -> usize {
         let h = id.hex();
         self.refs
             .get(id)
@@ -565,11 +565,11 @@ impl Store {
             .unwrap_or(0)
     }
     /// ln(1 + use + 2·citations): what eviction weighs against age.
-    pub fn keep_score(&self, id: &H32) -> f64 {
+    pub fn keep_score(&self, id: &Id) -> f64 {
         (1.0 + self.popularity(id) + 2.0 * self.cited_by(id) as f64).ln()
     }
     pub fn export_popularity(&self, max: usize) -> Vec<crate::pb::Popularity> {
-        let mut v: Vec<(&H32, &(f32, u64))> = self.pop.iter().collect();
+        let mut v: Vec<(&Id, &(f32, u64))> = self.pop.iter().collect();
         v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
         v.into_iter()
             .take(max)
@@ -582,8 +582,8 @@ impl Store {
     }
     pub fn load_popularity(&mut self, entries: &[crate::pb::Popularity]) {
         for p in entries {
-            if let Ok(id) = <[u8; 32]>::try_from(p.id.as_slice()) {
-                self.pop.insert(H32(id), (p.score, p.at));
+            if let Some(id) = Id::from_bytes(&p.id) {
+                self.pop.insert(id, (p.score, p.at));
             }
         }
     }
@@ -624,7 +624,7 @@ mod tests {
         }
     }
     /// A store with a disk cache, as nodes run by default (when built with one).
-    fn reopen(dir: &std::path::Path, pins: HashSet<H32>) -> Store {
+    fn reopen(dir: &std::path::Path, pins: HashSet<Id>) -> Store {
         Store::open(
             &storage(dir, cfg!(feature = "disk").then_some(1 << 30)),
             me().pubkey,
@@ -1008,7 +1008,7 @@ mod tests {
         s.insert(a.clone());
         s.insert(b.clone());
         s.insert(reply_to(&k, &a, &a, 3));
-        let tops: Vec<H32> = s.top_level(10).iter().map(|e| e.id).collect();
+        let tops: Vec<Id> = s.top_level(10).iter().map(|e| e.id).collect();
         assert_eq!(tops, [b.id, a.id], "top-level topics only, newest first");
         assert_eq!(s.children(&a.id).len(), 1);
         s.remove(&b.id);
@@ -1135,8 +1135,8 @@ mod tests {
         s.bump(&a.id, 3.0);
         s.bump(&a.id, 1.0);
         assert!((s.popularity(&a.id) - 4.0).abs() < 1e-3);
-        s.bump(&H32([7; 32]), 5.0); // unknown events are ignored
-        assert_eq!(s.popularity(&H32([7; 32])), 0.0);
+        s.bump(&Id([7; 16]), 5.0); // unknown events are ignored
+        assert_eq!(s.popularity(&Id([7; 16])), 0.0);
         assert!(
             (decayed(4.0, 0, POP_HALF_LIFE) - 2.0).abs() < 1e-9,
             "halves every half-life"
@@ -1159,7 +1159,7 @@ mod tests {
         s.insert(cite);
         s.insert(reply);
         assert_eq!(s.cited_by(&a.id), 1);
-        assert!(s.keep_score(&a.id) > s.keep_score(&H32([1; 32])));
+        assert!(s.keep_score(&a.id) > s.keep_score(&Id([1; 16])));
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(dir2);
     }

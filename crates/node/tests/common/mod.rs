@@ -5,7 +5,7 @@
 pub mod kubo;
 
 use quick_protobuf::{MessageRead, MessageWrite};
-use sametra_node::event::{Event, K_POST, Keys, ancestry_tags};
+use sametra_node::event::{Event, Id, K_POST, Keys, ancestry_tags};
 use sametra_node::node::{Config, Node};
 use sametra_node::{http, pb};
 use std::net::SocketAddr;
@@ -242,9 +242,9 @@ impl TestNode {
         Ok(parse_resp(&buf))
     }
 
-    pub fn has(&self, id: &str) -> bool {
-        sametra_node::event::H32::from_hex(id)
-            .is_some_and(|h| self.node.store.lock().get(&h).is_some())
+    pub fn has(&self, id: &(impl AsId + ?Sized)) -> bool {
+        id.try_id()
+            .is_some_and(|i| self.node.store.lock().get(&i).is_some())
     }
 }
 
@@ -294,9 +294,9 @@ pub fn post(title: &str, content: &str) -> pb::PostRequest {
         ..Default::default()
     }
 }
-pub fn reply(parent: &str, content: &str) -> pb::PostRequest {
+pub fn reply(parent: &(impl AsId + ?Sized), content: &str) -> pb::PostRequest {
     pb::PostRequest {
-        parent: parent.into(),
+        parent: uid(parent),
         content: content.into(),
         ..Default::default()
     }
@@ -309,12 +309,54 @@ pub fn under(k: &Keys, parent: &Event, content: &str) -> Event {
         content.into(),
     )
 }
-pub fn id(i: &str) -> pb::IdRequest {
+pub fn id(i: &(impl AsId + ?Sized)) -> pb::IdRequest {
     pb::IdRequest {
-        id: i.into(),
+        id: uid(i),
         thread: false,
     }
 }
+/// Anything that names an event in a test: its text form (a UUID), the 16 bytes an
+/// API request or response carries, or an `Id`.
+pub trait AsId {
+    fn try_id(&self) -> Option<Id>;
+    fn id(&self) -> Id {
+        self.try_id().expect("an event id")
+    }
+}
+impl AsId for str {
+    fn try_id(&self) -> Option<Id> {
+        Id::from_hex(self)
+    }
+}
+impl AsId for String {
+    fn try_id(&self) -> Option<Id> {
+        Id::from_hex(self)
+    }
+}
+impl AsId for [u8] {
+    fn try_id(&self) -> Option<Id> {
+        Id::from_bytes(self)
+    }
+}
+impl AsId for Vec<u8> {
+    fn try_id(&self) -> Option<Id> {
+        Id::from_bytes(self)
+    }
+}
+impl AsId for Id {
+    fn try_id(&self) -> Option<Id> {
+        Some(*self)
+    }
+}
+/// An event id as an API request carries it: its 16 bytes.
+pub fn uid(x: &(impl AsId + ?Sized)) -> Vec<u8> {
+    x.id().0.to_vec()
+}
+/// An event id from an API response, as text (a UUID).
+pub fn hexid(b: &[u8]) -> String {
+    Id::from_bytes(b).map(|i| i.hex()).unwrap_or_default()
+}
+
 pub fn tags(v: &[&[&str]]) -> Vec<Vec<String>> {
     v.iter()
         .map(|t| t.iter().map(|s| s.to_string()).collect())

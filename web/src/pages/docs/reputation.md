@@ -9,7 +9,7 @@ description: Standing is contextual. A person's reputation near a post comes fro
 - **Ratings rate messages, not people.** You rate a post from −1 to 1 (any decimal, such as 0.6 or −0.3), with a reason. Negative means false or misleading; positive means useful, correct, well sourced.
 - **Nobody has one reputation.** A person's **standing near a post** comes from their own rated posts, each counted by how close it is to that post. Someone who is strong on one subject and weak on another is judged by the subject at hand, and no subject needs a name.
 - Everyone starts at **0** and stays within **−1 … 1**.
-- **Who rates matters.** A rating is weighted by the rater's own standing near the post they rate.
+- **Who rates matters.** A rating is weighted by the rater's own standing near the post they rate, and by how far trust reaches them from your node (see [whose judgement counts](#whose-judgement-counts)).
 - **Ratings fade.** A rating loses half its weight every 182 days (about six months), so standing reflects recent work.
 - One rating per rater per message and aspect: rating it again replaces your earlier score. You cannot rate yourself.
 
@@ -34,13 +34,15 @@ A post's weighted trust sum adds up the ratings it received, each weighted by it
 T(m)            = Σ weight(rater near m) · score · decay(age)
 score(m)        = tanh( T(m) / 4 )
 standing(p, x)  = tanh( Σ over p's rated posts m of closeness(x, m) · T(m) / 8 )
-weight(r near m) = (standing(r, m) + 1)²
+weight(r near m) = (standing(r, m) + 1)² · reach(r) / (1 + alike(r, m))
 decay(age)      = ½ ^ (age / 182 days)
 ```
 
 | rater's standing near the post | −1 | −0.5 | 0 | 0.5 | 1 |
 |---|---|---|---|---|---|
-| weight of their rating | 0 | 0.25 | 1 | 2.25 | 4 |
+| weight of their rating (reach 1, voting alone) | 0 | 0.25 | 1 | 2.25 | 4 |
+
+`reach` and `alike` are explained [below](#whose-judgement-counts).
 
 **Closeness** says how near two posts are, from 0 to 1. It comes from the post tree, or from meaning when the node has an embeddings service; see [below](#closeness-tree-or-meaning).
 
@@ -85,13 +87,34 @@ Ana writes one post under a topic. Each row is one situation, with fresh ratings
 
 So a small rating from someone who knows the subject can mean more than a full one from someone who does not, reports from people with poor standing there barely register, and a strong record in one tree carries only a little into another. A rating six months old counts half; a year old, a quarter.
 
+## Whose judgement counts
+
+Anyone can join, post and rate, and nothing anyone posts is hidden. What has to be earned is **influence**: how much a rating moves scores and standing. Each node works it out from its own point of view, so there is no list of approved members and no one to approve them.
+
+**Trust flows from your node.** Your node starts from itself (and the authors of the posts it follows) and lets trust flow along endorsements: positive accuracy ratings of someone's posts, vouches that someone is human, and citations. It is a random walk that restarts at your node with probability 0.15 at each step (personalized PageRank): people you endorse get trust, the people they endorse get some of that, and so on, fading with each step. A person's **reach** is the trust that arrives, against the median of everyone it reaches, capped at 1: half the people your node reaches count fully, and someone nobody you trust has endorsed counts for almost nothing.
+
+```
+reach(r)      = min(1, flow(r) / median flow)     your node and its seeds: 1
+flow          = personalized PageRank over endorsements, from your node's seeds
+endorsement   = ln(1 + Σ score · decay)   per (rater, author), positive accuracy ratings
+              + ½ per vouch for being human, ½ per citation
+```
+
+This is what stops a ring of fresh accounts. However many keys it makes and however much they praise each other, trust only enters the ring through endorsements from people trust already reaches. Without them its ratings weigh about nothing; with them, the ring as a whole is worth roughly what those few endorsements are worth. A newcomer with good work is not held back: one endorsement from someone your node trusts gives them reach, and every rating of their work by trusted people adds more.
+
+**Look-alike raters share one voice.** Raters who rate the same posts the same way, again and again, are counted as one. For each rating, `alike(r, m)` adds up how alike the rater is to each other rater who rated the post the same way, where two raters' likeness is their agreements minus disagreements over everything either has rated (0 for strangers, 1 for accounts in lockstep). A group of k accounts voting together ends up with about the weight of one; independent experts, who disagree often enough, keep their own.
+
+**Before anything is endorsed.** A node whose seeds have endorsed nobody yet starts the flow from people verified as human. On a network so new that nobody has been endorsed at all, every rater counts fully, as before.
+
+Nodes can disagree: yours reads ratings from where it stands, someone else's from where they stand. That is by design, like the choice of [what to keep](/docs/retention) and of an embedding model; across many nodes, work that many trusted people value ranks high almost everywhere.
+
 ## Resisting abuse
 
 - **Mutual admiration.** When the node weighs A's rating of B's post, it computes A's first-pass standing *without* the ratings B gave A. Two accounts praising each other gain exactly what one-way praise would give: nothing compounds.
 - **Poor standing loses influence.** Weight falls with the square of standing, reaching zero at −1, and it is the rater's standing near the post they rate: an expert elsewhere is a newcomer here.
 - **Self-ratings** are ignored, ratings that name the wrong author for a post are ignored, scores outside −1 … 1 are clamped, and non-numbers are ignored.
 - **Old praise fades**, so a reputation earned years ago does not carry forever.
-- **Sybil rings** (many fresh keys praising each other) are the open problem of any open network. Fresh keys start at weight 1, so a ring lifts its members modestly but stays far below people who earned their standing on the subject. Stronger defences (trust seeded from known members, attestations from institutions) are a possible next layer.
+- **Sybil rings** (many fresh keys praising each other) get no trust from your node unless people it trusts endorse them, and keys voting in lockstep share one voice (see [whose judgement counts](#whose-judgement-counts)). Rings can still post; their ratings just carry no weight.
 
 ## Post scores and low trust
 

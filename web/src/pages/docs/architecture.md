@@ -109,7 +109,7 @@ New events spread with [GossipSub](https://github.com/libp2p/specs/blob/master/p
 |---|---|---|
 | `sametra/1/all` | every event | nodes that relay everything (the default) |
 | `sametra/1/meta` | small global metadata (profiles, ratings, capabilities, capability jobs, file metadata), heartbeats, and mentions | every node |
-| `sametra/1/tree/<root id>` | the posts of one tree, by the hex id of its top-level post | scoped nodes, for each tree they follow or have posted in |
+| `sametra/1/tree/<root id>` | the posts of one tree, by the id (UUID) of its top-level post | scoped nodes, for each tree they follow or have posted in |
 
 A message is one encoded `Event`, and its message id is the topic plus the event id, so the same event published twice on a topic, by anyone, is one message. Before passing a message on, a node runs it through ingest: an invalid event (bad signature, bad id, too large) is rejected and the peer that sent it loses GossipSub score; an event the node does not want is ignored and goes no further from it.
 
@@ -193,7 +193,7 @@ On start, memory is filled from the disk cache (everything always kept, then the
 
 Everything Sametra defines is **protobuf**, from one schema (`proto/sametra.proto`): events in the disk cache, the state files, gossip messages and lookups between nodes, relay frames for clients, and every API request and response. The Rust side is generated with `pb-rs` for `quick-protobuf`, and the web app's TypeScript is generated with `ts-proto` from the same file, so both always agree (the test suites check byte-for-byte equality).
 
-Events are binary too: an event id is the hash of its canonical protobuf encoding, content is bytes with a media type, and Sametra's own payloads (profiles, capabilities, tool inputs) are protobuf messages ([protocol](/docs/protocol#events)). Text is for people to read: posts, names, descriptions. JSON exists only at the edges, where the CLI and MCP turn messages into JSON and back using protobuf's JSON mapping.
+Events are binary too: an event id is a UUIDv7 of its time and the hash of its canonical protobuf encoding, content is bytes with a media type, and Sametra's own payloads (profiles, capabilities, tool inputs) are protobuf messages ([protocol](/docs/protocol#events)). Text is for people to read: posts, names, descriptions. JSON exists only at the edges, where the CLI and MCP turn messages into JSON and back using protobuf's JSON mapping.
 
 ## Efficiency choices
 

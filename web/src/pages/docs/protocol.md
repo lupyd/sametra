@@ -6,26 +6,28 @@ description: The event kinds Sametra uses, how posts and ratings are tagged, and
 
 ## Events
 
-Sametra's events follow Nostr's model, for itself: a secp256k1 identity (`npub`/`nsec`), kinds, tags, and a BIP-340 signature over the event id. The format is binary, and the network carries nothing else:
+Sametra's events follow Nostr's model, for itself: a secp256k1 identity (`npub`/`nsec`), kinds, tags, and a BIP-340 signature over the event's digest. The format is binary, and the network carries nothing else:
 
 ```protobuf
 message Event {
-  bytes  id = 1;           // 32 bytes
+  bytes  id = 1;           // 16 bytes, a UUIDv7
   bytes  pubkey = 2;       // 32 bytes, x-only secp256k1
   uint64 created_at = 3;
   uint32 kind = 4;
   repeated Tag tags = 5;   // each value: raw bytes (ids, pubkeys) or text
   bytes  content = 6;
   string content_type = 7; // "" = UTF-8 markdown; else a media type
-  bytes  sig = 8;          // 64 bytes, BIP-340 schnorr over id
+  bytes  sig = 8;          // 64 bytes, BIP-340 schnorr over the digest
 }
 ```
 
-**The id** is `sha256("sametra/event/1\0" || EventBody)`, where `EventBody` holds every field except `id` and `sig`, written by the canonical encoder: fields in order, unset fields left out. Any change to an event, its media type included, changes its id and breaks its signature, and every node checks both before accepting an event.
+**The digest** is `sha256("sametra/event/2\0" || EventBody)`, where `EventBody` holds every field except `id` and `sig`, plus `millis` (the milliseconds past `created_at`), written by the canonical encoder: fields in order, unset fields left out. The signature is over the digest.
 
-**Tag values** are text, except 32-byte values (event ids, pubkeys), which travel raw. **Content** is bytes, typed by `content_type`: empty means markdown text; text types (`text/*`, JSON, XML) must be UTF-8; anything else is data. Sametra's own payloads are protobuf messages, named in the media type: `application/x-protobuf; message=sametra.Profile`.
+**The id** is a [UUIDv7](https://www.rfc-editor.org/rfc/rfc9562#name-uuid-version-7) made of the time and the digest: 48 bits of the time in milliseconds (`created_at · 1000 + millis`), the version (7), 12 bits of the digest, the variant, then 62 more bits of the digest. So ids sort by time, read as ordinary UUIDs (`0190a3b2-6c1e-7a4f-9d2e-1c3b5a7f9e01`), and still belong to their events: every node recomputes the digest and checks the id's 74 digest bits and its time against `created_at`, then the signature, before accepting an event. Any change to an event, its media type included, changes its id and breaks its signature; giving another event someone's id would take about 2⁷⁴ tries.
 
-Content is capped at 64 KiB and tags at 256 per event; events dated more than 10 minutes in the future are refused. JSON appears only at the edges, in the CLI and MCP, where protobuf's JSON mapping turns bytes into base64.
+**Tag values** are text, except event ids (16 bytes; lowercase UUIDs in memory) and pubkeys (32 bytes; 64 hex characters in memory), which travel raw. **Content** is bytes, typed by `content_type`: empty means markdown text; text types (`text/*`, JSON, XML) must be UTF-8; anything else is data. Sametra's own payloads are protobuf messages, named in the media type: `application/x-protobuf; message=sametra.Profile`.
+
+Content is capped at 64 KiB and tags at 256 per event; events dated more than 10 minutes in the future are refused. JSON appears only at the edges, in the CLI and MCP, where protobuf's JSON mapping turns bytes into base64, except event ids, which are UUID strings.
 
 ## Kinds
 
@@ -62,7 +64,7 @@ A post without a parent is a top-level topic. A post with a parent names its who
 - `reply` is the direct parent.
 - A fifth field `"topic"` on a `path` or `reply` tag marks an ancestor that has a title: a subtopic, e.g. `["e", "<id>", "", "path", "topic"]`.
 
-A post's **anchors** are its root, its titled ancestors, and itself if it is top-level or has a title. Nodes announce the anchors they hold posts under as Kademlia provider records (key: the anchor's 32-byte id), and look up the nearest anchor of a post to find who holds the posts under it. See [Architecture](/docs/architecture#finding-the-parts-of-a-tree).
+A post's **anchors** are its root, its titled ancestors, and itself if it is top-level or has a title. Nodes announce the anchors they hold posts under as Kademlia provider records (key: `sha256("sametra/anchor/1\0" || anchor id)`, which spreads keys evenly where the ids themselves start with the time), and look up the nearest anchor of a post to find who holds the posts under it. See [Architecture](/docs/architecture#finding-the-parts-of-a-tree).
 
 Because every post names its ancestors, the whole subtree under any post `X` is one filter: `{kinds: [11], #e: [X]}`. A node finds a post's parents from its own tags, and its children and descendants from the events that name it. A post opened on its own links back to its whole path, and a node that follows `X` keeps everything under it without walking the tree. Nesting has no limit. A post more than 32 levels deep still names its root, its parent and the 30 ancestors nearest the parent; the subtree of an ancestor it skips is found by walking down.
 

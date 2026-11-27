@@ -331,16 +331,16 @@ mod tests {
 
     #[test]
     fn prompt_carries_focus_and_standing_instructions() {
+        const T: &str = "bbbbbbbb-bbbb-7bbb-bbbb-bbbbbbbbbbbb";
         let p = Policy::parse(&format!(
-            "[agent]\nprompt = \"Be brief.\"\n[focus]\nmode = \"only\"\ntopics = [\"{}\"]",
-            "b".repeat(64)
+            "[agent]\nprompt = \"Be brief.\"\n[focus]\nmode = \"only\"\ntopics = [\"{T}\"]"
         ))
         .unwrap();
         let t = session_prompt(&p, 3);
         assert!(
             t.contains("3 are waiting")
                 && t.contains("Work only in")
-                && t.contains(&"b".repeat(64))
+                && t.contains(T)
                 && t.ends_with("Be brief.")
         );
     }

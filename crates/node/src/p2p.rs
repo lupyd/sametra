@@ -45,8 +45,22 @@ use tokio::sync::{mpsc, oneshot};
 
 pub const META: &str = "sametra/1/meta";
 pub const ALL: &str = "sametra/1/all";
-pub fn tree_topic(root: &H32) -> String {
+pub fn tree_topic(root: &Id) -> String {
     format!("sametra/1/tree/{}", root.hex())
+}
+
+/// The DHT key under which nodes announce that they hold posts under `anchor`:
+/// a hash of its id, so keys spread evenly (ids themselves start with the time).
+pub fn anchor_key(anchor: &Id) -> H32 {
+    use sha2::Digest;
+    H32(sha2::Sha256::digest([b"sametra/anchor/1\0".as_slice(), &anchor.0].concat()).into())
+}
+
+/// Negentropy works on 32-byte ids: an event id, zero-padded.
+fn neg_id(id: &Id) -> negentropy::Id {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(&id.0);
+    negentropy::Id::from_byte_array(b)
 }
 
 const REQ_PROTOCOL: StreamProtocol = StreamProtocol::new("/sametra/req/1");
@@ -883,7 +897,7 @@ fn neg_storage(
     for f in filters {
         for e in st.query(f, 1_000_000) {
             if seen.insert(e.id) {
-                s.insert(e.created_at, negentropy::Id::from_byte_array(e.id.0))
+                s.insert(e.created_at, neg_id(&e.id))
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -1199,7 +1213,11 @@ impl Node {
         // fetch what we lack, in batches
         let mut fetched = 0;
         for chunk in need.chunks(200).take(max.div_ceil(200)) {
-            let ids: Vec<String> = chunk.iter().map(|i| hex::encode(i.as_bytes())).collect();
+            let ids: Vec<String> = chunk
+                .iter()
+                .filter_map(|i| Id::from_bytes(&i.as_bytes()[..16]))
+                .map(|i| i.hex())
+                .collect();
             let req = pb::PeerRequest {
                 filters: vec![
                     Filter {
@@ -1224,7 +1242,7 @@ impl Node {
     /// the peers that announced its nearest anchor (Kademlia provider records),
     /// plus connected peers; each is reconciled with (Negentropy), so only what
     /// is missing moves. Returns how many events arrived.
-    pub async fn fetch_subtree(&self, id: H32, budget: Duration) -> usize {
+    pub async fn fetch_subtree(&self, id: Id, budget: Duration) -> usize {
         let Some(p2p) = self.p2p.get().cloned() else {
             return 0;
         };
@@ -1252,7 +1270,7 @@ impl Node {
                 .as_ref()
                 .and_then(|e| e.anchors().last().copied())
                 .unwrap_or(id);
-            let mut peers = p2p.find_providers(anchor).await;
+            let mut peers = p2p.find_providers(anchor_key(&anchor)).await;
             for (p, _) in p2p.peers() {
                 if !peers.contains(&p) {
                     peers.push(p);
@@ -1342,7 +1360,7 @@ impl Node {
                 }
             }
         }
-        let mut out = anchors;
+        let mut out: BTreeSet<H32> = anchors.iter().map(anchor_key).collect();
         out.extend(words.iter().map(|w| crate::index::term_key(w)));
         out.extend(semantic);
         out
@@ -1350,8 +1368,8 @@ impl Node {
 
     /// The anchors to announce: what we follow, then those we hold the most
     /// posts under (see Event::anchors), at most `max`.
-    pub fn anchors_held(&self, max: usize) -> BTreeSet<H32> {
-        let mut counts: HashMap<H32, usize> = HashMap::new();
+    pub fn anchors_held(&self, max: usize) -> BTreeSet<Id> {
+        let mut counts: HashMap<Id, usize> = HashMap::new();
         {
             let st = self.store.lock();
             for e in st.query(
@@ -1366,8 +1384,8 @@ impl Node {
                 }
             }
         }
-        let mut out: BTreeSet<H32> = self.following.lock().iter().copied().take(max).collect();
-        let mut by: Vec<(H32, usize)> = counts.into_iter().collect();
+        let mut out: BTreeSet<Id> = self.following.lock().iter().copied().take(max).collect();
+        let mut by: Vec<(Id, usize)> = counts.into_iter().collect();
         by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (a, _) in by {
             if out.len() >= max {
@@ -1445,7 +1463,7 @@ impl Node {
             .flat_map(|f| f.tags.iter())
             .find(|(n, _)| n == "e")
             .and_then(|(_, v)| v.first())
-            .and_then(|v| H32::from_hex(v));
+            .and_then(|v| Id::from_hex(v));
         let keys: Vec<H32> = match within {
             Some(w) => {
                 let anchor = self
@@ -1454,7 +1472,7 @@ impl Node {
                     .get(&w)
                     .and_then(|e| e.anchors().last().copied())
                     .unwrap_or(w);
-                vec![anchor]
+                vec![anchor_key(&anchor)]
             }
             None => {
                 // its words, and (with an embeddings service) its meaning's buckets

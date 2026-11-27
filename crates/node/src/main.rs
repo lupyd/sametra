@@ -341,10 +341,8 @@ fn run(args: &[String]) {
         follow: opts(args, "--follow")
             .iter()
             .map(|f| {
-                sametra_node::event::H32::from_hex(f).unwrap_or_else(|| {
-                    die(&format!(
-                        "--follow takes a post id (64 hex characters), not '{f}'"
-                    ))
+                sametra_node::event::Id::from_hex(f).unwrap_or_else(|| {
+                    die(&format!("--follow takes a post id (a UUID), not '{f}'"))
                 })
             })
             .collect(),

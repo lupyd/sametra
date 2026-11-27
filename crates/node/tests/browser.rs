@@ -96,7 +96,7 @@ async fn spa_renders_node_data() {
     assert!(feed.contains("2 posts under it"));
     assert!(feed.contains("Dr Browser"));
 
-    let thread = run(&format!("/t/{}", root.id)).await.unwrap();
+    let thread = run(&format!("/t/{}", hexid(&root.id))).await.unwrap();
     for s in [
         "Looking for cohort data.",
         "We saw it in 40 patients.",
@@ -106,7 +106,7 @@ async fn spa_renders_node_data() {
         assert!(thread.contains(s), "thread view missing {s:?}");
     }
 
-    let sub = run(&format!("/t/{}", r1.id)).await.unwrap();
+    let sub = run(&format!("/t/{}", hexid(&r1.id))).await.unwrap();
     assert!(
         sub.contains("Which assay did you use?")
             && sub.contains("Where this sits")
@@ -120,7 +120,7 @@ async fn spa_renders_node_data() {
     );
     assert!(me.contains("This node"));
 
-    let chain = run(&format!("/chain/{}", r1.id)).await.unwrap();
+    let chain = run(&format!("/chain/{}", hexid(&r1.id))).await.unwrap();
     assert!(
         chain.contains("class=\"weavers\"")
             && chain.contains("Which assay did you use?")
@@ -175,7 +175,7 @@ async fn spa_renders_node_data() {
     assert!(me.contains("Plasma marker assay") && me.contains("Offer a capability"));
     let help = run("/help?q=proteomics").await.unwrap();
     assert!(help.contains("Plasma marker assay"));
-    let thread = run(&format!("/t/{}", need.id)).await.unwrap();
+    let thread = run(&format!("/t/{}", hexid(&need.id))).await.unwrap();
     assert!(thread.contains("Who can help") && thread.contains("proteomics"));
     let inbox = run("/inbox").await.unwrap();
     assert!(
@@ -184,7 +184,7 @@ async fn spa_renders_node_data() {
     );
     let search = run("/search?q=marker&scope=network").await.unwrap();
     assert!(search.contains("Who can quantify marker X?") && search.contains("best effort"));
-    let within = run(&format!("/search?q=assay&w={}", root.id))
+    let within = run(&format!("/search?q=assay&w={}", hexid(&root.id)))
         .await
         .unwrap();
     assert!(within.contains("Which assay did you use?") && within.contains("Only under"));

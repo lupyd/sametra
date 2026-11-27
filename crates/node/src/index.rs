@@ -71,7 +71,7 @@ pub fn term_key(term: &str) -> H32 {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
-    pub id: H32,
+    pub id: Id,
     pub score: f64,
     /// every query word matched
     pub all: bool,
@@ -86,7 +86,7 @@ pub struct Index {
     f_title: Field,
     f_body: Field,
     analyzer: Mutex<TextAnalyzer>,
-    ids: HashSet<H32>,
+    ids: HashSet<Id>,
     dirty: AtomicBool,
 }
 
@@ -164,7 +164,7 @@ impl Index {
         self.dirty.store(true, Ordering::Relaxed);
     }
 
-    pub fn remove(&mut self, id: &H32) {
+    pub fn remove(&mut self, id: &Id) {
         if self.ids.remove(id) {
             self.writer
                 .lock()
@@ -201,7 +201,7 @@ impl Index {
         }
         self.commit();
         let searcher = self.reader.searcher();
-        let run = |p: &QueryParser, n: usize| -> Vec<(f64, H32)> {
+        let run = |p: &QueryParser, n: usize| -> Vec<(f64, Id)> {
             let (q, _) = p.parse_query_lenient(query);
             searcher
                 .search(&q, &TopDocs::with_limit(n).order_by_score())
@@ -210,7 +210,7 @@ impl Index {
                 .filter_map(|(score, addr)| {
                     let doc: TantivyDocument = searcher.doc(addr).ok()?;
                     let b = doc.get_first(self.f_id)?.as_bytes()?;
-                    Some((score as f64, H32(b.try_into().ok()?)))
+                    Some((score as f64, Id::from_bytes(b)?))
                 })
                 .collect()
         };

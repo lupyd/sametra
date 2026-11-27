@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { call, reachable } from '../lib/api.js';
 import { loc, match, navigate } from '../lib/router.js';
-import { info, refreshNode, retryAt, retryNow, tick, toast } from '../lib/state.js';
+import { info, refreshNode, retryAt, retryNow, short, tick, toast } from '../lib/state.js';
 import { FindHelp, Inbox } from './Capabilities.jsx';
 import { Chain } from './Chain.jsx';
 import { Mark, ThemeToggle } from './Mark.jsx';
@@ -131,7 +131,7 @@ function FollowedTopic({ id, on }) {
   const it = data?.item;
   return (
     <a href={'/t/' + id} class={'c' + (on ? ' on' : '')} title={it?.content.slice(0, 200)}>
-      <span>{it ? it.title || it.content.split('\n')[0].slice(0, 60) : id.slice(0, 8)}</span>
+      <span>{it ? it.title || it.content.split('\n')[0].slice(0, 60) : short(id)}</span>
     </a>
   );
 }

@@ -9,6 +9,7 @@
 pub mod b64;
 pub mod event;
 pub mod pb;
+pub mod uuid_json;
 
 pub use quick_protobuf;
 

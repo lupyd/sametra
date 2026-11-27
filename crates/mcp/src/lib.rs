@@ -203,7 +203,12 @@ pub fn tool_defs() -> Value {
     let int_ = |d: &str| json!({"type": "integer", "description": d});
     let bool_ = |d: &str| json!({"type": "boolean", "description": d});
     let num_ = |d: &str| json!({"type": "number", "description": d, "minimum": -1, "maximum": 1});
-    let id = || s(json!({"id": str_("event id (64 hex chars)")}), &["id"]);
+    let id = || {
+        s(
+            json!({"id": str_("event id (a UUID, e.g. 0190a3b2-6c1e-7a4f-9d2e-1c3b5a7f9e01)")}),
+            &["id"],
+        )
+    };
     json!([
         {"name": "info", "description": "This node's identity, peers, cache size, the posts it follows, unread notifications and its IPFS daemon.", "inputSchema": s(json!({}), &[])},
         {"name": "follow", "description": "Follow a post: this node keeps and syncs it and everything under it (it matters on nodes that do not relay everything).", "inputSchema": id()},
