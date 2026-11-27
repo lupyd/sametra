@@ -8,18 +8,23 @@
 // - a loop of groups: each one problem, a hub, members (mostly near, some far,
 //   many in several groups at once), links between them, and when each forms,
 //   joins and dissolves. Hubs of groups that overlap in time are kept apart.
+// - every link's great-circle arc, as points (same int16 encoding).
+//
+// The film lasts exactly one turn of the globe, so where everything is on the
+// sphere at any moment is known here: each hub is picked to face the viewer
+// for its group's whole life, starting clear of the text on the left.
 //
 // Seeded, so every build draws the same film. A demo, not live data.
-import { geoContains, geoDistance } from 'd3-geo';
+import { geoContains, geoDistance, geoInterpolate } from 'd3-geo';
 import { feature } from 'topojson-client';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 const POINTS = 16000;
-/** the fixed view: the centre of the globe as [lon, lat] */
+/** the centre of the globe as [lon, lat] when the film starts; it turns west, once per PERIOD */
 export const VIEW = [28, 16];
-/** the film loops every PERIOD ms, with GROUPS groups spread over it */
-const PERIOD = 72000;
+/** the film loops every PERIOD ms (one turn, 4° a second), with GROUPS groups spread over it */
+const PERIOD = 90000;
 const GROUPS = 18;
 
 export const PLACES = [
@@ -119,13 +124,15 @@ function build() {
     }
   });
 
-  // the groups, against the fixed view: hubs well inside the visible side
-  const c = unit(VIEW);
-  const l = VIEW[0] * rad, p = VIEW[1] * rad;
-  const e = [-Math.sin(l), Math.cos(l), 0];
-  const facing = (n, s) => dot(n.v, c) > s;
-  const hubs = nodes.map((n, i) => i).filter((i) => nodes[i].named && facing(nodes[i], 0.4) && dot(nodes[i].v, e) > -0.35);
+  // the groups, against the turning view: the frame (centre c, east e) at film time τ
+  const frame = (tau) => {
+    const lon = VIEW[0] - (360 * tau) / PERIOD;
+    const l = lon * rad, p = VIEW[1] * rad;
+    return { c: unit([lon, VIEW[1]]), e: [-Math.sin(l), Math.cos(l), 0], u: [-Math.sin(p) * Math.cos(l), -Math.sin(p) * Math.sin(l), Math.cos(p)] };
+  };
+  const depth = (n, tau) => dot(n.v, frame(tau).c);
   const groups = [];
+  const arcs = [];
   const overlaps = (a, b) => {
     const d = Math.abs(a.s - b.s);
     return Math.min(d, PERIOD - d) < Math.max(a.d, b.d);
@@ -134,9 +141,15 @@ function build() {
     const s = Math.round((g * PERIOD) / GROUPS);
     const d = Math.round(15000 + rand() * 6000);
     const now = groups.filter((o) => overlaps(o, { s, d }));
+    // a hub that starts clear of the text (east of the left edge) and is still
+    // well in front when its group dissolves
+    const start = frame(s);
+    const fits = (i) => depth(nodes[i], s) > 0.45 && dot(nodes[i].v, start.e) > -0.3 && dot(nodes[i].v, start.e) < 0.25 && depth(nodes[i], s + d) > 0.3 && Math.abs(dot(nodes[i].v, start.u)) < 0.7;
+    let hubs = nodes.map((n, i) => i).filter((i) => nodes[i].named && fits(i));
+    if (!hubs.length) hubs = nodes.map((n, i) => i).filter(fits); // over the ocean-heavy side: any node
     const free = hubs.filter((h) => now.every((o) => o.hub !== h && geoDistance(nodes[o.hub].p, nodes[h].p) > 0.45));
     const hub = (free.length ? free : hubs)[(rand() * (free.length || hubs.length)) | 0];
-    const pool = nodes.map((n, i) => i).filter((i) => i !== hub && facing(nodes[i], 0.15));
+    const pool = nodes.map((n, i) => i).filter((i) => i !== hub && depth(nodes[i], s + 500) > 0.1 && depth(nodes[i], s + d / 2) > 0.15);
     const near = pool.filter((i) => geoDistance(nodes[i].p, nodes[hub].p) < 0.55);
     const busy = new Set(now.flatMap((o) => [o.hub, ...o.m]));
     const region = pool.filter((i) => busy.has(i) && geoDistance(nodes[i].p, nodes[hub].p) < 1.0);
@@ -151,12 +164,25 @@ function build() {
     const ties = [];
     m.forEach((x, i) => { if (i > 0 && rand() < 0.45) ties.push([x, m[(rand() * i) | 0]]); });
     const [t, f] = PROBLEMS[(g * 7 + 3) % PROBLEMS.length];
-    groups.push({ t, f, h: g % 6, hub, m, ties, s, d });
+    // links: each member to the hub, joining one after another, and the ties
+    // between members; [from, to, joins at (ms into the group), arc offset, arc points]
+    const links = [];
+    const link = (a, b, at) => {
+      const pa = nodes[a].p, pb = nodes[b].p;
+      const steps = Math.max(4, Math.round(geoDistance(pa, pb) * 14));
+      const f = geoInterpolate(pa, pb);
+      links.push([a, b, at, arcs.length / 2, steps + 1]);
+      for (let j = 0; j <= steps; j++) { const [lon, lat] = f(j / steps); arcs.push(Math.round(lon * 100), Math.round(lat * 100)); }
+    };
+    m.forEach((x, k) => link(x, hub, 250 + k * 320));
+    for (const [x, y] of ties) link(x, y, 250 + m.indexOf(x) * 320 + 200);
+    groups.push({ t, f, h: g % 6, hub, m, links, s, d });
   }
 
   const ints = dots.flatMap(([lon, lat]) => [Math.round(lon * 100), Math.round(lat * 100)]);
   return {
     land: Buffer.from(new Int16Array(ints).buffer).toString('base64'),
+    arcs: Buffer.from(new Int16Array(arcs).buffer).toString('base64'),
     nodes: nodes.flatMap((n) => [Math.round(n.p[0] * 100) / 100, Math.round(n.p[1] * 100) / 100, n.hue, n.named ? 1 : 0]),
     mesh,
     groups,

@@ -20,10 +20,9 @@ body.land { overflow-x: clip; }
 .note a { color: var(--acc); text-decoration: underline; text-underline-offset: 2px; }
 .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; }
 
-.globe { position: absolute; z-index: 0; margin: 0; top: 50%; right: max(-24vw, -360px); width: min(1180px, 78vw, 140svh); transform: translateY(-50%); }
-.globe canvas { display: block; width: 100%; aspect-ratio: 1; cursor: grab; touch-action: pan-y; }
-.globe canvas.over { position: absolute; aspect-ratio: auto; pointer-events: none; }
-.globe canvas:not(.over):active { cursor: grabbing; }
+.globe { position: absolute; z-index: 0; margin: 0; top: 50%; right: max(-24vw, -360px); width: min(1180px, 78vw, 140svh); transform: translateY(-50%); aspect-ratio: 1; }
+.globe canvas { position: absolute; display: block; cursor: grab; touch-action: pan-y; }
+.globe canvas:active { cursor: grabbing; }
 
 .example { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: start; max-width: 1160px; margin: 12px auto 0; padding: 0 24px; }
 .example .tree { position: sticky; top: 90px; }
