@@ -1,9 +1,16 @@
-// The landing page's globe: the Earth's land as dots, slowly turning, with
-// questions crossing between places as people and agents take them up. An
-// illustration of the network's shape, not live data. Canvas 2D with d3-geo's
-// orthographic projection; drag to turn it. Respects reduced motion (one still
-// frame) and stops drawing while off screen.
-import { geoOrthographic, geoInterpolate, geoDistance } from 'd3-geo';
+// The landing page's globe: the Earth's land as dots, slowly turning, covered in
+// nodes. Every node is linked to its neighbours (a faint mesh, with gossip
+// pulsing along it), and problems are groups of nodes around the world working
+// together: links in the problem's colour, contributions travelling to its hub.
+// Nodes belong to several problems at once, shown as a ring with a segment per
+// problem. An illustration of the network's shape, not live data. Canvas 2D with
+// d3-geo's orthographic projection; drag to turn it. Respects reduced motion (one
+// still frame) and stops drawing while off screen.
+//
+// Kept light: an orthographic projection by hand from unit vectors (d3-geo only
+// interpolates arcs, once, when they form), land dots in four batched paths,
+// idle nodes batched by colour, and at most 30 frames a second.
+import { geoInterpolate, geoDistance } from 'd3-geo';
 
 // Places on every inhabited continent: big labs and small ones.
 const PLACES = [
@@ -59,16 +66,13 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 export function globe(canvas, { avoid, clip } = {}) {
   const ctx = canvas.getContext('2d');
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const rad = Math.PI / 180;
+  const unit = ([lon, lat]) => [Math.cos(lat * rad) * Math.cos(lon * rad), Math.cos(lat * rad) * Math.sin(lon * rad), Math.sin(lat * rad)];
 
-  // land dots, as unit vectors for a quick front/back test
+  // land dots as unit vectors
   const raw = decode(canvas.dataset.dots);
-  const n = raw.length / 2;
-  const dots = new Float32Array(n * 5); // lon, lat, x, y, z
-  for (let i = 0; i < n; i++) {
-    const lon = raw[2 * i] / 100, lat = raw[2 * i + 1] / 100;
-    const l = (lon * Math.PI) / 180, p = (lat * Math.PI) / 180;
-    dots.set([lon, lat, Math.cos(p) * Math.cos(l), Math.cos(p) * Math.sin(l), Math.sin(p)], i * 5);
-  }
+  const land = new Float32Array((raw.length / 2) * 3);
+  for (let i = 0; i < raw.length / 2; i++) land.set(unit([raw[2 * i] / 100, raw[2 * i + 1] / 100]), i * 3);
 
   let C = {};
   const colors = () => {
@@ -78,17 +82,12 @@ export function globe(canvas, { avoid, clip } = {}) {
   new MutationObserver(colors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', colors);
 
-  const proj = geoOrthographic().precision(0.5);
-  let W = 0, H = 0, R = 0, dpr = 1;
+  // ---- view: size, the visible part, and the projection ----------------------
+  let W = 0, H = 0, R = 0, dpr = 1, cx = 0, cy = 0;
   let view = { left: 0, right: 0, top: 0, bottom: 0 };
-  const size = () => {
+  // the part of the canvas a person actually sees, beside the text
+  const measure = () => {
     const r = canvas.getBoundingClientRect();
-    dpr = Math.min(devicePixelRatio || 1, 2);
-    W = r.width; H = r.height;
-    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
-    R = Math.min(W, H) * 0.42;
-    proj.scale(R).translate([W / 2, H / 2]);
-    // the part of the canvas a person actually sees, beside the text
     const box = clip ? clip.getBoundingClientRect() : { left: 0, right: innerWidth, top: r.top, bottom: r.bottom };
     const side = avoid && avoid.getBoundingClientRect();
     const overlaps = side && side.right > r.left && side.bottom > r.top && side.top < r.bottom;
@@ -99,243 +98,351 @@ export function globe(canvas, { avoid, clip } = {}) {
       bottom: Math.min(H, box.bottom - r.top - 12),
     };
   };
-
+  const size = () => {
+    const r = canvas.getBoundingClientRect();
+    dpr = Math.min(devicePixelRatio || 1, 1.5);
+    W = r.width; H = r.height;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    R = Math.min(W, H) * 0.42;
+    cx = W / 2; cy = H / 2;
+    measure();
+  };
   size();
-  new ResizeObserver(() => { size(); if (still) frame(0); }).observe(canvas);
+  new ResizeObserver(() => { size(); if (still) frame(STILL); }).observe(canvas);
 
-  // rotation: [lambda, phi]; the centre of the view is [-lambda, -phi]
-  let rot = [-20, -18];
+  // rotation as the view's centre [lon, lat]; c is it as a unit vector, e and u
+  // the screen's east and up: orthographic, north up
+  let centre = [20, 18];
+  let c = [0, 0, 1], e = [1, 0, 0], u = [0, 1, 0];
+  const orient = () => {
+    c = unit(centre);
+    const l = centre[0] * rad, p = centre[1] * rad;
+    e = [-Math.sin(l), Math.cos(l), 0];
+    u = [-Math.sin(p) * Math.cos(l), -Math.sin(p) * Math.sin(l), Math.cos(p)];
+  };
+  orient();
+  // screen x, y and depth (> 0: facing us) of a unit vector
+  const at = (v) => [cx + R * (v[0] * e[0] + v[1] * e[1] + v[2] * e[2]), cy - R * (v[0] * u[0] + v[1] * u[1] + v[2] * u[2]), v[0] * c[0] + v[1] * c[1] + v[2] * c[2]];
+  const depth = (v) => v[0] * c[0] + v[1] * c[1] + v[2] * c[2];
+
   let drag = null;
-  canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, rot: [...rot] }; canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener('pointermove', (e) => {
+  canvas.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, y: ev.clientY, centre: [...centre] }; canvas.setPointerCapture(ev.pointerId); });
+  canvas.addEventListener('pointermove', (ev) => {
     if (!drag) return;
-    rot = [drag.rot[0] + (e.clientX - drag.x) * 0.25, Math.max(-50, Math.min(50, drag.rot[1] - (e.clientY - drag.y) * 0.25))];
-    if (still) frame(0);
+    centre = [drag.centre[0] - (ev.clientX - drag.x) * 0.25, Math.max(-50, Math.min(50, drag.centre[1] + (ev.clientY - drag.y) * 0.25))];
+    orient();
+    if (still) frame(STILL);
   });
   const up = () => (drag = null);
   canvas.addEventListener('pointerup', up);
   canvas.addEventListener('pointercancel', up);
 
-  const center = () => [-rot[0], -rot[1]];
-  const front = (p, slack = 0) => geoDistance(p, center()) < Math.PI / 2 - slack;
-  const places = PLACES.map(([name, lon, lat]) => ({ name, p: [lon, lat], hit: 0 }));
-  // and many more nodes nobody names: one land dot in fourteen, everywhere people live
-  const others = [];
-  for (let i = 0; i < n; i++) {
-    if (((i * 2654435761) >>> 0) % 14 === 0) others.push({ name: null, p: [dots[i * 5], dots[i * 5 + 1]], hit: 0, phase: (i % 97) / 15, hue: i % 6 });
+  const onScreen = (nd) => {
+    const [x, y, z] = at(nd.v);
+    return z > 0.2 && x > view.left && x < view.right && y > view.top && y < view.bottom;
+  };
+
+  // ---- nodes: named places, and one land dot in eight ------------------------
+  const nodes = PLACES.map(([name, lon, lat], i) => ({ name, p: [lon, lat], hue: i % 6, hit: 0, in: [] }));
+  for (let i = 0; i < raw.length / 2; i++) {
+    if (((i * 2654435761) >>> 0) % 8 === 0) nodes.push({ name: null, p: [raw[2 * i] / 100, raw[2 * i + 1] / 100], hue: i % 6, hit: 0, in: [] });
   }
-  const all = places.concat(others);
+  for (const nd of nodes) nd.v = unit(nd.p);
+  const named = nodes.filter((nd) => nd.name);
 
-  // arcs: a question going from one place to another
-  const DRAW = 1700, HOLD = 2600, FADE = 1100;
-  let arcs = [];
-  let labels = 0;
-  let k = 0;
-  const seen = (c) => {
-    if (!front(c.p, 0.2)) return false;
-    const [x, y] = proj(c.p);
-    return x > view.left && x < view.right && y > view.top && y < view.bottom;
-  };
-  // a question between two named places, labelled with what it is; or one of the
-  // many exchanges between nodes nobody names, often close by
-  const spawn = (now) => {
-    const named = labels < (R > 300 ? 3 : 2) && Math.random() < 0.16;
-    const pool = (named ? places : all).filter(seen);
-    if (pool.length < 2) return;
-    for (let tries = 0; tries < 10; tries++) {
-      const a = pool[(Math.random() * pool.length) | 0];
-      const near = !named && Math.random() < 0.55;
-      const choices = near ? pool.filter((c) => geoDistance(a.p, c.p) < 0.5) : pool;
-      const b = choices[(Math.random() * choices.length) | 0];
-      if (!b || a === b) continue;
-      const d = geoDistance(a.p, b.p);
-      if (d < (named ? 0.3 : 0.05)) continue;
-      // labels need room: not where another labelled question is arriving
-      if (named) {
-        const [bx, by] = proj(b.p);
-        const crowded = arcs.some((o) => {
-          if (!o.label) return false;
-          const [ox, oy] = proj(o.b.p);
-          return Math.abs(ox - bx) < 280 && Math.abs(oy - by) < 70;
-        });
-        if (crowded) continue;
+  // ---- the mesh: each node linked to its three nearest within ~1700 km --------
+  const mesh = [];
+  {
+    const seen = new Set();
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i].v;
+      const near = [];
+      for (let j = 0; j < nodes.length; j++) {
+        const b = nodes[j].v;
+        const d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if (i !== j && d > 0.965) near.push([d, j]);
       }
-      if (named) labels++;
-      arcs.push({ a, b, d, t0: now, f: geoInterpolate(a.p, b.p), color: C.hues[k % 6], label: named ? PROBLEMS[k % PROBLEMS.length] : null, draw: DRAW * (0.45 + 0.55 * Math.min(1, d / 1.2)) });
-      k++;
-      return;
+      near.sort((x, y) => y[0] - x[0]);
+      for (const [, j] of near.slice(0, 3)) {
+        const key = Math.min(i, j) * 100000 + Math.max(i, j);
+        if (!seen.has(key)) { seen.add(key); mesh.push([nodes[i], nodes[j]]); }
+      }
     }
+  }
+  let pulses = [];
+  const pulse = (now) => {
+    const m = mesh[(Math.random() * mesh.length) | 0];
+    if (depth(m[0].v) < 0.1) return;
+    pulses.push({ a: Math.random() < 0.5 ? m[0] : m[1], m, t0: now, dur: 700 + Math.random() * 600 });
   };
 
-  // a point on the arc, lifted off the surface by up to a fifth of the radius
-  const lifted = (arc, t) => {
-    const p = arc.f(t);
-    const [x, y] = proj(p);
-    const h = 1 + Math.sin(Math.PI * t) * Math.min(0.28, arc.d * 0.16);
-    const sx = W / 2 + (x - W / 2) * h, sy = H / 2 + (y - H / 2) * h;
-    const ok = front(p) || Math.hypot(sx - W / 2, sy - H / 2) > R;
-    return [sx, sy, ok];
+  // ---- links: great-circle arcs, lifted, as points computed once --------------
+  const link = (a, b, when) => {
+    const d = geoDistance(a.p, b.p);
+    const f = geoInterpolate(a.p, b.p);
+    const steps = Math.max(5, Math.round(d * 16));
+    const pts = [], lift = [];
+    for (let j = 0; j <= steps; j++) {
+      const t = j / steps;
+      pts.push(unit(f(t)));
+      lift.push(1 + Math.sin(Math.PI * t) * Math.min(0.2, d * 0.14));
+    }
+    return { a, b, at: when, d, pts, lift, seed: Math.random() };
+  };
+  // screen position of step j of a link; ok when not hidden behind the Earth
+  const lpos = (l, j) => {
+    const v = l.pts[j], h = l.lift[j];
+    const z = depth(v);
+    const x = cx + R * h * (v[0] * e[0] + v[1] * e[1] + v[2] * e[2]);
+    const y = cy - R * h * (v[0] * u[0] + v[1] * u[1] + v[2] * u[2]);
+    return [x, y, z > 0 || h * Math.sqrt(Math.max(0, 1 - z * z)) > 1];
   };
 
+  // ---- problems: groups of nodes working together ----------------------------
+  const GROW = 900, FADE = 1500;
+  let groups = [];
+  let k = (Math.random() * PROBLEMS.length) | 0;
+  const busyHub = (hub) => {
+    const [hx, hy] = at(hub.v);
+    return groups.some((g) => {
+      if (g.hub === hub) return true;
+      const [x, y] = at(g.hub.v);
+      return Math.abs(x - hx) < 270 && Math.abs(y - hy) < 64;
+    });
+  };
+  const form = (now) => {
+    const hubs = named.filter((nd) => onScreen(nd) && !busyHub(nd));
+    if (!hubs.length) return;
+    const hub = hubs[(Math.random() * hubs.length) | 0];
+    const pool = nodes.filter((nd) => nd !== hub && depth(nd.v) > 0.15);
+    const near = pool.filter((nd) => geoDistance(nd.p, hub.p) < 0.55);
+    const region = pool.filter((nd) => nd.in.length > 0 && nd.in.length < 4 && geoDistance(nd.p, hub.p) < 1.0);
+    const count = 5 + ((Math.random() * 6) | 0);
+    const members = [];
+    for (let tries = 0; members.length < count && tries < 80; tries++) {
+      // mostly nearby; nodes already working on something else join too (one
+      // node, several problems); and now and then someone from far away
+      const r = Math.random();
+      const from = r < 0.35 && region.length ? region : r < 0.87 && near.length ? near : pool;
+      const m = from[(Math.random() * from.length) | 0];
+      if (m && !members.includes(m)) members.push(m);
+    }
+    if (members.length < 3) return;
+    const [title, field] = PROBLEMS[k % PROBLEMS.length];
+    const g = { title, field, color: C.hues[k % 6], hub, members, t0: now, life: 13000 + Math.random() * 7000, links: [] };
+    k++;
+    members.forEach((m, i) => {
+      const when = now + 250 + i * 320 + Math.random() * 200;
+      g.links.push(link(m, hub, when));
+      if (i > 0 && Math.random() < 0.45) g.links.push(link(m, members[(Math.random() * i) | 0], when + 200));
+    });
+    for (const nd of [hub, ...members]) nd.in.push(g);
+    groups.push(g);
+  };
+  const dissolve = (g) => {
+    for (const nd of [g.hub, ...g.members]) nd.in = nd.in.filter((x) => x !== g);
+    groups = groups.filter((x) => x !== g);
+  };
+  const fadeOf = (g, now) => {
+    const age = now - g.t0;
+    return Math.min(1, age / 500) * (age > g.life - FADE ? Math.max(0, (g.life - age) / FADE) : 1);
+  };
+
+  let frames = 0;
   function frame(now) {
-    proj.rotate(rot);
+    if (frames++ % 20 === 0) measure();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
 
     // a faint atmosphere, then the sphere: a soft disc and its rim
-    const air = ctx.createRadialGradient(W / 2, H / 2, R * 0.96, W / 2, H / 2, R * 1.12);
+    const air = ctx.createRadialGradient(cx, cy, R * 0.96, cx, cy, R * 1.12);
     air.addColorStop(0, C.acc); air.addColorStop(1, 'transparent');
     ctx.globalAlpha = 0.16; ctx.fillStyle = air;
-    ctx.beginPath(); ctx.arc(W / 2, H / 2, R * 1.12, 0, 2 * Math.PI); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, R * 1.12, 0, 2 * Math.PI); ctx.fill();
     ctx.globalAlpha = 1;
-    const g = ctx.createRadialGradient(W / 2 - R * 0.35, H / 2 - R * 0.4, R * 0.1, W / 2, H / 2, R);
-    g.addColorStop(0, C.panel);
-    g.addColorStop(1, C.bg);
-    ctx.beginPath(); ctx.arc(W / 2, H / 2, R, 0, 2 * Math.PI);
-    ctx.fillStyle = g; ctx.fill();
+    const disc = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.1, cx, cy, R);
+    disc.addColorStop(0, C.panel); disc.addColorStop(1, C.bg);
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI);
+    ctx.fillStyle = disc; ctx.fill();
     ctx.lineWidth = 1; ctx.strokeStyle = C.line; ctx.stroke();
 
-    // land
-    const [cl, cp] = center().map((v) => (v * Math.PI) / 180);
-    const cx = Math.cos(cp) * Math.cos(cl), cy = Math.cos(cp) * Math.sin(cl), cz = Math.sin(cp);
+    // land, in four bands of depth: one path each
+    const s = Math.max(1.5, R / 180);
+    const bands = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    for (let i = 0; i < land.length; i += 3) {
+      const z = land[i] * c[0] + land[i + 1] * c[1] + land[i + 2] * c[2];
+      if (z <= 0.03) continue;
+      const x = cx + R * (land[i] * e[0] + land[i + 1] * e[1] + land[i + 2] * e[2]);
+      const y = cy - R * (land[i] * u[0] + land[i + 1] * u[1] + land[i + 2] * u[2]);
+      const b = z < 0.3 ? 0 : z < 0.55 ? 1 : z < 0.8 ? 2 : 3;
+      const w = s * (0.65 + 0.12 * b);
+      bands[b].rect(x - w / 2, y - w / 2, w, w);
+    }
     ctx.fillStyle = C.ink;
-    const s = Math.max(1.4, R / 190);
-    for (let i = 0; i < dots.length; i += 5) {
-      const dot = dots[i + 2] * cx + dots[i + 3] * cy + dots[i + 4] * cz;
-      if (dot <= 0.02) continue;
-      const [x, y] = proj([dots[i], dots[i + 1]]);
-      ctx.globalAlpha = 0.12 + 0.5 * dot;
-      ctx.fillRect(x - s / 2, y - s / 2, s * (0.6 + 0.4 * dot), s * (0.6 + 0.4 * dot));
-    }
-    ctx.globalAlpha = 1;
+    bands.forEach((p, b) => { ctx.globalAlpha = 0.14 + 0.12 * b; ctx.fill(p); });
 
-    // arcs
-    const done = [];
-    for (const arc of arcs) {
-      const age = now - arc.t0;
-      const head = Math.min(1, age / arc.draw);
-      const hold = arc.label ? HOLD : HOLD * 0.45;
-      const fade = age > arc.draw + hold ? 1 - (age - arc.draw - hold) / FADE : 1;
-      if (fade <= 0) { done.push(arc); continue; }
-      const steps = Math.max(12, Math.round(arc.d * 40));
-      ctx.lineWidth = arc.label ? Math.max(2, R / 180) : Math.max(1, R / 420); ctx.strokeStyle = arc.color; ctx.lineCap = 'round';
-      ctx.globalAlpha = (arc.label ? 0.95 : 0.7) * fade;
-      ctx.beginPath();
-      let pen = false;
-      for (let j = 0; j <= steps * head; j++) {
-        const [x, y, ok] = lifted(arc, j / steps);
-        if (!ok) { pen = false; continue; }
-        pen ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-        pen = true;
-      }
-      ctx.stroke();
-      // the travelling head
-      if (head < 1) {
-        const [x, y, ok] = lifted(arc, head);
-        if (ok) { ctx.globalAlpha = fade; ctx.fillStyle = arc.color; ctx.beginPath(); ctx.arc(x, y, arc.label ? 3.5 : 2, 0, 2 * Math.PI); ctx.fill(); }
-      } else if (!arc.arrived) {
-        arc.arrived = now;
-        arc.b.hit = now;
-      }
-      ctx.globalAlpha = 1;
+    // the mesh: every node linked to its neighbours, gossip passing along it
+    const meshPath = new Path2D();
+    for (const [a, b] of mesh) {
+      if (depth(a.v) < 0.05 || depth(b.v) < 0.05) continue;
+      const [ax, ay] = at(a.v), [bx, by] = at(b.v);
+      meshPath.moveTo(ax, ay); meshPath.lineTo(bx, by);
     }
-    if (done.length) {
-      for (const d of done) if (d.label) labels--;
-      arcs = arcs.filter((a) => !done.includes(a));
+    ctx.strokeStyle = C.mute; ctx.lineWidth = 0.8; ctx.globalAlpha = 0.3;
+    ctx.stroke(meshPath);
+    pulses = pulses.filter((q) => now - q.t0 < q.dur);
+    const gossip = new Path2D();
+    for (const q of pulses) {
+      const b = q.m[0] === q.a ? q.m[1] : q.m[0];
+      if (depth(q.a.v) < 0.05 || depth(b.v) < 0.05) continue;
+      const t = (now - q.t0) / q.dur;
+      const [ax, ay] = at(q.a.v), [bx, by] = at(b.v);
+      const x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
+      gossip.moveTo(x + 1.7, y); gossip.arc(x, y, 1.7, 0, 2 * Math.PI);
+      if (t > 0.92) b.hit = now;
+    }
+    ctx.fillStyle = C.acc; ctx.globalAlpha = 0.8;
+    ctx.fill(gossip);
+
+    // problems: links in their colour, contributions travelling to the hub
+    ctx.lineCap = 'round';
+    for (const g of groups) {
+      const alpha = fadeOf(g, now + 500);
+      const spokes = new Path2D(), ties = new Path2D(), work = new Path2D();
+      for (const l of g.links) {
+        if (now < l.at) continue;
+        const n = l.pts.length - 1;
+        const head = Math.min(1, (now - l.at) / GROW) * n;
+        const path = l.b === g.hub ? spokes : ties;
+        let pen = false;
+        for (let j = 0; j <= head; j++) {
+          const [x, y, ok] = lpos(l, j);
+          if (!ok) { pen = false; continue; }
+          pen ? path.lineTo(x, y) : path.moveTo(x, y);
+          pen = true;
+        }
+        if (head < n) continue;
+        // a contribution on its way
+        const t = ((now - l.at) / (1600 + l.d * 900) + l.seed) % 1;
+        const j = Math.min(n - 1, Math.floor(t * n));
+        const [x0, y0, ok0] = lpos(l, j), [x1, y1] = lpos(l, j + 1);
+        if (ok0) {
+          const f = t * n - j, x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f;
+          work.moveTo(x + 2.3, y); work.arc(x, y, 2.3, 0, 2 * Math.PI);
+        }
+        if (t > 0.95) l.b.hit = now;
+      }
+      ctx.strokeStyle = g.color; ctx.fillStyle = g.color;
+      ctx.globalAlpha = 0.7 * alpha; ctx.lineWidth = Math.max(1.3, R / 320); ctx.stroke(spokes);
+      ctx.globalAlpha = 0.45 * alpha; ctx.lineWidth = 0.9; ctx.stroke(ties);
+      ctx.globalAlpha = alpha; ctx.fill(work);
     }
 
-    // nodes nobody names, twinkling as they work
-    for (const c of others) {
-      if (!front(c.p)) continue;
-      const [x, y] = proj(c.p);
-      ctx.fillStyle = C.hues[c.hue];
-      ctx.globalAlpha = 0.7 + 0.3 * Math.sin(now / 700 + c.phase);
-      ctx.beginPath(); ctx.arc(x, y, Math.max(1.8, R / 210), 0, 2 * Math.PI); ctx.fill();
-      // a node that just received something lights up
-      const since = now - c.hit;
-      if (c.hit && since < 900) {
-        ctx.globalAlpha = 0.5 * (1 - since / 900);
-        ctx.beginPath(); ctx.arc(x, y, Math.max(1.8, R / 210) + (since / 900) * 8, 0, 2 * Math.PI); ctx.fill();
+    // idle nodes, batched by colour; working ones with a ring segment per problem
+    const base = Math.max(1.7, R / 230);
+    const idle = C.hues.map(() => new Path2D());
+    const people = new Path2D();
+    const busy = [];
+    for (const nd of nodes) {
+      const [x, y, z] = at(nd.v);
+      if (z <= 0) continue;
+      if (nd.in.length) { busy.push([nd, x, y]); continue; }
+      const r = nd.name ? base + 0.9 : base;
+      const p = nd.name ? people : idle[nd.hue];
+      p.moveTo(x + r, y); p.arc(x, y, r, 0, 2 * Math.PI);
+    }
+    idle.forEach((p, h) => { ctx.fillStyle = C.hues[h]; ctx.globalAlpha = 0.6 + 0.25 * Math.sin(now / 900 + h); ctx.fill(p); });
+    ctx.fillStyle = C.human; ctx.globalAlpha = 0.85; ctx.fill(people);
+    ctx.lineWidth = 2;
+    for (const [nd, x, y] of busy) {
+      const r = nd.name ? base + 0.9 : base;
+      ctx.globalAlpha = 1; ctx.fillStyle = nd.name ? C.human : C.hues[nd.hue];
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fill();
+      const seg = (2 * Math.PI) / nd.in.length, gap = nd.in.length > 1 ? 0.45 : 0;
+      const ring = r + 2.6 + Math.min(nd.in.length, 4) * 0.5;
+      nd.in.forEach((g, i) => {
+        ctx.globalAlpha = fadeOf(g, now); ctx.strokeStyle = g.color;
+        const a0 = -Math.PI / 2 + i * seg + gap / 2;
+        ctx.beginPath(); ctx.arc(x, y, ring, a0, a0 + seg - gap); ctx.stroke();
+      });
+      const since = now - nd.hit;
+      if (nd.hit && since < 700) {
+        ctx.globalAlpha = 0.45 * (1 - since / 700); ctx.strokeStyle = C.acc; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(x, y, r + 2 + (since / 700) * 9, 0, 2 * Math.PI); ctx.stroke();
+        ctx.lineWidth = 2;
       }
     }
-    ctx.globalAlpha = 1;
 
-    // places, with a ring where a question just arrived
-    for (const c of places) {
-      if (!front(c.p)) continue;
-      const [x, y] = proj(c.p);
-      ctx.fillStyle = C.human; ctx.globalAlpha = 0.9;
-      ctx.beginPath(); ctx.arc(x, y, Math.max(2.4, R / 150), 0, 2 * Math.PI); ctx.fill();
-      const since = now - c.hit;
-      if (c.hit && since < 1400) {
-        ctx.globalAlpha = 1 - since / 1400; ctx.strokeStyle = C.acc; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(x, y, 3 + (since / 1400) * 16, 0, 2 * Math.PI); ctx.stroke();
-      }
-    }
-    ctx.globalAlpha = 1;
-
-    // what the question was, where it arrived
-    for (const arc of arcs) {
-      if (!arc.label || !arc.arrived || !front(arc.b.p)) continue;
-      const age = now - arc.arrived;
-      const a = Math.min(1, age / 300) * (age > HOLD ? Math.max(0, 1 - (age - HOLD) / FADE) : 1);
-      const [x, y] = proj(arc.b.p);
-      const route = `${arc.label[1]}, ${arc.a.name} to ${arc.b.name}`;
-      const big = R > 300;
-      const titleFont = `600 ${big ? 15 : 13}px Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif`;
-      const routeFont = `${big ? 12.5 : 11.5}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    // what each group is working on, by its hub, where it fits without covering
+    // another label
+    const placed = [];
+    const big = R > 300;
+    const titleFont = `600 ${big ? 15 : 13}px Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif`;
+    const subFont = `${big ? 12.5 : 11.5}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    ctx.textAlign = 'left'; ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = C.bg;
+    for (const g of groups) {
+      const [x, y, z] = at(g.hub.v);
+      if (z <= 0) continue;
+      const joined = g.links.filter((l) => l.b === g.hub && now >= l.at).length + 1;
+      const sub = `${g.field}, ${joined} nodes, ${g.hub.name} and beyond`;
       ctx.font = titleFont;
-      let w = ctx.measureText(arc.label[0]).width;
-      ctx.font = routeFont;
-      w = Math.max(w, ctx.measureText(route).width);
-      // beside the place where there is room, else centred under it, always on screen
-      let tx, ty = y - 4;
-      if (x + 12 + w < view.right) tx = x + 12;
-      else if (x - 12 - w > view.left) tx = x - 12 - w;
-      else {
-        tx = Math.max(view.left, Math.min(view.right - w, x - w / 2));
-        ty = y + 20;
-      }
-      ctx.textAlign = 'left';
-      ctx.globalAlpha = a;
-      ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = C.bg;
+      let w = ctx.measureText(g.title).width;
+      ctx.font = subFont;
+      w = Math.max(w, ctx.measureText(sub).width);
+      const spots = [[x + 14, y - 4], [x - 14 - w, y - 4], [x - w / 2, y + 24], [x - w / 2, y - 30]];
+      const free = ([sx, sy]) =>
+        sx >= view.left && sx + w <= view.right - 4 && sy - 14 >= view.top && sy + 20 <= view.bottom &&
+        !placed.some((b) => sx < b.x + b.w + 10 && sx + w + 10 > b.x && sy - 14 < b.y + 36 && sy + 22 > b.y);
+      const spot = spots.find(free);
+      if (!spot) continue;
+      const [tx, ty] = spot;
+      placed.push({ x: tx, y: ty - 14, w });
+      ctx.globalAlpha = fadeOf(g, now);
       ctx.font = titleFont;
-      ctx.strokeText(arc.label[0], tx, ty); ctx.fillStyle = C.ink; ctx.fillText(arc.label[0], tx, ty);
-      ctx.font = routeFont;
-      ctx.strokeText(route, tx, ty + 16); ctx.fillStyle = C.mute; ctx.fillText(route, tx, ty + 16);
+      ctx.strokeText(g.title, tx, ty); ctx.fillStyle = C.ink; ctx.fillText(g.title, tx, ty);
+      ctx.font = subFont;
+      ctx.strokeText(sub, tx, ty + 16); ctx.fillStyle = g.color; ctx.fillText(sub, tx, ty + 16);
     }
     ctx.globalAlpha = 1;
   }
 
+  // how many problems at once: more on a big globe
+  const want = () => (R > 300 ? 5 : 3);
+
   if (still) {
-    // one still frame: a dozen questions already across
-    proj.rotate(rot);
-    const now = 10000;
-    for (let i = 0; i < 80 && arcs.length < 26; i++) spawn(now - DRAW - 500);
-    arcs.forEach((a) => { a.arrived = now - 500; });
-    frame(now);
+    for (let i = 0; i < 20 && groups.length < want(); i++) form(STILL - 6000);
+    for (const g of groups) g.life = 1e9;
+    frame(STILL);
     return;
   }
 
-  let visible = true, last = 0, next = 0, t = 0;
-  new IntersectionObserver(([e]) => (visible = e.isIntersecting)).observe(canvas);
+  let visible = true, last = 0, drawn = 0, t = 0, nextGroup = 0;
+  new IntersectionObserver(([en]) => (visible = en.isIntersecting)).observe(canvas);
   const loop = (now) => {
     const dt = Math.min(50, now - last);
     last = now;
     if (visible && !document.hidden) {
       t += dt;
-      if (!drag) rot = [rot[0] + dt * 0.004, rot[1]];
-      if (t > next && arcs.length < 34) { spawn(t); next = t + 110 + Math.random() * 160; }
-      frame(t);
+      if (!drag) { centre = [centre[0] - dt * 0.004, centre[1]]; orient(); }
+      // at most 30 frames a second: it is a backdrop, not a game
+      if (now - drawn >= 32) {
+        drawn = now;
+        for (const g of groups.filter((g) => t - g.t0 > g.life)) dissolve(g);
+        if (t > nextGroup && groups.length < want()) { form(t); nextGroup = t + 1200 + Math.random() * 1500; }
+        for (let i = 0; i < 3; i++) if (pulses.length < 45) pulse(t);
+        frame(t);
+      }
     }
     requestAnimationFrame(loop);
   };
-  // open on a network already busy: questions at every stage of crossing
-  t = DRAW + HOLD + FADE;
-  proj.rotate(rot);
-  for (let i = 0; i < 30; i++) spawn(t - i * 150);
+  // open on a network already at work: problems at every stage, gossip in flight
+  t = 20000;
+  for (let i = 0; i < 12 && groups.length < want(); i++) form(t - 9000 + i * 1400);
+  for (let i = 0; i < 40; i++) pulse(t - Math.random() * 800);
   requestAnimationFrame((now) => { last = now; loop(now); });
 }
+
+const STILL = 100000;
 
 function decode(b64) {
   const bin = atob(b64);

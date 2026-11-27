@@ -1,14 +1,14 @@
 // Build time only (imported from .astro frontmatter): the land of the Earth as
 // evenly spread dots, for the landing page's globe. Points of a Fibonacci sphere
 // are kept where they fall on land (Natural Earth 1:110m, via world-atlas), and
-// shipped as base64 int16 pairs (lon, lat in hundredths of a degree), about 35 KB,
+// shipped as base64 int16 pairs (lon, lat in hundredths of a degree), about 20 KB,
 // so the browser never loads the map itself.
 import { geoContains } from 'd3-geo';
 import { feature } from 'topojson-client';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
-const POINTS = 26000;
+const POINTS = 16000;
 
 export function landDots() {
   const topo = JSON.parse(readFileSync(createRequire(import.meta.url).resolve('world-atlas/land-110m.json'), 'utf8'));
