@@ -12,7 +12,7 @@
 //
 // The film lasts exactly one turn of the globe, so where everything is on the
 // sphere at any moment is known here: each hub is picked to face the viewer
-// for its group's whole life, starting clear of the text on the left.
+// for its group's whole life, from just after it comes into view on the left.
 //
 // Seeded, so every build draws the same film. A demo, not live data.
 import { geoContains, geoDistance, geoInterpolate } from 'd3-geo';
@@ -144,9 +144,21 @@ function build() {
     // a hub that starts clear of the text (east of the left edge) and is still
     // well in front when its group dissolves
     const start = frame(s);
-    const fits = (i) => depth(nodes[i], s) > 0.45 && dot(nodes[i].v, start.e) > -0.3 && dot(nodes[i].v, start.e) < 0.25 && depth(nodes[i], s + d) > 0.3 && Math.abs(dot(nodes[i].v, start.u)) < 0.7;
+    // the globe turns left to right and its right side runs off the screen on
+    // wide layouts: a hub starts just after it comes round the left rim, so its
+    // group forms while crossing the open middle and is done before the edge
+    const end = frame(s + d);
+    const fits = (i) => {
+      const v = nodes[i].v, east = dot(v, start.e);
+      return depth(nodes[i], s) > 0.2 && east > -0.85 && east < -0.4 && dot(v, end.e) < 0.4 && Math.abs(dot(v, start.u)) < 0.7;
+    };
     let hubs = nodes.map((n, i) => i).filter((i) => nodes[i].named && fits(i));
     if (!hubs.length) hubs = nodes.map((n, i) => i).filter(fits); // over the ocean-heavy side: any node
+    if (!hubs.length) {
+      // nothing fits: the node that stays most in front
+      const front = (i) => Math.min(depth(nodes[i], s), depth(nodes[i], s + d));
+      hubs = [nodes.reduce((b, n, i) => (front(i) > front(b) ? i : b), 0)];
+    }
     const free = hubs.filter((h) => now.every((o) => o.hub !== h && geoDistance(nodes[o.hub].p, nodes[h].p) > 0.45));
     const hub = (free.length ? free : hubs)[(rand() * (free.length || hubs.length)) | 0];
     const pool = nodes.map((n, i) => i).filter((i) => i !== hub && depth(nodes[i], s + 500) > 0.1 && depth(nodes[i], s + d / 2) > 0.15);
