@@ -103,7 +103,7 @@ When a connection comes up, each side **reconciles** with the other what it keep
 
 ### Gossip by topic
 
-New events spread with [GossipSub](https://docs.libp2p.io/concepts/pubsub/overview/): each node keeps a small mesh of peers per topic and passes each message on to them once. There are three kinds of topic:
+New events spread with [GossipSub](https://github.com/libp2p/specs/blob/master/pubsub/gossipsub/README.md): each node keeps a small mesh of peers per topic and passes each message on to them once. There are three kinds of topic:
 
 | topic | carries | who subscribes |
 |---|---|---|
@@ -118,7 +118,7 @@ A node that stores an event new to it publishes it on every other topic the even
 ### Finding peers
 
 1. You give at least one `--peer` to bootstrap: `host:port` (QUIC on that UDP port) or a multiaddr such as `/ip4/1.2.3.4/udp/42424/quic-v1/p2p/<peer id>`.
-2. Connected nodes tell each other their addresses and protocols (libp2p identify, `/sametra/id/1`), which feeds a [Kademlia](https://docs.libp2p.io/concepts/discovery-routing/kaddht/) routing table (`/sametra/kad/1.0.0`). A node started with `--public ADDR` announces that address and answers Kademlia queries, so others learn about it; a node without it only uses the table, since nobody could dial it anyway.
+2. Connected nodes tell each other their addresses and protocols (libp2p identify, `/sametra/id/1`), which feeds a [Kademlia](https://github.com/libp2p/specs/blob/master/kad-dht/README.md) routing table (`/sametra/kad/1.0.0`). A node started with `--public ADDR` announces that address and answers Kademlia queries, so others learn about it; a node without it only uses the table, since nobody could dial it anyway.
 3. Every 5 seconds the node tops up its outbound connections to `--max-peers` (default 8): first from its address book, then from peers in its Kademlia routing table. The address book holds the `--peer` addresses, those saved from earlier runs, and the public addresses that DHT peers announce, so a node can find them again later.
 
 The address book is saved with the node's state, minus addresses that failed eight times in a row, so a restarted node reconnects without its bootstrap peer.
