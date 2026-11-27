@@ -1590,20 +1590,6 @@ async fn unpin(node: &Arc<Node>, r: IdRequest) -> R<Ack> {
     pin_impl(node, r, false).await
 }
 
-async fn delete(node: &Arc<Node>, r: IdRequest) -> R<Ack> {
-    let id = hex_id(&r.id, "id")?;
-    if !node
-        .store
-        .lock()
-        .get(&id)
-        .is_some_and(|e| e.pubkey == node.keys.pubkey)
-    {
-        return Err("you can only delete your own cached events".into());
-    }
-    let e = node.publish(K_DELETE, vec![t("e", id.hex())], String::new())?;
-    Ok(ack(Some(&e.id)))
-}
-
 async fn fetch(node: &Arc<Node>, r: FetchRequest) -> R<Items> {
     let f = Filter::from_pb(&r.filter.ok_or("missing 'filter'")?);
     let evs = node.remote_fetch(vec![f], Duration::from_secs(4)).await;
@@ -2436,7 +2422,6 @@ mod tests {
             "set_profile",
             "pin",
             "unpin",
-            "delete",
             "fetch",
             "memory_get",
             "memory_set",

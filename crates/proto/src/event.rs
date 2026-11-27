@@ -9,6 +9,7 @@ use std::fmt;
 
 // ---- kinds -------------------------------------------------------------
 pub const K_PROFILE: u32 = 0;
+/// NIP-09 deletion requests: refused, since everything on the network stays public.
 pub const K_DELETE: u32 = 5;
 pub const K_FILE: u32 = 1063; // file metadata (NIP-94): an IPFS file and who added it
 /// A post. Every post may have a parent; a reply is a subtopic like any other.

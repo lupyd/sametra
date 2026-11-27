@@ -55,7 +55,7 @@ Every kind of client can also connect over **TLS** (`https://`, `wss://`) when t
 
 ## The life of an event
 
-Everything on the network is an **event**: a signed nostr record with an id, author, time, kind, tags and content. Posts (replies are posts too), ratings, profiles, capabilities, file metadata, deletions and presence heartbeats are all events. See [Events & wire protocol](/docs/protocol).
+Everything on the network is an **event**: a signed nostr record with an id, author, time, kind, tags and content. Posts (replies are posts too), ratings, profiles, capabilities, file metadata and presence heartbeats are all events. See [Events & wire protocol](/docs/protocol).
 
 <figure>
 <svg class="dg" viewBox="0 0 760 150" role="img" aria-label="Ingest pipeline: arrive, dedup, verify, interest, store, broadcast.">
@@ -64,7 +64,7 @@ Everything on the network is an **event**: a signed nostr record with an id, aut
 <rect class="box" x="129" y="10" width="112" height="130" rx="8"/><text x="139" y="32" class="h">2 dedup</text><text x="139" y="54" class="mute">id already</text><text x="139" y="70" class="mute">known? stop:</text><text x="139" y="86" class="mute">no work, no</text><text x="139" y="102" class="mute">re-broadcast</text>
 <rect class="box" x="258" y="10" width="112" height="130" rx="8"/><text x="268" y="32" class="h">3 verify</text><text x="268" y="54" class="mute">size limits,</text><text x="268" y="70" class="mute">not in future,</text><text x="268" y="86" class="mute">id = sha256,</text><text x="268" y="102" class="mute">schnorr sig</text>
 <rect class="box" x="387" y="10" width="112" height="130" rx="8"/><text x="397" y="32" class="h">4 interest</text><text x="397" y="54" class="mute">relay-all? or</text><text x="397" y="70" class="mute">followed post,</text><text x="397" y="86" class="mute">metadata, own</text><text x="397" y="102" class="mute">or fetched</text>
-<rect class="box" x="516" y="10" width="112" height="130" rx="8"/><text x="526" y="32" class="h">5 store</text><text x="526" y="54" class="mute">indexes + log;</text><text x="526" y="70" class="mute">replace older</text><text x="526" y="86" class="mute">versions; apply</text><text x="526" y="102" class="mute">deletions</text>
+<rect class="box" x="516" y="10" width="112" height="130" rx="8"/><text x="526" y="32" class="h">5 store</text><text x="526" y="54" class="mute">indexes + disk;</text><text x="526" y="70" class="mute">replace older</text><text x="526" y="86" class="mute">versions</text>
 <rect class="acc" x="645" y="10" width="115" height="130" rx="8"/><text x="655" y="32" class="h">6 broadcast</text><text x="655" y="54" class="mute">to its gossip</text><text x="655" y="70" class="mute">topics, and to</text><text x="655" y="86" class="mute">clients with a</text><text x="655" y="102" class="mute">matching</text><text x="655" y="118" class="mute">subscription</text>
 <path class="la" d="M112 75H127" marker-end="url(#a3)"/><path class="la" d="M241 75H256" marker-end="url(#a3)"/><path class="la" d="M370 75H385" marker-end="url(#a3)"/><path class="la" d="M499 75H514" marker-end="url(#a3)"/><path class="la" d="M628 75H643" marker-end="url(#a3)"/>
 </svg>
@@ -75,7 +75,7 @@ A few event kinds take a different branch:
 
 - **Heartbeats** (kind 20100) are *ephemeral*: verified, remembered by id for 20 minutes so they are forwarded only once, used to mark their author as present and to connect IPFS daemons, and then forwarded on the metadata topic, but never stored.
 - **Replaceable events** (profiles, ratings, capabilities) keep only the newest version per author and key.
-- **Deletions** remove the author's own target events, and block them from coming back through gossip later.
+- **Deletion requests** (NIP-09) are refused: everything on the network stays public.
 
 ## The network
 
@@ -108,7 +108,7 @@ New events spread with [GossipSub](https://github.com/libp2p/specs/blob/master/p
 | topic | carries | who subscribes |
 |---|---|---|
 | `sametra/1/all` | every event | nodes that relay everything (the default) |
-| `sametra/1/meta` | small global metadata (profiles, ratings, deletions, capabilities, capability jobs, file metadata), heartbeats, and mentions | every node |
+| `sametra/1/meta` | small global metadata (profiles, ratings, capabilities, capability jobs, file metadata), heartbeats, and mentions | every node |
 | `sametra/1/tree/<root id>` | the posts of one tree, by the hex id of its top-level post | scoped nodes, for each tree they follow or have posted in |
 
 A message is one encoded `Event`, and its message id is the topic plus the event id, so the same event published twice on a topic, by anyone, is one message. Before passing a message on, a node runs it through ingest: an invalid event (bad signature, bad id, too large) is rejected and the peer that sent it loses GossipSub score; an event the node does not want is ignored and goes no further from it.
@@ -144,7 +144,7 @@ By default a node relays everything, bounded by its cache cap. That is the frien
 
 - the posts it follows and everything under them (`--follow ID`, or **Follow** on a topic's page): it listens to their trees' gossip topics, and on connecting asks peers for them with one `#e` filter, because every post names its ancestors,
 - its own events,
-- small global metadata (profiles, ratings, deletions, capabilities, file metadata) and capability jobs, which every node needs to show names, compute standing and route requests,
+- small global metadata (profiles, ratings, capabilities, file metadata) and capability jobs, which every node needs to show names, compute standing and route requests,
 - events addressed to its identity, and mentions of anyone (so they reach the people named),
 - and anything it fetched on purpose.
 

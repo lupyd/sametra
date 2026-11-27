@@ -70,16 +70,9 @@ async fn two_hops_and_no_loops() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn deletes_ratings_and_profiles_propagate() {
+async fn ratings_and_profiles_propagate() {
     let (a, b) = (spawn(|_| {}).await, spawn(|_| {}).await);
     b.connect(&a).await;
-    let p: pb::Ack = a.ok("post", &post("oops", "wrong")).await;
-    assert!(eventually(T, || b.has(&p.id)).await);
-    a.ok::<_, pb::Ack>("delete", &id(&p.id)).await;
-    assert!(
-        eventually(T, || !b.has(&p.id)).await,
-        "retraction reaches peers"
-    );
 
     let good: pb::Ack = a.ok("post", &post("good", "work")).await;
     assert!(eventually(T, || b.has(&good.id)).await);

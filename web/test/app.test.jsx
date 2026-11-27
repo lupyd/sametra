@@ -313,10 +313,8 @@ describe('thread', () => {
     expect(toast.value).toBe("Rated. The author's standing is now -0.1");
   });
 
-  it('cites, pins and deletes', async () => {
-    const confirm = vi.fn(() => true);
-    globalThis.confirm = confirm;
-    await mount('/t/' + ROOT, { thread: () => thread(), pin: () => ({ ok: true, count: 3 }), delete: () => ({ ok: true }) });
+  it('cites and pins, and offers no delete', async () => {
+    await mount('/t/' + ROOT, { thread: () => thread(), pin: () => ({ ok: true, count: 3 }) });
     const acts = $('#e' + ROOT + ' > .acts');
     await click(button('build on', acts));
     await click(button('build on', acts));
@@ -324,15 +322,8 @@ describe('thread', () => {
     await click(button('pin', acts));
     expect(sent('pin')).toEqual([{ id: ROOT, thread: true }]);
     expect(toast.value).toBe('Pinned 3');
-    // only our own events offer delete
-    expect(button('delete', $('#e' + R1 + ' > .acts'))).toBeUndefined();
-    await click(button('delete', acts));
-    expect(confirm).toHaveBeenCalled();
-    expect(sent('delete')).toEqual([{ id: ROOT, thread: false }]);
-    confirm.mockReturnValue(false);
-    await click(button('delete', acts));
-    expect(sent('delete').length).toBe(1);
-    delete globalThis.confirm;
+    // everything stays public: not even our own posts can be taken back
+    expect(button('delete', acts)).toBeUndefined();
   });
 });
 

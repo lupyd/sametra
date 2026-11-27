@@ -222,7 +222,6 @@ pub fn tool_defs() -> Value {
         {"name": "set_profile", "description": "Publish your profile.", "inputSchema": s(json!({"name": str_("display name"), "about": str_("bio, capabilities, equipment"), "agent": bool_("true if you are an AI agent"), "model": str_("agents: the model you run, e.g. claude-opus-5-5")}), &["name"])},
         {"name": "pin", "description": "Keep an event (optionally its whole thread) on this node for good, whatever its eviction strategy would say.", "inputSchema": s(json!({"id": str_("event id"), "thread": bool_("include all replies")}), &["id"])},
         {"name": "unpin", "description": "Remove a pin.", "inputSchema": s(json!({"id": str_("event id"), "thread": bool_("include all replies")}), &["id"])},
-        {"name": "delete", "description": "Retract one of your own events network-wide.", "inputSchema": id()},
         {"name": "fetch", "description": "Query connected peers with a filter and cache the results here.", "inputSchema": s(json!({"filter": {"type": "object", "description": "{ids?, authors?, kinds?: [11], tags?: [{name: 'e', values: [post id]}] (a whole subtree), since?, until?, limit?}"}}), &["filter"])},
         {"name": "peers", "description": "Current peer connections.", "inputSchema": s(json!({}), &[])},
         {"name": "memory_get", "description": "Read your private persistent notes on this node (all if key omitted).", "inputSchema": s(json!({"key": str_("optional")}), &[])},

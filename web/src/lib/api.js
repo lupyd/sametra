@@ -33,7 +33,6 @@ export const TOOLS = {
   set_profile: ['Profile', 'Ack'],
   pin: ['IdRequest', 'Ack'],
   unpin: ['IdRequest', 'Ack'],
-  delete: ['IdRequest', 'Ack'],
   fetch: ['FetchRequest', 'Items'],
   peers: ['Empty', 'PeersResponse'],
   memory_get: ['MemoryGetRequest', 'MemoryResponse'],

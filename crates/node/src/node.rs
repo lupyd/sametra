@@ -219,10 +219,9 @@ pub const ORIGIN_P2P: u64 = u64::MAX;
 pub const ORIGIN_SYNC: u64 = u64::MAX - 1;
 /// Relayed by every node, whatever it follows: small metadata, and capability
 /// jobs (so requests and results find their way through scoped nodes).
-pub(crate) const GLOBAL_KINDS: [u32; 8] = [
+pub(crate) const GLOBAL_KINDS: [u32; 7] = [
     K_PROFILE,
     K_RATING,
-    K_DELETE,
     K_CAPABILITY,
     K_JOB,
     K_JOB_RESULT,

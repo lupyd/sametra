@@ -9,7 +9,7 @@
 //! hosting their own posts for as long as they run a node.
 //!
 //! Never forgotten here: this node's own events, events pinned here, and small
-//! metadata (profiles, ratings, capabilities, file metadata, deletions). Everything
+//! metadata (profiles, ratings, capabilities, file metadata). Everything
 //! else is kept until the node needs room (`max_events` in memory, the disk
 //! cache's size limit on disk) or it passes the node's own age limit (`max_age`,
 //! off by default); then the node's ranking (`rank`, see `node::Keep`) decides
@@ -59,10 +59,7 @@ pub struct Store {
 }
 
 fn is_metadata(kind: u32) -> bool {
-    matches!(
-        kind,
-        K_PROFILE | K_RATING | K_CAPABILITY | K_FILE | K_DELETE | 3
-    )
+    matches!(kind, K_PROFILE | K_RATING | K_CAPABILITY | K_FILE | 3)
 }
 
 /// Where the store keeps events.
@@ -228,15 +225,12 @@ impl Store {
         if e.is_ephemeral() {
             return Insert::Rejected("ephemeral");
         }
+        if e.kind == K_DELETE {
+            // everything on the network is public and stays so
+            return Insert::Rejected("deletions are not accepted: everything stays public");
+        }
         if let Some(x) = self.disk.as_ref().and_then(|d| d.get(&e.id)) {
             return Insert::Duplicate(Arc::new(x));
-        }
-        if self
-            .referencing(&e.id)
-            .iter()
-            .any(|d| d.kind == K_DELETE && d.pubkey == e.pubkey)
-        {
-            return Insert::Rejected("blocked: deleted by author");
         }
         let rkey = if e.is_replaceable() {
             Some((e.pubkey, e.kind, String::new()))
@@ -263,24 +257,6 @@ impl Store {
             }
             for (_, id) in on_disk {
                 self.remove(&id);
-            }
-        }
-        if e.kind == K_DELETE {
-            for id in e
-                .tags_named("e")
-                .filter_map(H32::from_hex)
-                .collect::<Vec<_>>()
-            {
-                let theirs = self.ev.get(&id).map(|t| t.pubkey == e.pubkey).or_else(|| {
-                    self.disk
-                        .as_ref()
-                        .and_then(|d| d.get(&id))
-                        .map(|t| t.pubkey == e.pubkey)
-                });
-                if theirs == Some(true) {
-                    self.remove(&id);
-                    self.pinned.remove(&id);
-                }
             }
         }
         if let Some(d) = self.disk.as_mut() {
@@ -797,40 +773,14 @@ mod tests {
     }
 
     #[test]
-    fn deletion_is_author_only_and_sticky() {
+    fn deletions_are_refused() {
         let (mut s, dir) = open("delete");
-        let (a, b) = (Keys::generate(), Keys::generate());
+        let a = Keys::generate();
         let post = at(&a, K_POST, tg(&[&["c", "m"]]), "p", 100);
         s.insert(post.clone());
-        s.pin([post.id], true);
-        // someone else cannot delete it
-        assert!(stored(s.insert(at(
-            &b,
-            K_DELETE,
-            tg(&[&["e", &post.id.hex()]]),
-            "",
-            101
-        ))));
-        assert!(s.contains(&post.id));
-        // the author can, which also drops the pin
-        assert!(stored(s.insert(at(
-            &a,
-            K_DELETE,
-            tg(&[&["e", &post.id.hex()]]),
-            "",
-            102
-        ))));
-        assert!(!s.contains(&post.id) && !s.pinned.contains(&post.id));
-        // and it cannot be re-inserted by gossip afterwards
-        assert!(matches!(s.insert(post.clone()), Insert::Rejected(m) if m.contains("deleted")));
-        // deletion survives a restart
-        s.flush();
-        drop(s);
-        if !cfg!(feature = "disk") {
-            return;
-        }
-        let s = reopen(&dir, HashSet::new());
-        assert!(!s.contains(&post.id));
+        let del = at(&a, K_DELETE, tg(&[&["e", &post.id.hex()]]), "", 101);
+        assert!(matches!(s.insert(del), Insert::Rejected(m) if m.contains("public")));
+        assert!(s.contains(&post.id), "even its author cannot take it back");
         let _ = fs::remove_dir_all(dir);
     }
 

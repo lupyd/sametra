@@ -78,7 +78,6 @@ export function Actions({ e }) {
         <a class="link" href={'/chain/' + e.id}>chain</a>
         {e.depth > 0 && <a class="link" href={'/t/' + e.id} title="Open it as a topic of its own">open</a>}
         <button class="link" onClick={() => run(async () => { const a = await call(e.pinned ? 'unpin' : 'pin', { id: e.id, thread: true }); done((e.pinned ? 'Unpinned ' : 'Pinned ') + a.count); })}>{e.pinned ? 'unpin' : 'pin'}</button>
-        {e.mine && <button class="link" onClick={() => confirm('Retract this from the whole network?') && run(async () => { await call('delete', { id: e.id }); done('Retracted'); })}>delete</button>}
       </div>
       {box === 'reply' && (
         <div class="box">

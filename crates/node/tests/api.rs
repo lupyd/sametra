@@ -655,7 +655,7 @@ async fn profiles() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pins_and_deletes() {
+async fn pins_and_no_deletes() {
     let n = spawn(|_| {}).await;
     let other = Keys::generate();
     let root = other.sign(K_POST, vec![], "theirs".into());
@@ -697,18 +697,24 @@ async fn pins_and_deletes() {
     );
     assert!(n.err("pin", &id("x")).await.1.contains("hex"));
 
-    // delete: only our own events
-    assert!(n.err("delete", &id(&root.id.hex())).await.1.contains("own"));
-    let d: pb::Ack = n.ok("delete", &id(&r1.id)).await;
-    assert_eq!(d.id.len(), 64);
-    assert!(!n.has(&r1.id));
-    assert!(n.err("event", &id(&r1.id)).await.1.contains("not found"));
-    assert!(
-        n.err("delete", &id(&r1.id)).await.1.contains("own"),
-        "already gone"
+    // there is no delete: everything stays public, and deletion events are refused
+    assert_eq!(
+        n.post_raw(
+            "/api/delete",
+            "Content-Type: application/x-protobuf\r\n",
+            &[]
+        )
+        .await
+        .status,
+        404
     );
-    let t: pb::ThreadResponse = n.ok("thread", &id(&root.id.hex())).await;
-    assert!(t.root.unwrap().replies.is_empty());
+    let del = n.node.keys.sign(
+        K_DELETE,
+        vec![vec!["e".into(), r1.id.clone()]],
+        String::new(),
+    );
+    assert!(n.node.ingest(del, 9, false).is_err());
+    assert!(n.has(&r1.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
