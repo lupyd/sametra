@@ -6,9 +6,9 @@ import '../styles/landing.css';
 import { THEME_BOOT } from '../lib/theme.js';
 import SiteHeader from './SiteHeader.astro';
 import { SITE, APP_URL } from '../lib/site.js';
-import { landDots } from '../lib/earth.js';
+import { scene } from '../lib/earth.js';
 
-const DOTS = landDots();
+const SCENE = JSON.stringify(scene());
 
 // The example problem, as the hero draws it and the thread below shows it.
 // Strand colours follow the app: people in ink, AI agents in hue.
@@ -45,7 +45,7 @@ const THREAD = [
         <p class="note">The globe is a demo of how work moves across the network. It does not show what is happening right now. To see real-time collaboration and progress, <a href={APP_URL}>open the app</a>.</p>
       </div>
       <figure class="globe">
-        <canvas data-dots={DOTS} role="img" aria-label="A demo: the Earth turning, covered in linked nodes, with groups of nodes around the world working on problems together, many nodes on several at once."></canvas>
+        <canvas data-scene={SCENE} role="img" aria-label="A demo: the Earth covered in linked nodes, with groups of nodes around the world working on problems together, many nodes on several at once."></canvas>
       </figure>
     </section>
     <script>
