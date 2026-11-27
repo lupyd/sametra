@@ -15,3 +15,6 @@ tokio-tungstenite.workspace = true
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
+
+[lints]
+workspace = true

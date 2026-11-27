@@ -92,12 +92,23 @@ pub struct Event {
 }
 
 fn is_hex32(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A tag value as it travels: 32-byte values raw, the rest as text.
 pub fn value_to_pb(s: &str) -> crate::pb::TagValue {
-    if is_hex32(s) { crate::pb::TagValue { raw: hex::decode(s).unwrap(), ..Default::default() } } else { crate::pb::TagValue { text: s.to_string(), ..Default::default() } }
+    match hex::decode(s) {
+        Ok(raw) if is_hex32(s) => crate::pb::TagValue {
+            raw,
+            ..Default::default()
+        },
+        _ => crate::pb::TagValue {
+            text: s.to_string(),
+            ..Default::default()
+        },
+    }
 }
 pub fn value_from_pb(v: &crate::pb::TagValue) -> Option<String> {
     match (v.raw.len(), v.text.is_empty()) {
@@ -107,14 +118,23 @@ pub fn value_from_pb(v: &crate::pb::TagValue) -> Option<String> {
     }
 }
 fn tags_to_pb(tags: &[Vec<String>]) -> Vec<crate::pb::Tag> {
-    tags.iter().map(|t| crate::pb::Tag { v: t.iter().map(|x| value_to_pb(x)).collect() }).collect()
+    tags.iter()
+        .map(|t| crate::pb::Tag {
+            v: t.iter().map(|x| value_to_pb(x)).collect(),
+        })
+        .collect()
 }
 
 /// Is this media type text (UTF-8, readable)? `""` (markdown), text/*, and the
 /// textual application types (JSON, XML).
 pub fn is_text(content_type: &str) -> bool {
     let t = content_type.split(';').next().unwrap_or("").trim();
-    t.is_empty() || t.starts_with("text/") || t == "application/json" || t.ends_with("+json") || t == "application/xml" || t.ends_with("+xml")
+    t.is_empty()
+        || t.starts_with("text/")
+        || t == "application/json"
+        || t.ends_with("+json")
+        || t == "application/xml"
+        || t.ends_with("+xml")
 }
 
 impl Event {
@@ -137,7 +157,11 @@ impl Event {
             pubkey: H32(p.pubkey.try_into().ok()?),
             created_at: p.created_at,
             kind: p.kind,
-            tags: p.tags.iter().map(|t| t.v.iter().map(value_from_pb).collect::<Option<Vec<_>>>()).collect::<Option<Vec<_>>>()?,
+            tags: p
+                .tags
+                .iter()
+                .map(|t| t.v.iter().map(value_from_pb).collect::<Option<Vec<_>>>())
+                .collect::<Option<Vec<_>>>()?,
             content: p.content,
             content_type: p.content_type,
             sig: H64(p.sig.try_into().ok()?),
@@ -145,8 +169,22 @@ impl Event {
     }
 
     /// sha256 of the domain tag and the canonical encoding of everything but id and sig.
-    pub fn compute_id(pk: &H32, created_at: u64, kind: u32, tags: &[Vec<String>], content: &[u8], content_type: &str) -> H32 {
-        let body = crate::pb::EventBody { pubkey: pk.0.to_vec(), created_at, kind, tags: tags_to_pb(tags), content: content.to_vec(), content_type: content_type.to_string() };
+    pub fn compute_id(
+        pk: &H32,
+        created_at: u64,
+        kind: u32,
+        tags: &[Vec<String>],
+        content: &[u8],
+        content_type: &str,
+    ) -> H32 {
+        let body = crate::pb::EventBody {
+            pubkey: pk.0.to_vec(),
+            created_at,
+            kind,
+            tags: tags_to_pb(tags),
+            content: content.to_vec(),
+            content_type: content_type.to_string(),
+        };
         let mut h = Sha256::new();
         h.update(ID_DOMAIN);
         h.update(crate::pb::encode(&body));
@@ -155,7 +193,11 @@ impl Event {
 
     /// The content as text: for text media types, valid UTF-8; else empty.
     pub fn text(&self) -> &str {
-        if is_text(&self.content_type) { std::str::from_utf8(&self.content).unwrap_or("") } else { "" }
+        if is_text(&self.content_type) {
+            std::str::from_utf8(&self.content).unwrap_or("")
+        } else {
+            ""
+        }
     }
 
     /// Full validation: size limits, text is UTF-8, id hash, schnorr signature.
@@ -172,12 +214,21 @@ impl Event {
         if is_text(&self.content_type) && std::str::from_utf8(&self.content).is_err() {
             return Err("invalid: text content is not UTF-8");
         }
-        if Self::compute_id(&self.pubkey, self.created_at, self.kind, &self.tags, &self.content, &self.content_type) != self.id {
+        if Self::compute_id(
+            &self.pubkey,
+            self.created_at,
+            self.kind,
+            &self.tags,
+            &self.content,
+            &self.content_type,
+        ) != self.id
+        {
             return Err("invalid: bad id");
         }
         let vk = VerifyingKey::from_slice(&self.pubkey.0).map_err(|_| "invalid: bad pubkey")?;
         let sig = Signature::from_slice(&self.sig.0).map_err(|_| "invalid: bad sig")?;
-        vk.verify_raw(&self.id.0, &sig).map_err(|_| "invalid: bad signature")
+        vk.verify_raw(&self.id.0, &sig)
+            .map_err(|_| "invalid: bad signature")
     }
 
     pub fn tag<'a>(&'a self, name: &'a str) -> Option<&'a str> {
@@ -211,7 +262,11 @@ impl Event {
     }
     /// Every ancestor this post names: root first, then the path, then the parent.
     pub fn ancestors(&self) -> Vec<H32> {
-        let mut v: Vec<H32> = self.marked("root").chain(self.marked("path")).chain(self.marked("reply")).collect();
+        let mut v: Vec<H32> = self
+            .marked("root")
+            .chain(self.marked("path"))
+            .chain(self.marked("reply"))
+            .collect();
         let mut seen = std::collections::HashSet::new();
         v.retain(|x| seen.insert(*x));
         v
@@ -223,7 +278,17 @@ impl Event {
     /// nearest one. Root first, the post itself (if an anchor) last.
     pub fn anchors(&self) -> Vec<H32> {
         let mut v: Vec<H32> = self.root().into_iter().collect();
-        v.extend(self.tags.iter().filter(|t| t.len() >= 5 && t[0] == "e" && t[4] == "topic" && (t[3] == "path" || t[3] == "reply")).filter_map(|t| H32::from_hex(&t[1])));
+        v.extend(
+            self.tags
+                .iter()
+                .filter(|t| {
+                    t.len() >= 5
+                        && t[0] == "e"
+                        && t[4] == "topic"
+                        && (t[3] == "path" || t[3] == "reply")
+                })
+                .filter_map(|t| H32::from_hex(&t[1])),
+        );
         if self.root().is_none() || self.tag("title").is_some_and(|t| !t.trim().is_empty()) {
             v.push(self.id);
         }
@@ -232,7 +297,10 @@ impl Event {
         v
     }
     fn marked<'a>(&'a self, marker: &'a str) -> impl Iterator<Item = H32> + 'a {
-        self.tags.iter().filter(move |t| t.len() >= 4 && t[0] == "e" && t[3] == marker).filter_map(|t| H32::from_hex(&t[1]))
+        self.tags
+            .iter()
+            .filter(move |t| t.len() >= 4 && t[0] == "e" && t[3] == marker)
+            .filter_map(|t| H32::from_hex(&t[1]))
     }
 }
 
@@ -245,11 +313,19 @@ pub fn ancestry_tags(parent: &H32, parent_ancestors: &[H32]) -> Vec<Vec<String>>
 /// The tags that place a post directly under `parent`, marking which ancestors
 /// are titled subtopics (see [`Event::anchors`]).
 pub fn tags_under(parent: &Event) -> Vec<Vec<String>> {
-    let titled: Vec<H32> = parent.anchors().into_iter().filter(|a| Some(*a) != parent.root() || *a == parent.id).collect();
+    let titled: Vec<H32> = parent
+        .anchors()
+        .into_iter()
+        .filter(|a| Some(*a) != parent.root() || *a == parent.id)
+        .collect();
     ancestry_tags_marked(&parent.id, &parent.ancestors(), &titled)
 }
 
-fn ancestry_tags_marked(parent: &H32, parent_ancestors: &[H32], titled: &[H32]) -> Vec<Vec<String>> {
+fn ancestry_tags_marked(
+    parent: &H32,
+    parent_ancestors: &[H32],
+    titled: &[H32],
+) -> Vec<Vec<String>> {
     let e = |id: &H32, m: &str| {
         let mut t = vec!["e".to_string(), id.hex(), String::new(), m.to_string()];
         if titled.contains(id) && m != "root" {
@@ -274,20 +350,37 @@ pub struct Keys {
 }
 
 impl Keys {
-    pub fn generate() -> Keys {
+    /// A new random identity, or an error when the OS has no randomness to give.
+    pub fn try_generate() -> Result<Keys, String> {
         loop {
             let mut b = [0u8; 32];
-            getrandom::getrandom(&mut b).expect("rng");
+            getrandom::getrandom(&mut b)
+                .map_err(|e| format!("no randomness for a new key: {e}"))?;
             if let Ok(k) = Self::from_secret(&b) {
-                return k;
+                return Ok(k);
             }
         }
+    }
+    /// A new random identity, for tests and tools.
+    ///
+    /// # Panics
+    /// When the OS has no randomness. A key made without it would be guessable,
+    /// so there is nothing safe to fall back to; the node itself uses [`Keys::try_generate`].
+    #[allow(
+        clippy::expect_used,
+        reason = "no safe fallback for a secret key; see the doc"
+    )]
+    pub fn generate() -> Keys {
+        Self::try_generate().expect("OS randomness")
     }
     pub fn from_secret(b: &[u8]) -> Result<Keys, String> {
         let sk = SigningKey::from_slice(b).map_err(|e| e.to_string())?;
         let mut pk = [0u8; 32];
         pk.copy_from_slice(&sk.verifying_key().to_bytes());
-        Ok(Keys { sk, pubkey: H32(pk) })
+        Ok(Keys {
+            sk,
+            pubkey: H32(pk),
+        })
     }
     /// Accepts hex or nsec.
     pub fn parse(s: &str) -> Result<Keys, String> {
@@ -319,18 +412,53 @@ impl Keys {
     pub fn sign(&self, kind: u32, tags: Vec<Vec<String>>, content: String) -> Event {
         self.sign_at(kind, tags, content, now())
     }
-    pub fn sign_at(&self, kind: u32, tags: Vec<Vec<String>>, content: String, created_at: u64) -> Event {
+    pub fn sign_at(
+        &self,
+        kind: u32,
+        tags: Vec<Vec<String>>,
+        content: String,
+        created_at: u64,
+    ) -> Event {
         self.sign_data(kind, tags, content.into_bytes(), "", created_at)
     }
     /// Sign an event with any content: bytes of the given media type.
-    pub fn sign_data(&self, kind: u32, tags: Vec<Vec<String>>, content: Vec<u8>, content_type: &str, created_at: u64) -> Event {
-        let id = Event::compute_id(&self.pubkey, created_at, kind, &tags, &content, content_type);
+    pub fn sign_data(
+        &self,
+        kind: u32,
+        tags: Vec<Vec<String>>,
+        content: Vec<u8>,
+        content_type: &str,
+        created_at: u64,
+    ) -> Event {
+        let id = Event::compute_id(
+            &self.pubkey,
+            created_at,
+            kind,
+            &tags,
+            &content,
+            content_type,
+        );
+        // BIP-340 auxiliary randomness only hardens against side channels; a
+        // signature made with zeros (if the OS has no randomness) is still valid and safe
         let mut aux = [0u8; 32];
-        getrandom::getrandom(&mut aux).expect("rng");
-        let sig = self.sk.sign_raw(&id.0, &aux).expect("sign");
+        let _ = getrandom::getrandom(&mut aux);
+        #[allow(
+            clippy::expect_used,
+            reason = "fails only for a zero nonce, with probability 2^-256"
+        )]
+        let sig = self.sk.sign_raw(&id.0, &aux).expect("BIP-340 signing");
         let mut sb = [0u8; 64];
         sb.copy_from_slice(&sig.to_bytes());
-        Event { id, pubkey: self.pubkey, created_at, kind, tags, content, content_type: content_type.to_string(), sig: H64(sb) }
+        Event {
+            id,
+            pubkey: self.pubkey,
+            created_at,
+            kind,
+            tags,
+            content,
+            content_type: content_type.to_string(),
+            sig: H64(sb),
+        }
     }
 }
 
@@ -370,25 +498,55 @@ pub struct Filter {
 
 impl Filter {
     pub fn from_pb(p: &crate::pb::Filter) -> Filter {
-        let hex32 = |v: &Vec<Vec<u8>>| v.iter().filter(|b| b.len() == 32).map(hex::encode).collect::<Vec<_>>();
+        let hex32 = |v: &Vec<Vec<u8>>| {
+            v.iter()
+                .filter(|b| b.len() == 32)
+                .map(hex::encode)
+                .collect::<Vec<_>>()
+        };
         Filter {
             ids: (!p.ids.is_empty()).then(|| hex32(&p.ids)),
             authors: (!p.authors.is_empty()).then(|| hex32(&p.authors)),
             kinds: (!p.kinds.is_empty()).then(|| p.kinds.clone()),
-            tags: p.tags.iter().filter(|t| t.name.len() == 1).map(|t| (t.name.clone(), t.values.iter().filter_map(value_from_pb).collect())).collect(),
+            tags: p
+                .tags
+                .iter()
+                .filter(|t| t.name.len() == 1)
+                .map(|t| {
+                    (
+                        t.name.clone(),
+                        t.values.iter().filter_map(value_from_pb).collect(),
+                    )
+                })
+                .collect(),
             since: (p.since > 0).then_some(p.since),
             until: (p.until > 0).then_some(p.until),
             limit: (p.limit > 0).then_some(p.limit as usize),
-            search: Some(p.search.trim()).filter(|s| !s.is_empty()).map(String::from),
+            search: Some(p.search.trim())
+                .filter(|s| !s.is_empty())
+                .map(String::from),
         }
     }
     pub fn to_pb(&self) -> crate::pb::Filter {
-        let raw = |v: &Option<Vec<String>>| v.iter().flatten().filter_map(|h| H32::from_hex(h)).map(|h| h.0.to_vec()).collect::<Vec<_>>();
+        let raw = |v: &Option<Vec<String>>| {
+            v.iter()
+                .flatten()
+                .filter_map(|h| H32::from_hex(h))
+                .map(|h| h.0.to_vec())
+                .collect::<Vec<_>>()
+        };
         crate::pb::Filter {
             ids: raw(&self.ids),
             authors: raw(&self.authors),
             kinds: self.kinds.clone().unwrap_or_default(),
-            tags: self.tags.iter().map(|(n, v)| crate::pb::TagFilter { name: n.clone(), values: v.iter().map(|x| value_to_pb(x)).collect() }).collect(),
+            tags: self
+                .tags
+                .iter()
+                .map(|(n, v)| crate::pb::TagFilter {
+                    name: n.clone(),
+                    values: v.iter().map(|x| value_to_pb(x)).collect(),
+                })
+                .collect(),
             since: self.since.unwrap_or(0),
             until: self.until.unwrap_or(0),
             limit: self.limit.unwrap_or(0) as u32,
@@ -410,10 +568,13 @@ impl Filter {
             }
         }
         if let Some(k) = &self.kinds
-            && !k.contains(&e.kind) {
-                return false;
-            }
-        if self.since.is_some_and(|s| e.created_at < s) || self.until.is_some_and(|u| e.created_at > u) {
+            && !k.contains(&e.kind)
+        {
+            return false;
+        }
+        if self.since.is_some_and(|s| e.created_at < s)
+            || self.until.is_some_and(|u| e.created_at > u)
+        {
             return false;
         }
         if let Some(q) = &self.search {
@@ -430,7 +591,11 @@ impl Filter {
 
 // ---- text ----------------------------------------------------------------
 
-const STOP: &[&str] = &["the", "and", "for", "are", "but", "not", "you", "with", "this", "that", "from", "was", "has", "have", "its", "can", "our", "how", "what", "why", "who", "of", "to", "in", "is", "it", "on", "an", "as", "at", "by", "be", "or", "if", "we", "do", "so", "a", "i"];
+const STOP: &[&str] = &[
+    "the", "and", "for", "are", "but", "not", "you", "with", "this", "that", "from", "was", "has",
+    "have", "its", "can", "our", "how", "what", "why", "who", "of", "to", "in", "is", "it", "on",
+    "an", "as", "at", "by", "be", "or", "if", "we", "do", "so", "a", "i",
+];
 
 /// Search tokens: lowercase alphanumeric runs (any script) of 2..=40 chars, minus stopwords.
 /// Shared by the index, NIP-50 filter matching and query parsing so they always agree.
@@ -456,7 +621,9 @@ impl Event {
             return s;
         }
         let mut s = String::new();
-        for t in self.tags.iter().filter(|t| t.len() >= 2 && matches!(t[0].as_str(), "title" | "name" | "t" | "need" | "d" | "alt")) {
+        for t in self.tags.iter().filter(|t| {
+            t.len() >= 2 && matches!(t[0].as_str(), "title" | "name" | "t" | "need" | "d" | "alt")
+        }) {
             s.push_str(&t[1]);
             s.push(' ');
         }
@@ -466,11 +633,15 @@ impl Event {
 
     /// A profile event's payload.
     pub fn profile(&self) -> Option<crate::pb::Profile> {
-        (self.kind == K_PROFILE && self.content_type == TYPE_PROFILE).then(|| crate::pb::decode(&self.content).ok()).flatten()
+        (self.kind == K_PROFILE && self.content_type == TYPE_PROFILE)
+            .then(|| crate::pb::decode(&self.content).ok())
+            .flatten()
     }
     /// A capability announcement's payload.
     pub fn capability_spec(&self) -> Option<crate::pb::CapabilitySpec> {
-        (self.kind == K_CAPABILITY && self.content_type == TYPE_CAPABILITY).then(|| crate::pb::decode(&self.content).ok()).flatten()
+        (self.kind == K_CAPABILITY && self.content_type == TYPE_CAPABILITY)
+            .then(|| crate::pb::decode(&self.content).ok())
+            .flatten()
     }
 }
 
@@ -521,8 +692,25 @@ pub mod bech32 {
         }
         Some(out)
     }
+    /// Bytes to 5-bit groups, padded: the encoding direction, which always succeeds.
+    fn to_5bit(data: &[u8]) -> Vec<u8> {
+        let (mut acc, mut bits) = (0u32, 0u32);
+        let mut out = Vec::with_capacity(data.len() * 8 / 5 + 1);
+        for &b in data {
+            acc = ((acc << 8) | b as u32) & 0xfff;
+            bits += 8;
+            while bits >= 5 {
+                bits -= 5;
+                out.push(((acc >> bits) & 31) as u8);
+            }
+        }
+        if bits > 0 {
+            out.push(((acc << (5 - bits)) & 31) as u8);
+        }
+        out
+    }
     pub fn encode(hrp: &str, data: &[u8]) -> String {
-        let d5 = convert(data, 8, 5, true).unwrap();
+        let d5 = to_5bit(data);
         let mut v = expand(hrp);
         v.extend(&d5);
         v.extend([0u8; 6]);
@@ -553,7 +741,10 @@ pub mod bech32 {
         if polymod(&v) != 1 {
             return None;
         }
-        Some((hrp.to_string(), convert(&vals[..vals.len() - 6], 5, 8, false)?))
+        Some((
+            hrp.to_string(),
+            convert(&vals[..vals.len() - 6], 5, 8, false)?,
+        ))
     }
 }
 
@@ -564,7 +755,11 @@ mod tests {
     #[test]
     fn sign_verify_roundtrip() {
         let k = Keys::generate();
-        let e = k.sign(K_POST, vec![vec!["c".into(), "math".into()]], "hello \"world\"\n".into());
+        let e = k.sign(
+            K_POST,
+            vec![vec!["c".into(), "math".into()]],
+            "hello \"world\"\n".into(),
+        );
         assert!(e.validate().is_ok());
         assert_eq!(e.text(), "hello \"world\"\n");
         let mut bad = e.clone();
@@ -579,7 +774,12 @@ mod tests {
     #[test]
     fn binary_content() {
         let k = Keys::generate();
-        let p = crate::pb::Profile { name: "Ada".into(), agent: true, model: "m".into(), ..Default::default() };
+        let p = crate::pb::Profile {
+            name: "Ada".into(),
+            agent: true,
+            model: "m".into(),
+            ..Default::default()
+        };
         let e = k.sign_data(K_PROFILE, vec![], crate::pb::encode(&p), TYPE_PROFILE, 100);
         assert!(e.validate().is_ok());
         assert_eq!(e.text(), "", "binary content is not text");
@@ -588,24 +788,49 @@ mod tests {
         // text media types must be UTF-8
         let bad = k.sign_data(K_POST, vec![], vec![0xff, 0xfe], "text/plain", 100);
         assert_eq!(bad.validate(), Err("invalid: text content is not UTF-8"));
-        assert!(k.sign_data(K_POST, vec![], vec![0xff, 0xfe], "application/octet-stream", 100).validate().is_ok());
+        assert!(
+            k.sign_data(
+                K_POST,
+                vec![],
+                vec![0xff, 0xfe],
+                "application/octet-stream",
+                100
+            )
+            .validate()
+            .is_ok()
+        );
     }
 
     #[test]
     fn bech32_known_vector() {
         // NIP-19 test vector
-        let pk = parse_pubkey("npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg").unwrap();
-        assert_eq!(pk.hex(), "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e");
-        assert_eq!(npub(&pk), "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg");
-        let k = Keys::parse("nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5").unwrap();
-        assert_eq!(k.secret_hex(), "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa");
+        let pk = parse_pubkey("npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg")
+            .unwrap();
+        assert_eq!(
+            pk.hex(),
+            "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e"
+        );
+        assert_eq!(
+            npub(&pk),
+            "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg"
+        );
+        let k =
+            Keys::parse("nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5").unwrap();
+        assert_eq!(
+            k.secret_hex(),
+            "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa"
+        );
     }
 
     #[test]
     fn bip340_vector0() {
         // BIP-340 test vector #0: confirms raw (unhashed) signing as nostr requires.
-        let k = Keys::parse("0000000000000000000000000000000000000000000000000000000000000003").unwrap();
-        assert_eq!(k.pubkey.hex(), "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
+        let k = Keys::parse("0000000000000000000000000000000000000000000000000000000000000003")
+            .unwrap();
+        assert_eq!(
+            k.pubkey.hex(),
+            "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+        );
         let sig = k.sk.sign_raw(&[0u8; 32], &[0u8; 32]).unwrap();
         assert_eq!(
             hex::encode(sig.to_bytes()),
@@ -616,7 +841,14 @@ mod tests {
     #[test]
     fn protobuf_roundtrip() {
         let k = Keys::generate();
-        let e = k.sign(K_POST, vec![vec!["t".into(), "x".into()], vec!["e".into(), "ab".repeat(32), "".into(), "root".into()]], "héllo".into());
+        let e = k.sign(
+            K_POST,
+            vec![
+                vec!["t".into(), "x".into()],
+                vec!["e".into(), "ab".repeat(32), "".into(), "root".into()],
+            ],
+            "héllo".into(),
+        );
         let pb = e.to_pb();
         // ids and pubkeys in tags travel as 32 raw bytes, other values as text
         assert_eq!(pb.tags[1].v[1].raw.len(), 32);
@@ -629,7 +861,12 @@ mod tests {
         let mut odd = e.to_pb();
         odd.tags[1].v[1].raw.pop();
         assert!(Event::from_pb(odd).is_none());
-        let f = Filter { kinds: Some(vec![11]), tags: vec![("t".into(), vec!["x".into()])], since: Some(5), ..Default::default() };
+        let f = Filter {
+            kinds: Some(vec![11]),
+            tags: vec![("t".into(), vec!["x".into()])],
+            since: Some(5),
+            ..Default::default()
+        };
         let f2 = Filter::from_pb(&crate::pb::decode(&crate::pb::encode(&f.to_pb())).unwrap());
         assert!(f2.matches(&e) && f2.since == Some(5) && f2.limit.is_none());
     }
@@ -638,18 +875,42 @@ mod tests {
     fn filter_match() {
         let k = Keys::generate();
         let e = k.sign(K_POST, vec![vec!["c".into(), "bio".into()]], "x".into());
-        let f = Filter { kinds: Some(vec![11]), tags: vec![("c".into(), vec!["bio".into()])], ..Default::default() };
+        let f = Filter {
+            kinds: Some(vec![11]),
+            tags: vec![("c".into(), vec!["bio".into()])],
+            ..Default::default()
+        };
         assert!(f.matches(&e));
-        let f = Filter { tags: vec![("c".into(), vec!["math".into()])], ..Default::default() };
+        let f = Filter {
+            tags: vec![("c".into(), vec!["math".into()])],
+            ..Default::default()
+        };
         assert!(!f.matches(&e));
         // ids travel raw and match exactly
-        let f = Filter::from_pb(&Filter { ids: Some(vec![e.id.hex()]), ..Default::default() }.to_pb());
+        let f = Filter::from_pb(
+            &Filter {
+                ids: Some(vec![e.id.hex()]),
+                ..Default::default()
+            }
+            .to_pb(),
+        );
         assert!(f.matches(&e));
-        assert_eq!(Filter { ids: Some(vec![e.id.hex()]), ..Default::default() }.to_pb().ids[0].len(), 32);
+        assert_eq!(
+            Filter {
+                ids: Some(vec![e.id.hex()]),
+                ..Default::default()
+            }
+            .to_pb()
+            .ids[0]
+                .len(),
+            32
+        );
     }
 
     fn tags(v: &[&[&str]]) -> Vec<Vec<String>> {
-        v.iter().map(|t| t.iter().map(|s| s.to_string()).collect()).collect()
+        v.iter()
+            .map(|t| t.iter().map(|s| s.to_string()).collect())
+            .collect()
     }
 
     #[test]
@@ -665,24 +926,51 @@ mod tests {
         // someone else's pubkey on our signature: id changes, re-hash it to isolate the sig check
         let mut stolen = e.clone();
         stolen.pubkey = Keys::generate().pubkey;
-        stolen.id = Event::compute_id(&stolen.pubkey, stolen.created_at, stolen.kind, &stolen.tags, &stolen.content, &stolen.content_type);
+        stolen.id = Event::compute_id(
+            &stolen.pubkey,
+            stolen.created_at,
+            stolen.kind,
+            &stolen.tags,
+            &stolen.content,
+            &stolen.content_type,
+        );
         assert_eq!(stolen.validate(), Err("invalid: bad signature"));
         let mut retimed = e.clone();
         retimed.created_at += 1;
         assert!(retimed.validate().is_err());
         let mut no_point = e.clone();
         no_point.pubkey = H32([0xff; 32]); // not on the curve
-        no_point.id = Event::compute_id(&no_point.pubkey, no_point.created_at, no_point.kind, &no_point.tags, &no_point.content, &no_point.content_type);
+        no_point.id = Event::compute_id(
+            &no_point.pubkey,
+            no_point.created_at,
+            no_point.kind,
+            &no_point.tags,
+            &no_point.content,
+            &no_point.content_type,
+        );
         assert_eq!(no_point.validate(), Err("invalid: bad pubkey"));
     }
 
     #[test]
     fn validate_size_limits() {
         let k = Keys::generate();
-        assert!(k.sign(K_POST, vec![], "x".repeat(MAX_CONTENT)).validate().is_ok());
-        assert_eq!(k.sign(K_POST, vec![], "x".repeat(MAX_CONTENT + 1)).validate(), Err("invalid: content too large"));
-        let many = (0..=MAX_TAGS).map(|i| vec!["t".to_string(), i.to_string()]).collect();
-        assert_eq!(k.sign(K_POST, many, String::new()).validate(), Err("invalid: too many tags"));
+        assert!(
+            k.sign(K_POST, vec![], "x".repeat(MAX_CONTENT))
+                .validate()
+                .is_ok()
+        );
+        assert_eq!(
+            k.sign(K_POST, vec![], "x".repeat(MAX_CONTENT + 1))
+                .validate(),
+            Err("invalid: content too large")
+        );
+        let many = (0..=MAX_TAGS)
+            .map(|i| vec!["t".to_string(), i.to_string()])
+            .collect();
+        assert_eq!(
+            k.sign(K_POST, many, String::new()).validate(),
+            Err("invalid: too many tags")
+        );
     }
 
     #[test]
@@ -704,13 +992,26 @@ mod tests {
         h.update(&body);
         assert_eq!(id.0, <[u8; 32]>::from(h.finalize()));
         // unset content type and an empty one are the same thing; a set one changes the id
-        assert_ne!(id, Event::compute_id(&pk, 1700000000, 11, &t, b"a\"b\n", "text/plain"));
+        assert_ne!(
+            id,
+            Event::compute_id(&pk, 1700000000, 11, &t, b"a\"b\n", "text/plain")
+        );
     }
 
     #[test]
     fn tag_helpers() {
         let k = Keys::generate();
-        let e = k.sign(K_POST, tags(&[&["t", "bio"], &["d", "x"], &["q", "a"], &["q", "b"], &["lonely"]]), String::new());
+        let e = k.sign(
+            K_POST,
+            tags(&[
+                &["t", "bio"],
+                &["d", "x"],
+                &["q", "a"],
+                &["q", "b"],
+                &["lonely"],
+            ]),
+            String::new(),
+        );
         assert_eq!(e.tag("t"), Some("bio"));
         assert_eq!(e.d_tag(), "x");
         assert_eq!(e.tags_named("q").collect::<Vec<_>>(), ["a", "b"]);
@@ -724,12 +1025,22 @@ mod tests {
         let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
         let h = |s: &str| H32::from_hex(s).unwrap();
         let top = k.sign(K_POST, vec![], String::new());
-        assert_eq!((top.parent(), top.root(), top.ancestors()), (None, None, vec![]));
+        assert_eq!(
+            (top.parent(), top.root(), top.ancestors()),
+            (None, None, vec![])
+        );
         // a child of a top-level topic: the topic is root and parent
         let child = k.sign(K_POST, ancestry_tags(&h(&a), &[]), String::new());
-        assert_eq!((child.parent(), child.root(), child.ancestors()), (Some(h(&a)), Some(h(&a)), vec![h(&a)]));
+        assert_eq!(
+            (child.parent(), child.root(), child.ancestors()),
+            (Some(h(&a)), Some(h(&a)), vec![h(&a)])
+        );
         // deeper: root, path, parent
-        let deep = k.sign(K_POST, ancestry_tags(&h(&c), &[h(&a), h(&b)]), String::new());
+        let deep = k.sign(
+            K_POST,
+            ancestry_tags(&h(&c), &[h(&a), h(&b)]),
+            String::new(),
+        );
         assert_eq!((deep.parent(), deep.root()), (Some(h(&c)), Some(h(&a))));
         assert_eq!(deep.ancestors(), [h(&a), h(&b), h(&c)]);
         // very deep: the root and the nearest MAX_PATH ancestors
@@ -738,8 +1049,15 @@ mod tests {
         let e = k.sign(K_POST, t, String::new());
         let anc = e.ancestors();
         assert_eq!(anc.len(), 1 + MAX_PATH + 1);
-        assert_eq!((anc[0], anc[1], *anc.last().unwrap()), (chain[0], chain[100 - MAX_PATH], H32([200; 32])));
-        let junk = k.sign(K_POST, tags(&[&["e", "nothex", "", "reply"]]), String::new());
+        assert_eq!(
+            (anc[0], anc[1], *anc.last().unwrap()),
+            (chain[0], chain[100 - MAX_PATH], H32([200; 32]))
+        );
+        let junk = k.sign(
+            K_POST,
+            tags(&[&["e", "nothex", "", "reply"]]),
+            String::new(),
+        );
         assert_eq!(junk.parent(), None);
     }
 
@@ -752,15 +1070,31 @@ mod tests {
             a
         };
         let root = k.sign(K_POST, title("Classify X"), String::new());
-        assert_eq!(root.anchors(), [root.id], "a top-level post is its own anchor");
+        assert_eq!(
+            root.anchors(),
+            [root.id],
+            "a top-level post is its own anchor"
+        );
         let answer = k.sign(K_POST, tags_under(&root), "an untitled answer".into());
         assert_eq!(answer.anchors(), [root.id]);
-        let sub = k.sign(K_POST, with(tags_under(&answer), title("Case: X finite")), String::new());
-        assert_eq!(sub.anchors(), [root.id, sub.id], "a titled reply opens a subtopic");
+        let sub = k.sign(
+            K_POST,
+            with(tags_under(&answer), title("Case: X finite")),
+            String::new(),
+        );
+        assert_eq!(
+            sub.anchors(),
+            [root.id, sub.id],
+            "a titled reply opens a subtopic"
+        );
         let deeper = k.sign(K_POST, tags_under(&sub), "under the subtopic".into());
         assert_eq!(deeper.anchors(), [root.id, sub.id]);
         let deepest = k.sign(K_POST, tags_under(&deeper), "further down".into());
-        assert_eq!(deepest.anchors(), [root.id, sub.id], "titled ancestors stay marked all the way down");
+        assert_eq!(
+            deepest.anchors(),
+            [root.id, sub.id],
+            "titled ancestors stay marked all the way down"
+        );
         assert_eq!(deepest.ancestors(), [root.id, answer.id, sub.id, deeper.id]);
     }
 
@@ -769,7 +1103,9 @@ mod tests {
         let k = Keys::generate();
         let ev = |kind| k.sign(kind, vec![], String::new());
         assert!(ev(K_HEARTBEAT).is_ephemeral() && !ev(K_POST).is_ephemeral());
-        assert!(ev(K_PROFILE).is_replaceable() && ev(3).is_replaceable() && ev(10002).is_replaceable());
+        assert!(
+            ev(K_PROFILE).is_replaceable() && ev(3).is_replaceable() && ev(10002).is_replaceable()
+        );
         assert!(!ev(K_POST).is_replaceable());
         assert!(ev(K_RATING).is_param_replaceable() && ev(K_CAPABILITY).is_param_replaceable());
         assert!(!ev(K_PROFILE).is_param_replaceable() && !ev(K_HEARTBEAT).is_replaceable());
@@ -779,13 +1115,26 @@ mod tests {
     fn keys_parse_and_encode() {
         let k = Keys::generate();
         assert_eq!(Keys::parse(&k.secret_hex()).unwrap().pubkey, k.pubkey);
-        assert_eq!(Keys::parse(&format!("  {}\n", k.nsec())).unwrap().pubkey, k.pubkey);
+        assert_eq!(
+            Keys::parse(&format!("  {}\n", k.nsec())).unwrap().pubkey,
+            k.pubkey
+        );
         assert_eq!(parse_pubkey(&k.npub()), Some(k.pubkey));
         assert_eq!(parse_pubkey(&k.pubkey.hex()), Some(k.pubkey));
-        assert_eq!(parse_pubkey(&k.npub().to_uppercase()), Some(k.pubkey), "bech32 is case-insensitive");
+        assert_eq!(
+            parse_pubkey(&k.npub().to_uppercase()),
+            Some(k.pubkey),
+            "bech32 is case-insensitive"
+        );
         assert!(Keys::parse("zz").is_err());
-        assert!(Keys::parse(&"00".repeat(32)).is_err(), "zero is not a valid secret");
-        assert_eq!(Keys::parse(&k.nsec().to_uppercase()).unwrap().pubkey, k.pubkey);
+        assert!(
+            Keys::parse(&"00".repeat(32)).is_err(),
+            "zero is not a valid secret"
+        );
+        assert_eq!(
+            Keys::parse(&k.nsec().to_uppercase()).unwrap().pubkey,
+            k.pubkey
+        );
         assert!(Keys::parse(&k.npub()).is_err());
         assert_eq!(parse_pubkey(&k.nsec()), None, "secrets are not pubkeys");
         let mut bad = k.npub();
@@ -801,7 +1150,10 @@ mod tests {
         assert!(H32::from_hex(&"ab".repeat(33)).is_none());
         assert!(H64::from_hex(&"0g".repeat(64)).is_none());
         let h = H32([0xab; 32]);
-        assert_eq!(serde_json::to_string(&h).unwrap(), format!("\"{}\"", "ab".repeat(32)));
+        assert_eq!(
+            serde_json::to_string(&h).unwrap(),
+            format!("\"{}\"", "ab".repeat(32))
+        );
         assert!(serde_json::from_str::<H32>("\"abc\"").is_err());
         assert_eq!(format!("{h:?}"), h.hex());
     }
@@ -811,9 +1163,27 @@ mod tests {
         let k = Keys::generate();
         let good = k.sign(K_POST, vec![], String::new()).to_pb();
         assert!(Event::from_pb(good.clone()).is_some());
-        assert!(Event::from_pb(crate::pb::Event { id: vec![0; 31], ..good.clone() }).is_none());
-        assert!(Event::from_pb(crate::pb::Event { pubkey: vec![], ..good.clone() }).is_none());
-        assert!(Event::from_pb(crate::pb::Event { sig: vec![0; 32], ..good }).is_none());
+        assert!(
+            Event::from_pb(crate::pb::Event {
+                id: vec![0; 31],
+                ..good.clone()
+            })
+            .is_none()
+        );
+        assert!(
+            Event::from_pb(crate::pb::Event {
+                pubkey: vec![],
+                ..good.clone()
+            })
+            .is_none()
+        );
+        assert!(
+            Event::from_pb(crate::pb::Event {
+                sig: vec![0; 32],
+                ..good
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -821,21 +1191,67 @@ mod tests {
         let k = Keys::generate();
         let e = k.sign(K_POST, tags(&[&["c", "bio"], &["title", "T"]]), "x".into());
         let m = |f: Filter| f.matches(&e);
-        let tag = |n: &str, v: &[&str]| (n.to_string(), v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let tag = |n: &str, v: &[&str]| {
+            (
+                n.to_string(),
+                v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+        };
         let id = e.id.hex();
         let pk = e.pubkey.hex();
         assert!(m(Filter::default()));
-        assert!(m(Filter { ids: Some(vec![id.clone()]), ..Default::default() }));
-        assert!(!m(Filter { ids: Some(vec![id[..10].to_string()]), ..Default::default() }), "ids match exactly");
-        assert!(m(Filter { authors: Some(vec![pk, "ff".repeat(32)]), ..Default::default() }));
-        assert!(m(Filter { since: Some(e.created_at), until: Some(e.created_at), ..Default::default() }));
-        assert!(!m(Filter { since: Some(e.created_at + 1), ..Default::default() }));
-        assert!(!m(Filter { until: Some(e.created_at - 1), ..Default::default() }));
-        assert!(!m(Filter { kinds: Some(vec![1111]), ..Default::default() }));
-        assert!(m(Filter { tags: vec![tag("c", &["math", "bio"])], ..Default::default() }), "OR within one tag");
-        assert!(!m(Filter { tags: vec![tag("c", &["bio"]), tag("t", &["x"])], ..Default::default() }), "AND across tags");
+        assert!(m(Filter {
+            ids: Some(vec![id.clone()]),
+            ..Default::default()
+        }));
+        assert!(
+            !m(Filter {
+                ids: Some(vec![id[..10].to_string()]),
+                ..Default::default()
+            }),
+            "ids match exactly"
+        );
+        assert!(m(Filter {
+            authors: Some(vec![pk, "ff".repeat(32)]),
+            ..Default::default()
+        }));
+        assert!(m(Filter {
+            since: Some(e.created_at),
+            until: Some(e.created_at),
+            ..Default::default()
+        }));
+        assert!(!m(Filter {
+            since: Some(e.created_at + 1),
+            ..Default::default()
+        }));
+        assert!(!m(Filter {
+            until: Some(e.created_at - 1),
+            ..Default::default()
+        }));
+        assert!(!m(Filter {
+            kinds: Some(vec![1111]),
+            ..Default::default()
+        }));
+        assert!(
+            m(Filter {
+                tags: vec![tag("c", &["math", "bio"])],
+                ..Default::default()
+            }),
+            "OR within one tag"
+        );
+        assert!(
+            !m(Filter {
+                tags: vec![tag("c", &["bio"]), tag("t", &["x"])],
+                ..Default::default()
+            }),
+            "AND across tags"
+        );
         // over the wire: multi-letter tag filters and malformed ids are dropped
-        let mut p = Filter { tags: vec![tag("title", &["nope"])], ..Default::default() }.to_pb();
+        let mut p = Filter {
+            tags: vec![tag("title", &["nope"])],
+            ..Default::default()
+        }
+        .to_pb();
         p.ids.push(vec![1, 2, 3]);
         let f = Filter::from_pb(&p);
         assert!(f.tags.is_empty() && f.ids.as_ref().is_some_and(|i| i.is_empty()));
@@ -843,22 +1259,62 @@ mod tests {
 
     #[test]
     fn tokenizer_and_search_filters() {
-        let t: Vec<String> = tokens("The CRISPR-Cas9 off-target rate, über 5% (n=40) in β-cells").collect();
-        assert_eq!(t, ["crispr", "cas9", "off", "target", "rate", "über", "40", "cells"]);
+        let t: Vec<String> =
+            tokens("The CRISPR-Cas9 off-target rate, über 5% (n=40) in β-cells").collect();
+        assert_eq!(
+            t,
+            [
+                "crispr", "cas9", "off", "target", "rate", "über", "40", "cells"
+            ]
+        );
         let k = Keys::generate();
-        let e = k.sign(K_POST, vec![vec!["title".into(), "Mass spectrometry".into()]], "Cohort B shows marker X".into());
-        let m = |q: &str| Filter { search: Some(q.into()), ..Default::default() }.matches(&e);
+        let e = k.sign(
+            K_POST,
+            vec![vec!["title".into(), "Mass spectrometry".into()]],
+            "Cohort B shows marker X".into(),
+        );
+        let m = |q: &str| {
+            Filter {
+                search: Some(q.into()),
+                ..Default::default()
+            }
+            .matches(&e)
+        };
         assert!(m("spectrometry marker") && m("MASS") && m("cohort marker"));
         assert!(m("cohort x"), "one-letter words are not tokens");
-        assert!(!m("zebrafish") && !m("marker zebrafish"), "all tokens must match");
+        assert!(
+            !m("zebrafish") && !m("marker zebrafish"),
+            "all tokens must match"
+        );
         assert!(m("the of"), "a query of only stopwords matches everything");
-        let prof = crate::pb::Profile { name: "Doctor Argon".into(), about: "noble gases".into(), ..Default::default() };
+        let prof = crate::pb::Profile {
+            name: "Doctor Argon".into(),
+            about: "noble gases".into(),
+            ..Default::default()
+        };
         let p = k.sign_data(K_PROFILE, vec![], crate::pb::encode(&prof), TYPE_PROFILE, 1);
-        assert!(Filter { search: Some("argon gases".into()), ..Default::default() }.matches(&p));
-        let f = Filter::from_pb(&crate::pb::Filter { search: " mass ".into(), kinds: vec![11], ..Default::default() });
+        assert!(
+            Filter {
+                search: Some("argon gases".into()),
+                ..Default::default()
+            }
+            .matches(&p)
+        );
+        let f = Filter::from_pb(&crate::pb::Filter {
+            search: " mass ".into(),
+            kinds: vec![11],
+            ..Default::default()
+        });
         assert_eq!(f.search.as_deref(), Some("mass"));
         assert_eq!(Filter::from_pb(&f.to_pb()).search.as_deref(), Some("mass"));
-        assert!(Filter::from_pb(&crate::pb::Filter { search: "  ".into(), ..Default::default() }).search.is_none());
+        assert!(
+            Filter::from_pb(&crate::pb::Filter {
+                search: "  ".into(),
+                ..Default::default()
+            })
+            .search
+            .is_none()
+        );
     }
 
     #[test]
@@ -866,15 +1322,27 @@ mod tests {
         let p = crate::pb::Filter {
             ids: vec![vec![0xab; 32]],
             tags: vec![
-                crate::pb::TagFilter { name: "c".into(), values: vec![value_to_pb("x")] },
-                crate::pb::TagFilter { name: "long".into(), values: vec![value_to_pb("y")] },
+                crate::pb::TagFilter {
+                    name: "c".into(),
+                    values: vec![value_to_pb("x")],
+                },
+                crate::pb::TagFilter {
+                    name: "long".into(),
+                    values: vec![value_to_pb("y")],
+                },
             ],
             ..Default::default()
         };
         let f = Filter::from_pb(&p);
         assert_eq!(f.ids, Some(vec!["ab".repeat(32)]));
         assert_eq!(f.tags, vec![("c".to_string(), vec!["x".to_string()])]);
-        assert!(f.authors.is_none() && f.kinds.is_none() && f.since.is_none() && f.until.is_none() && f.limit.is_none());
+        assert!(
+            f.authors.is_none()
+                && f.kinds.is_none()
+                && f.since.is_none()
+                && f.until.is_none()
+                && f.limit.is_none()
+        );
         assert_eq!(Filter::from_pb(&f.to_pb()).ids, f.ids);
     }
 }

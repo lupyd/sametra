@@ -79,7 +79,7 @@ impl Store {
             dir,
             log: None,
             log_lines: 0,
-            index: Index::default(),
+            index: Index::new().map_err(std::io::Error::other)?,
             pop: HashMap::new(),
         };
         if let Ok(f) = File::open(s.dir.join("events.pb")) {
@@ -87,7 +87,9 @@ impl Store {
             let (mut r, mut buf) = (BufReader::with_capacity(256 * 1024, f), Vec::new());
             while let Ok(Some(())) = crate::pb::read_delimited(&mut r, &mut buf) {
                 s.log_lines += 1;
-                let Ok(p) = crate::pb::decode::<crate::pb::Event>(&buf) else { continue };
+                let Ok(p) = crate::pb::decode::<crate::pb::Event>(&buf) else {
+                    continue;
+                };
                 if p.pubkey.is_empty() {
                     // tombstone written by `evict`
                     if let Ok(id) = <[u8; 32]>::try_from(p.id.as_slice()) {
@@ -104,7 +106,10 @@ impl Store {
     }
 
     fn open_log(&mut self) -> std::io::Result<()> {
-        let f = OpenOptions::new().create(true).append(true).open(self.dir.join("events.pb"))?;
+        let f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("events.pb"))?;
         self.log = Some(BufWriter::with_capacity(64 * 1024, f));
         Ok(())
     }
@@ -124,19 +129,33 @@ impl Store {
     }
     /// Top-level topics, newest first.
     pub fn top_level(&self, limit: usize) -> Vec<Ev> {
-        self.tops.iter().rev().take(limit).filter_map(|(_, id)| self.ev.get(id).cloned()).collect()
+        self.tops
+            .iter()
+            .rev()
+            .take(limit)
+            .filter_map(|(_, id)| self.ev.get(id).cloned())
+            .collect()
     }
     pub fn replaceable(&self, pk: &H32, kind: u32, d: &str) -> Option<&Ev> {
-        self.repl.get(&(*pk, kind, d.to_string())).and_then(|id| self.ev.get(id))
+        self.repl
+            .get(&(*pk, kind, d.to_string()))
+            .and_then(|id| self.ev.get(id))
     }
     pub fn referencing(&self, id: &H32) -> Vec<Ev> {
-        self.refs.get(id).map(|v| v.iter().filter_map(|i| self.ev.get(i).cloned()).collect()).unwrap_or_default()
+        self.refs
+            .get(id)
+            .map(|v| v.iter().filter_map(|i| self.ev.get(i).cloned()).collect())
+            .unwrap_or_default()
     }
     /// Posts directly under `id` (whose parent is `id`). Ratings, deletions, deeper
     /// descendants and job results also carry `e` tags pointing here; they are not
     /// its children.
     pub fn children(&self, id: &H32) -> Vec<Ev> {
-        let mut v: Vec<Ev> = self.referencing(id).into_iter().filter(|e| e.kind == K_POST && e.parent() == Some(*id)).collect();
+        let mut v: Vec<Ev> = self
+            .referencing(id)
+            .into_iter()
+            .filter(|e| e.kind == K_POST && e.parent() == Some(*id))
+            .collect();
         v.dedup_by_key(|e| e.id);
         v
     }
@@ -159,7 +178,10 @@ impl Store {
         n
     }
     pub fn iter(&self) -> impl Iterator<Item = &Ev> {
-        self.by_time.iter().rev().filter_map(|(_, id)| self.ev.get(id))
+        self.by_time
+            .iter()
+            .rev()
+            .filter_map(|(_, id)| self.ev.get(id))
     }
 
     pub fn insert(&mut self, e: Event) -> Insert {
@@ -169,7 +191,11 @@ impl Store {
         if e.is_ephemeral() {
             return Insert::Rejected("ephemeral");
         }
-        if self.referencing(&e.id).iter().any(|d| d.kind == K_DELETE && d.pubkey == e.pubkey) {
+        if self
+            .referencing(&e.id)
+            .iter()
+            .any(|d| d.kind == K_DELETE && d.pubkey == e.pubkey)
+        {
             return Insert::Rejected("blocked: deleted by author");
         }
         let rkey = if e.is_replaceable() {
@@ -180,14 +206,19 @@ impl Store {
             None
         };
         if let Some(k) = &rkey
-            && let Some(old) = self.repl.get(k).and_then(|id| self.ev.get(id)).cloned() {
-                if (old.created_at, old.id) >= (e.created_at, e.id) {
-                    return Insert::Rejected("duplicate: have newer version");
-                }
-                self.remove(&old.id);
+            && let Some(old) = self.repl.get(k).and_then(|id| self.ev.get(id)).cloned()
+        {
+            if (old.created_at, old.id) >= (e.created_at, e.id) {
+                return Insert::Rejected("duplicate: have newer version");
             }
+            self.remove(&old.id);
+        }
         if e.kind == K_DELETE {
-            for id in e.tags_named("e").filter_map(H32::from_hex).collect::<Vec<_>>() {
+            for id in e
+                .tags_named("e")
+                .filter_map(H32::from_hex)
+                .collect::<Vec<_>>()
+            {
                 if self.ev.get(&id).is_some_and(|t| t.pubkey == e.pubkey) {
                     self.remove(&id);
                     self.pinned.remove(&id);
@@ -202,10 +233,12 @@ impl Store {
             self.tops.insert((e.created_at, e.id));
         }
         for t in &e.tags {
-            if t.len() >= 2 && (t[0] == "e" || t[0] == "q")
-                && let Some(r) = H32::from_hex(&t[1]) {
-                    self.refs.entry(r).or_default().push(e.id);
-                }
+            if t.len() >= 2
+                && (t[0] == "e" || t[0] == "q")
+                && let Some(r) = H32::from_hex(&t[1])
+            {
+                self.refs.entry(r).or_default().push(e.id);
+            }
         }
         if let Some(k) = rkey {
             self.repl.insert(k, e.id);
@@ -226,17 +259,23 @@ impl Store {
         self.by_time.remove(&(e.created_at, e.id));
         self.tops.remove(&(e.created_at, e.id));
         for t in &e.tags {
-            if t.len() >= 2 && (t[0] == "e" || t[0] == "q")
+            if t.len() >= 2
+                && (t[0] == "e" || t[0] == "q")
                 && let Some(r) = H32::from_hex(&t[1])
-                    && let Some(v) = self.refs.get_mut(&r) {
-                        v.retain(|x| x != id);
-                        if v.is_empty() {
-                            self.refs.remove(&r);
-                        }
-                    }
+                && let Some(v) = self.refs.get_mut(&r)
+            {
+                v.retain(|x| x != id);
+                if v.is_empty() {
+                    self.refs.remove(&r);
+                }
+            }
         }
         if e.is_replaceable() || e.is_param_replaceable() {
-            let d = if e.is_replaceable() { String::new() } else { e.d_tag().to_string() };
+            let d = if e.is_replaceable() {
+                String::new()
+            } else {
+                e.d_tag().to_string()
+            };
             self.repl.remove(&(e.pubkey, e.kind, d));
         }
         Some(e)
@@ -253,7 +292,10 @@ impl Store {
             // NIP-50: every word must match (as the index analyzes them: stemmed,
             // without stopwords); results in relevance order, not time order. The
             // rest of the filter still applies.
-            let rest = Filter { search: None, ..f.clone() };
+            let rest = Filter {
+                search: None,
+                ..f.clone()
+            };
             return self
                 .index
                 .search(q, 5000)
@@ -265,8 +307,18 @@ impl Store {
                 .cloned()
                 .collect();
         }
-        if let Some(ids) = f.ids.as_ref().filter(|ids| ids.iter().all(|i| i.len() == 64)) {
-            out = ids.iter().filter_map(|i| H32::from_hex(i)).filter_map(|i| self.ev.get(&i)).filter(|e| f.matches(e)).cloned().collect();
+        if let Some(ids) = f
+            .ids
+            .as_ref()
+            .filter(|ids| ids.iter().all(|i| i.len() == 64))
+        {
+            out = ids
+                .iter()
+                .filter_map(|i| H32::from_hex(i))
+                .filter_map(|i| self.ev.get(&i))
+                .filter(|e| f.matches(e))
+                .cloned()
+                .collect();
             out.sort_by_key(|e| std::cmp::Reverse(e.created_at));
             out.truncate(limit);
             return out;
@@ -310,12 +362,24 @@ impl Store {
     }
 
     /// Drop content of vanished authors and enforce the cache size cap.
-    pub fn evict(&mut self, own: &H32, r: &Retention, rank: impl Fn(&Store, &Event) -> f64) -> usize {
+    pub fn evict(
+        &mut self,
+        own: &H32,
+        r: &Retention,
+        rank: impl Fn(&Store, &Event) -> f64,
+    ) -> usize {
         let now = now();
-        let protected = |s: &Store, e: &Event| e.pubkey == *own || s.pinned.contains(&e.id) || is_metadata(e.kind);
+        let protected = |s: &Store, e: &Event| {
+            e.pubkey == *own || s.pinned.contains(&e.id) || is_metadata(e.kind)
+        };
         // past this node's own age limit, if it has one
         let dead: Vec<H32> = match r.max_age {
-            Some(age) => self.ev.values().filter(|e| !protected(self, e) && e.created_at + age < now).map(|e| e.id).collect(),
+            Some(age) => self
+                .ev
+                .values()
+                .filter(|e| !protected(self, e) && e.created_at + age < now)
+                .map(|e| e.id)
+                .collect(),
             None => vec![],
         };
         let mut n = dead.len();
@@ -326,9 +390,18 @@ impl Store {
         if self.ev.len() > r.max_events {
             let target = r.max_events - r.max_events / 10;
             // lowest-ranked first; ties by id, so every run agrees
-            let mut cands: Vec<(f64, H32)> = self.ev.values().filter(|e| !protected(self, e)).map(|e| (rank(self, e), e.id)).collect();
+            let mut cands: Vec<(f64, H32)> = self
+                .ev
+                .values()
+                .filter(|e| !protected(self, e))
+                .map(|e| (rank(self, e), e.id))
+                .collect();
             cands.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let victims: Vec<H32> = cands.into_iter().take(self.ev.len() - target).map(|x| x.1).collect();
+            let victims: Vec<H32> = cands
+                .into_iter()
+                .take(self.ev.len() - target)
+                .map(|x| x.1)
+                .collect();
             n += victims.len();
             for id in victims {
                 self.remove(&id);
@@ -340,7 +413,8 @@ impl Store {
         let ev = &self.ev;
         if self.last_seen.len() > 4 * ev.len() + 1024 {
             let alive: HashSet<H32> = ev.values().map(|e| e.pubkey).collect();
-            self.last_seen.retain(|pk, t| *t >= cutoff || alive.contains(pk));
+            self.last_seen
+                .retain(|pk, t| *t >= cutoff || alive.contains(pk));
         }
         self.pop.retain(|_, (s, t)| decayed(*s, *t, now) >= 0.05);
         n
@@ -364,12 +438,23 @@ impl Store {
         *p = ((decayed(p.0, p.1, now) as f32) + w, now);
     }
     pub fn popularity(&self, id: &H32) -> f64 {
-        self.pop.get(id).map(|(s, t)| decayed(*s, *t, now())).unwrap_or(0.0)
+        self.pop
+            .get(id)
+            .map(|(s, t)| decayed(*s, *t, now()))
+            .unwrap_or(0.0)
     }
     /// Events citing `id` with a `q` tag.
     pub fn cited_by(&self, id: &H32) -> usize {
         let h = id.hex();
-        self.refs.get(id).map(|v| v.iter().filter_map(|i| self.ev.get(i)).filter(|e| e.tags_named("q").any(|q| q == h)).count()).unwrap_or(0)
+        self.refs
+            .get(id)
+            .map(|v| {
+                v.iter()
+                    .filter_map(|i| self.ev.get(i))
+                    .filter(|e| e.tags_named("q").any(|q| q == h))
+                    .count()
+            })
+            .unwrap_or(0)
     }
     /// ln(1 + use + 2·citations): what eviction weighs against age.
     pub fn keep_score(&self, id: &H32) -> f64 {
@@ -378,7 +463,14 @@ impl Store {
     pub fn export_popularity(&self, max: usize) -> Vec<crate::pb::Popularity> {
         let mut v: Vec<(&H32, &(f32, u64))> = self.pop.iter().collect();
         v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
-        v.into_iter().take(max).map(|(id, (s, t))| crate::pb::Popularity { id: id.0.to_vec(), score: *s, at: *t }).collect()
+        v.into_iter()
+            .take(max)
+            .map(|(id, (s, t))| crate::pb::Popularity {
+                id: id.0.to_vec(),
+                score: *s,
+                at: *t,
+            })
+            .collect()
     }
     pub fn load_popularity(&mut self, entries: &[crate::pb::Popularity]) {
         for p in entries {
@@ -390,14 +482,24 @@ impl Store {
 
     /// Ranked full-text hits that are still cached.
     pub fn search(&self, query: &str, cap: usize) -> Vec<Hit> {
-        self.index.search(query, cap).into_iter().filter(|h| self.ev.contains_key(&h.id)).collect()
+        self.index
+            .search(query, cap)
+            .into_iter()
+            .filter(|h| self.ev.contains_key(&h.id))
+            .collect()
     }
 
     /// Record a removal in the log so replay does not resurrect evicted events.
     /// (Replacements and NIP-09 deletions replay correctly on their own.)
     fn tombstone(&mut self, id: &H32) {
         if let Some(w) = self.log.as_mut() {
-            let _ = crate::pb::write_delimited(w, &crate::pb::Event { id: id.0.to_vec(), ..Default::default() });
+            let _ = crate::pb::write_delimited(
+                w,
+                &crate::pb::Event {
+                    id: id.0.to_vec(),
+                    ..Default::default()
+                },
+            );
             self.log_lines += 1;
         }
     }
@@ -416,7 +518,9 @@ impl Store {
 
     /// Rewrite the log once it is mostly garbage (evicted/replaced events).
     pub fn compact_if_needed(&mut self, force_open: bool) -> std::io::Result<()> {
-        if self.log_lines > 2 * self.ev.len() + 10_000 || (force_open && self.log_lines > self.ev.len() * 3 / 2 + 100) {
+        if self.log_lines > 2 * self.ev.len() + 10_000
+            || (force_open && self.log_lines > self.ev.len() * 3 / 2 + 100)
+        {
             self.flush();
             self.log = None;
             let tmp = self.dir.join("events.pb.tmp");
@@ -457,7 +561,11 @@ mod tests {
         let root = me.sign(K_POST, vec![c.clone()], "root".into());
         let reply = other.sign_at(
             K_POST,
-            vec![c.clone(), vec!["e".into(), root.id.hex(), "".into(), "root".into()], vec!["e".into(), root.id.hex(), "".into(), "reply".into()]],
+            vec![
+                c.clone(),
+                vec!["e".into(), root.id.hex(), "".into(), "root".into()],
+                vec!["e".into(), root.id.hex(), "".into(), "reply".into()],
+            ],
             "reply".into(),
             now() - 7200,
         );
@@ -473,13 +581,19 @@ mod tests {
         let mut p2 = other.sign(K_PROFILE, vec![], "b".into());
         p2.created_at += 1; // signature not rechecked by store
         s.insert(p2);
-        assert_eq!(s.replaceable(&other.pubkey, K_PROFILE, "").unwrap().text(), "b");
+        assert_eq!(
+            s.replaceable(&other.pubkey, K_PROFILE, "").unwrap().text(),
+            "b"
+        );
 
         // an author going silent changes nothing: nodes forget by their own rules
         s.last_seen.insert(other.pubkey, 1);
         assert_eq!(s.evict(&me.pubkey, &keep(1000), Store::usage_rank), 0);
         // a node that forgets after an hour drops the old reply, never its own root
-        let hour = Retention { max_events: 1000, max_age: Some(3600) };
+        let hour = Retention {
+            max_events: 1000,
+            max_age: Some(3600),
+        };
         assert_eq!(s.evict(&me.pubkey, &hour, Store::usage_rank), 1);
         assert!(s.contains(&root.id) && !s.contains(&reply.id));
 
@@ -492,12 +606,17 @@ mod tests {
         drop(s);
         let s2 = Store::open(dir.clone(), HashSet::from([reply.id])).unwrap();
         assert!(s2.contains(&root.id) && s2.contains(&reply.id) && s2.pinned.contains(&reply.id));
-        assert_eq!(s2.replaceable(&other.pubkey, K_PROFILE, "").unwrap().text(), "b");
+        assert_eq!(
+            s2.replaceable(&other.pubkey, K_PROFILE, "").unwrap().text(),
+            "b"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
     fn tg(v: &[&[&str]]) -> Vec<Vec<String>> {
-        v.iter().map(|t| t.iter().map(|s| s.to_string()).collect()).collect()
+        v.iter()
+            .map(|t| t.iter().map(|s| s.to_string()).collect())
+            .collect()
     }
     /// Signed event with a chosen timestamp (the store does not re-verify signatures).
     fn at(k: &Keys, kind: u32, tags: Vec<Vec<String>>, content: &str, t: u64) -> Event {
@@ -507,7 +626,16 @@ mod tests {
         e
     }
     fn reply_to(k: &Keys, root: &Event, parent: &Event, t: u64) -> Event {
-        at(k, K_POST, tg(&[&["e", &root.id.hex(), "", "root"], &["e", &parent.id.hex(), "", "reply"]]), "r", t)
+        at(
+            k,
+            K_POST,
+            tg(&[
+                &["e", &root.id.hex(), "", "root"],
+                &["e", &parent.id.hex(), "", "reply"],
+            ]),
+            "r",
+            t,
+        )
     }
     fn open(name: &str) -> (Store, PathBuf) {
         let d = tmpdir(name);
@@ -518,18 +646,32 @@ mod tests {
     }
     /// Filters written as JSON literals, for readable tests (never on the wire).
     fn filter(v: serde_json::Value) -> Filter {
-        let strs = |x: &serde_json::Value| x.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect::<Vec<_>>());
+        let strs = |x: &serde_json::Value| {
+            x.as_array().map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect::<Vec<_>>()
+            })
+        };
         let mut f = Filter::default();
         for (k, x) in v.as_object().unwrap() {
             match k.as_str() {
                 "ids" => f.ids = strs(x),
                 "authors" => f.authors = strs(x),
-                "kinds" => f.kinds = x.as_array().map(|a| a.iter().filter_map(|n| n.as_u64().map(|n| n as u32)).collect()),
+                "kinds" => {
+                    f.kinds = x.as_array().map(|a| {
+                        a.iter()
+                            .filter_map(|n| n.as_u64().map(|n| n as u32))
+                            .collect()
+                    })
+                }
                 "since" => f.since = x.as_u64(),
                 "until" => f.until = x.as_u64(),
                 "limit" => f.limit = x.as_u64().map(|n| n as usize),
                 "search" => f.search = x.as_str().map(String::from),
-                t if t.starts_with('#') => f.tags.push((t[1..].to_string(), strs(x).unwrap_or_default())),
+                t if t.starts_with('#') => f
+                    .tags
+                    .push((t[1..].to_string(), strs(x).unwrap_or_default())),
                 _ => {}
             }
         }
@@ -547,10 +689,22 @@ mod tests {
         s.insert(post.clone());
         s.pin([post.id], true);
         // someone else cannot delete it
-        assert!(stored(s.insert(at(&b, K_DELETE, tg(&[&["e", &post.id.hex()]]), "", 101))));
+        assert!(stored(s.insert(at(
+            &b,
+            K_DELETE,
+            tg(&[&["e", &post.id.hex()]]),
+            "",
+            101
+        ))));
         assert!(s.contains(&post.id));
         // the author can, which also drops the pin
-        assert!(stored(s.insert(at(&a, K_DELETE, tg(&[&["e", &post.id.hex()]]), "", 102))));
+        assert!(stored(s.insert(at(
+            &a,
+            K_DELETE,
+            tg(&[&["e", &post.id.hex()]]),
+            "",
+            102
+        ))));
         assert!(!s.contains(&post.id) && !s.pinned.contains(&post.id));
         // and it cannot be re-inserted by gossip afterwards
         assert!(matches!(s.insert(post.clone()), Insert::Rejected(m) if m.contains("deleted")));
@@ -566,7 +720,10 @@ mod tests {
     fn ephemeral_events_are_not_stored() {
         let (mut s, dir) = open("ephemeral");
         let k = Keys::generate();
-        assert!(matches!(s.insert(k.sign(K_HEARTBEAT, vec![], String::new())), Insert::Rejected("ephemeral")));
+        assert!(matches!(
+            s.insert(k.sign(K_HEARTBEAT, vec![], String::new())),
+            Insert::Rejected("ephemeral")
+        ));
         assert_eq!(s.len(), 0);
         let _ = fs::remove_dir_all(dir);
     }
@@ -575,13 +732,32 @@ mod tests {
     fn parameterized_replaceable_keyed_by_d_tag() {
         let (mut s, dir) = open("prepl");
         let k = Keys::generate();
-        let r = |d: &str, score: &str, t| at(&k, K_RATING, tg(&[&["d", d], &["c", "m"], &["score", score]]), "", t);
+        let r = |d: &str, score: &str, t| {
+            at(
+                &k,
+                K_RATING,
+                tg(&[&["d", d], &["c", "m"], &["score", score]]),
+                "",
+                t,
+            )
+        };
         assert!(stored(s.insert(r("x", "1", 10))));
-        assert!(stored(s.insert(r("y", "2", 10))), "different d tag = different slot");
+        assert!(
+            stored(s.insert(r("y", "2", 10))),
+            "different d tag = different slot"
+        );
         assert!(stored(s.insert(r("x", "3", 20))));
-        assert!(matches!(s.insert(r("x", "4", 15)), Insert::Rejected(_)), "older version loses");
+        assert!(
+            matches!(s.insert(r("x", "4", 15)), Insert::Rejected(_)),
+            "older version loses"
+        );
         assert_eq!(s.len(), 2);
-        assert_eq!(s.replaceable(&k.pubkey, K_RATING, "x").unwrap().tag("score"), Some("3"));
+        assert_eq!(
+            s.replaceable(&k.pubkey, K_RATING, "x")
+                .unwrap()
+                .tag("score"),
+            Some("3")
+        );
         // the replaced version is gone from every index
         assert_eq!(q(&s, serde_json::json!({"#c": ["m"]})).len(), 2);
         assert_eq!(s.iter().count(), 2);
@@ -593,7 +769,13 @@ mod tests {
         let (mut s, dir) = open("query");
         let (a, b) = (Keys::generate(), Keys::generate());
         let root = at(&a, K_POST, tg(&[&["c", "m"]]), "root", 100);
-        let quote = at(&b, K_POST, tg(&[&["c", "bio"], &["q", &root.id.hex()]]), "quote", 105);
+        let quote = at(
+            &b,
+            K_POST,
+            tg(&[&["c", "bio"], &["q", &root.id.hex()]]),
+            "quote",
+            105,
+        );
         s.insert(root.clone());
         s.insert(quote.clone());
         let mut replies = vec![];
@@ -603,8 +785,14 @@ mod tests {
             replies.push(r);
         }
         // ids: exact, newest first, limited
-        let got = q(&s, serde_json::json!({"ids": [root.id.hex(), replies[4].id.hex()], "limit": 1}));
-        assert_eq!(got.iter().map(|e| e.id).collect::<Vec<_>>(), [replies[4].id]);
+        let got = q(
+            &s,
+            serde_json::json!({"ids": [root.id.hex(), replies[4].id.hex()], "limit": 1}),
+        );
+        assert_eq!(
+            got.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [replies[4].id]
+        );
         // ids match exactly: a prefix finds nothing
         assert!(q(&s, serde_json::json!({"ids": [&root.id.hex()[..12]]})).is_empty());
         // #e: referencing events (replies and quotes), no duplicates although replies tag root twice
@@ -613,14 +801,30 @@ mod tests {
         assert_eq!(refs[0].id, replies[4].id);
         assert_eq!(q(&s, serde_json::json!({"#q": [root.id.hex()]})).len(), 1);
         // a tag with a time window, and with a kind
-        assert_eq!(q(&s, serde_json::json!({"#e": [root.id.hex()], "since": 111, "until": 113})).len(), 3);
-        assert_eq!(q(&s, serde_json::json!({"#c": ["m"], "kinds": [11]}))[0].id, root.id);
-        assert_eq!(q(&s, serde_json::json!({"#c": ["m", "bio"], "limit": 2})).len(), 2);
+        assert_eq!(
+            q(
+                &s,
+                serde_json::json!({"#e": [root.id.hex()], "since": 111, "until": 113})
+            )
+            .len(),
+            3
+        );
+        assert_eq!(
+            q(&s, serde_json::json!({"#c": ["m"], "kinds": [11]}))[0].id,
+            root.id
+        );
+        assert_eq!(
+            q(&s, serde_json::json!({"#c": ["m", "bio"], "limit": 2})).len(),
+            2
+        );
         // time index
         let all = q(&s, serde_json::json!({}));
         assert_eq!(all.len(), 7);
         assert!(all.windows(2).all(|w| w[0].created_at >= w[1].created_at));
-        assert_eq!(q(&s, serde_json::json!({"authors": [a.pubkey.hex()]})).len(), 1);
+        assert_eq!(
+            q(&s, serde_json::json!({"authors": [a.pubkey.hex()]})).len(),
+            1
+        );
         assert!(q(&s, serde_json::json!({"limit": 0})).is_empty());
         assert_eq!(s.query(&Filter::default(), 3).len(), 3, "hard cap");
         let _ = fs::remove_dir_all(dir);
@@ -637,18 +841,40 @@ mod tests {
         for e in [&root, &r1, &r2, &r3] {
             s.insert(e.clone());
         }
-        assert_eq!(s.children(&root.id).iter().map(|e| e.id).collect::<Vec<_>>(), [r1.id], "r2/r3 tag root but are not its children");
+        assert_eq!(
+            s.children(&root.id)
+                .iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            [r1.id],
+            "r2/r3 tag root but are not its children"
+        );
         assert_eq!(s.children(&r1.id)[0].id, r2.id);
         assert_eq!(s.descendant_count(&root.id, 100), 3);
         assert_eq!(s.descendant_count(&root.id, 2), 2, "capped");
         assert_eq!(s.descendant_count(&r3.id, 100), 0);
         // ratings and deletions point at a message with `e` tags but are not replies
-        let rating = at(&k, K_RATING, tg(&[&["d", "x"], &["e", &root.id.hex()], &["p", &k.pubkey.hex()], &["score", "5"]]), "great", 5);
+        let rating = at(
+            &k,
+            K_RATING,
+            tg(&[
+                &["d", "x"],
+                &["e", &root.id.hex()],
+                &["p", &k.pubkey.hex()],
+                &["score", "5"],
+            ]),
+            "great",
+            5,
+        );
         s.insert(rating);
         assert_eq!(s.children(&root.id).len(), 1);
         assert_eq!(s.descendant_count(&root.id, 100), 3);
         s.remove(&r2.id);
-        assert_eq!(s.descendant_count(&root.id, 100), 1, "orphans are not reachable");
+        assert_eq!(
+            s.descendant_count(&root.id, 100),
+            1,
+            "orphans are not reachable"
+        );
         assert!(s.remove(&r2.id).is_none());
         let _ = fs::remove_dir_all(dir);
     }
@@ -664,7 +890,9 @@ mod tests {
             s.insert(e.clone());
         }
         s.pin([pinned.id], true);
-        let posts: Vec<Event> = (0..20).map(|i| at(&other, K_POST, tg(&[&["c", "m"]]), &format!("p{i}"), 10 + i)).collect();
+        let posts: Vec<Event> = (0..20)
+            .map(|i| at(&other, K_POST, tg(&[&["c", "m"]]), &format!("p{i}"), 10 + i))
+            .collect();
         for p in &posts {
             s.insert(p.clone());
         }
@@ -674,12 +902,18 @@ mod tests {
         assert_eq!(s.len(), 9, "trimmed to 90% of the cap");
         assert_eq!(n, 14);
         assert!(s.contains(&mine.id) && s.contains(&pinned.id) && s.contains(&profile.id));
-        assert!(s.contains(&posts[19].id) && !s.contains(&posts[0].id), "oldest go first");
+        assert!(
+            s.contains(&posts[19].id) && !s.contains(&posts[0].id),
+            "oldest go first"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
     fn keep(max_events: usize) -> Retention {
-        Retention { max_events, max_age: None }
+        Retention {
+            max_events,
+            max_age: None,
+        }
     }
 
     #[test]
@@ -718,14 +952,32 @@ mod tests {
     fn compaction_and_torn_tail() {
         let (mut s, dir) = open("compact");
         let (me, other) = (Keys::generate(), Keys::generate());
-        let keep: Vec<Event> = (0..20).map(|i| at(&me, K_POST, tg(&[&["c", "m"]]), &format!("k{i}"), 10 + i)).collect();
+        let keep: Vec<Event> = (0..20)
+            .map(|i| at(&me, K_POST, tg(&[&["c", "m"]]), &format!("k{i}"), 10 + i))
+            .collect();
         for e in &keep {
             s.insert(e.clone());
         }
         for i in 0..400 {
-            s.insert(at(&other, K_POST, tg(&[&["c", "m"]]), &format!("x{i}"), 100 + i));
+            s.insert(at(
+                &other,
+                K_POST,
+                tg(&[&["c", "m"]]),
+                &format!("x{i}"),
+                100 + i,
+            ));
         }
-        assert_eq!(s.evict(&me.pubkey, &Retention { max_events: 100_000, max_age: Some(3600) }, Store::usage_rank), 400);
+        assert_eq!(
+            s.evict(
+                &me.pubkey,
+                &Retention {
+                    max_events: 100_000,
+                    max_age: Some(3600)
+                },
+                Store::usage_rank
+            ),
+            400
+        );
         s.flush();
         let log = dir.join("events.pb");
         let before = fs::metadata(&log).unwrap().len();
@@ -738,7 +990,10 @@ mod tests {
         assert_eq!(s.len(), 20);
         assert!(keep.iter().all(|e| s.contains(&e.id)));
         let after = fs::metadata(&log).unwrap().len();
-        assert!(after * 5 < before, "log was compacted on open: {before} -> {after}");
+        assert!(
+            after * 5 < before,
+            "log was compacted on open: {before} -> {after}"
+        );
         assert!(!dir.join("events.pb.tmp").exists());
         drop(s);
         // the compacted log reloads to the same state
@@ -758,7 +1013,10 @@ mod tests {
         assert!((s.popularity(&a.id) - 4.0).abs() < 1e-3);
         s.bump(&H32([7; 32]), 5.0); // unknown events are ignored
         assert_eq!(s.popularity(&H32([7; 32])), 0.0);
-        assert!((decayed(4.0, 0, POP_HALF_LIFE) - 2.0).abs() < 1e-9, "halves every half-life");
+        assert!(
+            (decayed(4.0, 0, POP_HALF_LIFE) - 2.0).abs() < 1e-9,
+            "halves every half-life"
+        );
         let exported = s.export_popularity(10);
         assert_eq!(exported.len(), 1);
         let (mut s2, dir2) = open("pop2");
@@ -766,7 +1024,13 @@ mod tests {
         s2.load_popularity(&exported);
         assert!((s2.popularity(&a.id) - 4.0).abs() < 1e-3);
         // citations: q tags only (replies don't count)
-        let cite = at(&k, K_POST, tg(&[&["c", "m"], &["q", &a.id.hex()]]), "cites a", now());
+        let cite = at(
+            &k,
+            K_POST,
+            tg(&[&["c", "m"], &["q", &a.id.hex()]]),
+            "cites a",
+            now(),
+        );
         let reply = reply_to(&k, &a, &a, now());
         s.insert(cite);
         s.insert(reply);
@@ -781,8 +1045,20 @@ mod tests {
         let (mut s, dir) = open("strategy");
         let (me, a, b) = (Keys::generate(), Keys::generate(), Keys::generate());
         let t = now();
-        let from_a: Vec<Event> = (0..6).map(|i| at(&a, K_POST, tg(&[&["c", "m"]]), &format!("a{i}"), t - 100 + i)).collect();
-        let from_b: Vec<Event> = (0..6).map(|i| at(&b, K_POST, tg(&[&["c", "m"]]), &format!("b{i}"), t - 50 + i)).collect();
+        let from_a: Vec<Event> = (0..6)
+            .map(|i| {
+                at(
+                    &a,
+                    K_POST,
+                    tg(&[&["c", "m"]]),
+                    &format!("a{i}"),
+                    t - 100 + i,
+                )
+            })
+            .collect();
+        let from_b: Vec<Event> = (0..6)
+            .map(|i| at(&b, K_POST, tg(&[&["c", "m"]]), &format!("b{i}"), t - 50 + i))
+            .collect();
         for e in from_a.iter().chain(&from_b) {
             s.insert(e.clone());
         }
@@ -800,15 +1076,37 @@ mod tests {
         let (mut s, dir) = open("pressure");
         let (me, other) = (Keys::generate(), Keys::generate());
         let t = now();
-        let old_cited = at(&other, K_POST, tg(&[&["c", "m"]]), "old but cited", t - 86400);
+        let old_cited = at(
+            &other,
+            K_POST,
+            tg(&[&["c", "m"]]),
+            "old but cited",
+            t - 86400,
+        );
         s.insert(old_cited.clone());
-        let posts: Vec<Event> = (0..15).map(|i| at(&other, K_POST, tg(&[&["c", "m"]]), &format!("p{i}"), t - 3600 + i)).collect();
+        let posts: Vec<Event> = (0..15)
+            .map(|i| {
+                at(
+                    &other,
+                    K_POST,
+                    tg(&[&["c", "m"]]),
+                    &format!("p{i}"),
+                    t - 3600 + i,
+                )
+            })
+            .collect();
         for p in &posts {
             s.insert(p.clone());
         }
         let hot = posts[0].clone();
         for _ in 0..3 {
-            s.insert(at(&other, K_POST, tg(&[&["c", "x"], &["q", &old_cited.id.hex()]]), &format!("cite {}", s.len()), t));
+            s.insert(at(
+                &other,
+                K_POST,
+                tg(&[&["c", "x"], &["q", &old_cited.id.hex()]]),
+                &format!("cite {}", s.len()),
+                t,
+            ));
         }
         s.bump(&hot.id, 50.0);
         s.evict(&me.pubkey, &keep(10), Store::usage_rank);
@@ -822,18 +1120,38 @@ mod tests {
     fn nip50_queries_use_the_index() {
         let (mut s, dir) = open("nip50");
         let k = Keys::generate();
-        let a = at(&k, K_POST, tg(&[&["c", "bio"], &["title", "CRISPR screen"]]), "off-target effects", 10);
+        let a = at(
+            &k,
+            K_POST,
+            tg(&[&["c", "bio"], &["title", "CRISPR screen"]]),
+            "off-target effects",
+            10,
+        );
         let b = at(&k, K_POST, tg(&[&["c", "bio2"]]), "crispr reply", 20);
         let c = at(&k, K_POST, tg(&[&["c", "chem"]]), "crispr reagents", 30);
         for e in [&a, &b, &c] {
             s.insert(e.clone());
         }
         let ids = |v: serde_json::Value| q(&s, v).iter().map(|e| e.id).collect::<Vec<_>>();
-        assert_eq!(ids(serde_json::json!({"search": "crispr", "#c": ["bio"], "kinds": [11]})), [a.id]);
+        assert_eq!(
+            ids(serde_json::json!({"search": "crispr", "#c": ["bio"], "kinds": [11]})),
+            [a.id]
+        );
         assert_eq!(ids(serde_json::json!({"search": "crispr"})).len(), 3);
-        assert_eq!(ids(serde_json::json!({"search": "crispr effects"})), [a.id], "all tokens must match");
-        assert_eq!(ids(serde_json::json!({"search": "crispr", "limit": 1})).len(), 1);
-        assert_eq!(ids(serde_json::json!({"search": "crispr"}))[0], a.id, "relevance order: title match first");
+        assert_eq!(
+            ids(serde_json::json!({"search": "crispr effects"})),
+            [a.id],
+            "all tokens must match"
+        );
+        assert_eq!(
+            ids(serde_json::json!({"search": "crispr", "limit": 1})).len(),
+            1
+        );
+        assert_eq!(
+            ids(serde_json::json!({"search": "crispr"}))[0],
+            a.id,
+            "relevance order: title match first"
+        );
         s.remove(&a.id);
         assert!(q(&s, serde_json::json!({"search": "effects"})).is_empty());
         let _ = fs::remove_dir_all(dir);

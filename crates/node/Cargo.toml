@@ -17,6 +17,7 @@ ipfs = ["dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 embed = ["dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 
 [dependencies]
+parking_lot = "0.12.5"
 sametra-proto.workspace = true
 sametra-transport.workspace = true
 sametra-mcp.workspace = true
@@ -46,3 +47,6 @@ rcgen = "0.14"
 [[bin]]
 name = "sametra"
 path = "src/main.rs"
+
+[lints]
+workspace = true

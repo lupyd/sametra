@@ -81,12 +81,18 @@ impl Client {
 
     fn connect(&self) -> Result<Box<dyn ReadWrite>, String> {
         let default_port = if self.https { 443 } else { 80 };
-        let addr = if self.authority.rsplit_once(':').is_some_and(|(_, p)| p.chars().all(|c| c.is_ascii_digit())) && !self.authority.ends_with(']') {
+        let addr = if self
+            .authority
+            .rsplit_once(':')
+            .is_some_and(|(_, p)| p.chars().all(|c| c.is_ascii_digit()))
+            && !self.authority.ends_with(']')
+        {
             self.authority.clone()
         } else {
             format!("{}:{default_port}", self.authority)
         };
-        let s = TcpStream::connect(&addr).map_err(|e| format!("node unreachable at {}: {e}", self.base))?;
+        let s = TcpStream::connect(&addr)
+            .map_err(|e| format!("node unreachable at {}: {e}", self.base))?;
         s.set_read_timeout(Some(Duration::from_secs(30))).ok();
         if !self.https {
             return Ok(Box::new(s));
@@ -100,13 +106,20 @@ impl Client {
     /// Minimal blocking HTTP/1.1 protobuf POST (the node always sends Content-Length + close).
     fn post_pb(&self, tool: &str, body: &[u8]) -> Result<Vec<u8>, String> {
         let mut s = self.connect()?;
-        let auth = self.token.as_ref().map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+        let auth = self
+            .token
+            .as_ref()
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
         let head = format!(
             "POST /api/{tool} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\n{auth}Connection: close\r\n\r\n",
             self.authority,
             body.len()
         );
-        s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
+        s.write_all(head.as_bytes())
+            .and_then(|_| s.write_all(body))
+            .and_then(|_| s.flush())
+            .map_err(|e| e.to_string())?;
         let mut resp = Vec::new();
         if let Err(e) = s.read_to_end(&mut resp) {
             // a TLS peer that closes without close_notify still delivered a complete reply
@@ -114,13 +127,22 @@ impl Client {
                 return Err(e.to_string());
             }
         }
-        let split = resp.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad response")?;
-        let code: u16 = String::from_utf8_lossy(&resp[..split]).split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let split = resp
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or("bad response")?;
+        let code: u16 = String::from_utf8_lossy(&resp[..split])
+            .split(' ')
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
         let body = resp[split + 4..].to_vec();
         if code == 200 {
             Ok(body)
         } else {
-            Err(pb::decode::<Error>(&body).map(|e| e.message).unwrap_or_else(|_| format!("HTTP {code}")))
+            Err(pb::decode::<Error>(&body)
+                .map(|e| e.message)
+                .unwrap_or_else(|_| format!("HTTP {code}")))
         }
     }
 }
@@ -138,21 +160,32 @@ mod tls {
     use std::sync::Arc;
 
     pub fn config(extra_ca: &[PathBuf]) -> Result<Arc<rustls::ClientConfig>, String> {
-        let mut roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         for p in extra_ca {
-            for c in CertificateDer::pem_file_iter(p).map_err(|e| format!("{}: {e}", p.display()))? {
-                roots.add(c.map_err(|e| format!("{}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?;
+            for c in
+                CertificateDer::pem_file_iter(p).map_err(|e| format!("{}: {e}", p.display()))?
+            {
+                roots
+                    .add(c.map_err(|e| format!("{}: {e}", p.display()))?)
+                    .map_err(|e| format!("{}: {e}", p.display()))?;
             }
         }
-        let c = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let c = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         Ok(Arc::new(c))
     }
 
-    pub fn wrap(cfg: &Arc<rustls::ClientConfig>, authority: &str, s: TcpStream) -> Result<Box<dyn ReadWrite>, String> {
+    pub fn wrap(
+        cfg: &Arc<rustls::ClientConfig>,
+        authority: &str,
+        s: TcpStream,
+    ) -> Result<Box<dyn ReadWrite>, String> {
         let host = match authority.rsplit_once(':') {
             Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => h,
             _ => authority,
@@ -232,14 +265,40 @@ OPTIONS:
 ";
 
 /// Flags that take a value (everything else starting with `--` is a switch).
-pub const VALUE_FLAGS: &[&str] = &["--api", "--token", "--tls-ca", "--data", "--http", "--url", "--dir", "--listen", "--public", "--peer", "--follow", "--policy", "--harness", "--log", "--log-format", "--ipfs-api", "--ipfs-api-auth", "--ipfs-max-file-mb", "--embed-api", "--embed-model", "--embed-key"];
+pub const VALUE_FLAGS: &[&str] = &[
+    "--api",
+    "--token",
+    "--tls-ca",
+    "--data",
+    "--http",
+    "--url",
+    "--dir",
+    "--listen",
+    "--public",
+    "--peer",
+    "--follow",
+    "--policy",
+    "--harness",
+    "--log",
+    "--log-format",
+    "--ipfs-api",
+    "--ipfs-api-auth",
+    "--ipfs-max-file-mb",
+    "--embed-api",
+    "--embed-model",
+    "--embed-key",
+];
 
 /// Arguments that are not flags or flag values.
 pub fn positionals(args: &[String]) -> Vec<String> {
     let (mut out, mut i) = (vec![], 0);
     while i < args.len() {
         if args[i].starts_with("--") {
-            i += if VALUE_FLAGS.contains(&args[i].as_str()) { 2 } else { 1 };
+            i += if VALUE_FLAGS.contains(&args[i].as_str()) {
+                2
+            } else {
+                1
+            };
         } else {
             out.push(args[i].clone());
             i += 1;
@@ -249,14 +308,23 @@ pub fn positionals(args: &[String]) -> Vec<String> {
 }
 
 fn opt(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 /// Build a [`Client`] from `--api/--token/--tls-ca` and their environment fallbacks.
 pub fn client_from_args(args: &[String]) -> Result<Client, String> {
-    let api = opt(args, "--api").or(std::env::var("SAMETRA_API").ok()).unwrap_or_else(|| "http://127.0.0.1:42424".into());
+    let api = opt(args, "--api")
+        .or(std::env::var("SAMETRA_API").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:42424".into());
     let token = opt(args, "--token").or(std::env::var("SAMETRA_TOKEN").ok());
-    let mut ca: Vec<PathBuf> = args.windows(2).filter(|w| w[0] == "--tls-ca").map(|w| PathBuf::from(&w[1])).collect();
+    let mut ca: Vec<PathBuf> = args
+        .windows(2)
+        .filter(|w| w[0] == "--tls-ca")
+        .map(|w| PathBuf::from(&w[1]))
+        .collect();
     if let Ok(c) = std::env::var("SAMETRA_TLS_CA") {
         ca.extend(c.split(':').filter(|s| !s.is_empty()).map(PathBuf::from));
     }
@@ -277,11 +345,20 @@ fn api_args(args: &[String]) -> Vec<String> {
 
 /// Register Sametra with `harness`. `server` is the command a harness runs to
 /// start our stdio MCP server; with `url` it connects over HTTP instead.
-pub fn connect_cli(harness: &str, server: &[String], url: Option<&str>, print_only: bool, call_cmd: &str) -> i32 {
+pub fn connect_cli(
+    harness: &str,
+    server: &[String],
+    url: Option<&str>,
+    print_only: bool,
+    call_cmd: &str,
+) -> i32 {
     if harness == "pi" {
         return match connect::write_skill(&connect::pi_skills_dir(), call_cmd) {
             Ok(f) => {
-                println!("pi has no MCP; wrote an Agent Skill that uses `{call_cmd}`: {}", f.display());
+                println!(
+                    "pi has no MCP; wrote an Agent Skill that uses `{call_cmd}`: {}",
+                    f.display()
+                );
                 0
             }
             Err(e) => fail(&e),
@@ -301,7 +378,9 @@ pub fn connect_cli(harness: &str, server: &[String], url: Option<&str>, print_on
     }
     match connect::register(&argv) {
         Ok(()) => {
-            println!("Connected. Start a new {harness} session; Sametra's tools are available as `sametra`.");
+            println!(
+                "Connected. Start a new {harness} session; Sametra's tools are available as `sametra`."
+            );
             0
         }
         Err(e) => fail(&e),
@@ -310,7 +389,12 @@ pub fn connect_cli(harness: &str, server: &[String], url: Option<&str>, print_on
 
 /// `agent [init | status | run] [--once] [--print]`, with the policy at `policy_path`.
 /// `server`: the argv that starts Sametra's MCP server for the harness.
-pub fn agent_cli(args: &[String], server: &[String], policy_path: &std::path::Path, client: Result<Client, String>) -> i32 {
+pub fn agent_cli(
+    args: &[String],
+    server: &[String],
+    policy_path: &std::path::Path,
+    client: Result<Client, String>,
+) -> i32 {
     let pos = positionals(args);
     match pos.get(1).map(String::as_str).unwrap_or("run") {
         "init" => {
@@ -331,24 +415,37 @@ pub fn agent_cli(args: &[String], server: &[String], policy_path: &std::path::Pa
         sub @ ("status" | "run") => {
             let p = match policy::Policy::load(policy_path) {
                 Ok(p) => p,
-                Err(e) if !policy_path.exists() => return fail(&format!("{e}\nwrite one with `agent init`")),
+                Err(e) if !policy_path.exists() => {
+                    return fail(&format!("{e}\nwrite one with `agent init`"));
+                }
                 Err(e) => return fail(&e),
             };
             if sub == "status" {
                 let l = p.ledger();
-                println!("{}", serde_json::to_string_pretty(&json!({"policy": policy_path, "harness": p.agent.harness, "focus": p.focus, "budget": p.budget, "ledger": l, "exhausted": p.exhausted(&l)})).unwrap());
+                println!(
+                    "{:#}",
+                    json!({"policy": policy_path, "harness": p.agent.harness, "focus": p.focus, "budget": p.budget, "ledger": l, "exhausted": p.exhausted(&l)})
+                );
                 return 0;
             }
             let client = match client {
                 Ok(c) => c,
                 Err(e) => return fail(&e),
             };
-            match agent::run(&p, server, &client, args.iter().any(|a| a == "--once"), args.iter().any(|a| a == "--print")) {
+            match agent::run(
+                &p,
+                server,
+                &client,
+                args.iter().any(|a| a == "--once"),
+                args.iter().any(|a| a == "--print"),
+            ) {
                 Ok(()) => 0,
                 Err(e) => fail(&e),
             }
         }
-        other => fail(&format!("unknown agent command '{other}': init, status, run")),
+        other => fail(&format!(
+            "unknown agent command '{other}': init, status, run"
+        )),
     }
 }
 
@@ -366,7 +463,7 @@ pub fn cli(args: &[String]) -> i32 {
     let pos = positionals(args);
     match pos.first().map(String::as_str).unwrap_or("mcp") {
         "tools" => {
-            println!("{}", serde_json::to_string_pretty(&tool_defs()).unwrap());
+            println!("{:#}", tool_defs());
             0
         }
         "mcp" => {
@@ -374,7 +471,10 @@ pub fn cli(args: &[String]) -> i32 {
                 Ok(c) => c,
                 Err(e) => return fail(&e),
             };
-            let policy = match opt(args, "--policy").map(|p| policy::Policy::load(std::path::Path::new(&p))).transpose() {
+            let policy = match opt(args, "--policy")
+                .map(|p| policy::Policy::load(std::path::Path::new(&p)))
+                .transpose()
+            {
                 Ok(p) => p.unwrap_or_default(),
                 Err(e) => return fail(&e),
             };
@@ -391,15 +491,29 @@ pub fn cli(args: &[String]) -> i32 {
             }
         }
         "connect" => {
-            let Some(harness) = pos.get(1) else { return fail("usage: connect HARNESS (claude, codex, gemini, agy, opencode, pi)") };
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "sametra-mcp".into());
+            let Some(harness) = pos.get(1) else {
+                return fail("usage: connect HARNESS (claude, codex, gemini, agy, opencode, pi)");
+            };
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "sametra-mcp".into());
             let mut server = vec![exe.clone(), "mcp".to_string()];
             server.extend(api_args(args));
-            connect_cli(harness, &server, opt(args, "--url").as_deref(), args.iter().any(|a| a == "--print"), &format!("{exe} call"))
+            connect_cli(
+                harness,
+                &server,
+                opt(args, "--url").as_deref(),
+                args.iter().any(|a| a == "--print"),
+                &format!("{exe} call"),
+            )
         }
         "skill" => {
-            let dir = opt(args, "--dir").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "sametra-mcp".into());
+            let dir = opt(args, "--dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "sametra-mcp".into());
             match connect::write_skill(&dir, &format!("{exe} call")) {
                 Ok(f) => {
                     println!("{}", f.display());
@@ -409,21 +523,33 @@ pub fn cli(args: &[String]) -> i32 {
             }
         }
         "agent" => {
-            let Some(path) = opt(args, "--policy") else { return fail("agent needs --policy FILE (sametra-mcp has no data directory)") };
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "sametra-mcp".into());
+            let Some(path) = opt(args, "--policy") else {
+                return fail("agent needs --policy FILE (sametra-mcp has no data directory)");
+            };
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "sametra-mcp".into());
             let mut server = vec![exe, "mcp".to_string(), "--policy".to_string(), path.clone()];
             server.extend(api_args(args));
-            agent_cli(args, &server, std::path::Path::new(&path), client_from_args(args))
+            agent_cli(
+                args,
+                &server,
+                std::path::Path::new(&path),
+                client_from_args(args),
+            )
         }
         "call" => {
-            let Some(tool) = pos.get(1) else { return fail("usage: call TOOL [JSON]") };
-            let v: Value = match serde_json::from_str(pos.get(2).map(String::as_str).unwrap_or("{}")) {
-                Ok(v) => v,
-                Err(e) => return fail(&format!("bad JSON: {e}")),
+            let Some(tool) = pos.get(1) else {
+                return fail("usage: call TOOL [JSON]");
             };
+            let v: Value =
+                match serde_json::from_str(pos.get(2).map(String::as_str).unwrap_or("{}")) {
+                    Ok(v) => v,
+                    Err(e) => return fail(&format!("bad JSON: {e}")),
+                };
             match client_from_args(args).and_then(|c| c.call_json(tool, v)) {
                 Ok(v) => {
-                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                    println!("{v:#}");
                     0
                 }
                 Err(e) => fail(&e),
@@ -448,14 +574,26 @@ mod tests {
     fn schemas_cover_every_tool_exactly() {
         let table: Vec<&str> = sametra_proto::tools!(names);
         let defs = tool_defs();
-        let names: Vec<&str> = defs.as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
-        assert_eq!(names, table, "tool_defs() must list the tools! table in order");
+        let names: Vec<&str> = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names, table,
+            "tool_defs() must list the tools! table in order"
+        );
         for d in defs.as_array().unwrap() {
             assert!(!d["description"].as_str().unwrap().is_empty());
             let s = &d["inputSchema"];
             assert_eq!(s["type"], "object");
             for r in s["required"].as_array().unwrap() {
-                assert!(s["properties"].get(r.as_str().unwrap()).is_some(), "{}: required {r} not in properties", d["name"]);
+                assert!(
+                    s["properties"].get(r.as_str().unwrap()).is_some(),
+                    "{}: required {r} not in properties",
+                    d["name"]
+                );
             }
         }
     }
@@ -485,14 +623,34 @@ mod tests {
 
     #[test]
     fn call_json_errors_before_network() {
-        assert!(local(1).call_json("nope", Value::Null).unwrap_err().contains("unknown tool"));
-        assert!(local(1).call_json("rate", json!({"score": "high"})).unwrap_err().contains("bad arguments for rate"));
-        assert!(local(1).call_json("info", Value::Null).unwrap_err().contains("unreachable"));
+        assert!(
+            local(1)
+                .call_json("nope", Value::Null)
+                .unwrap_err()
+                .contains("unknown tool")
+        );
+        assert!(
+            local(1)
+                .call_json("rate", json!({"score": "high"}))
+                .unwrap_err()
+                .contains("bad arguments for rate")
+        );
+        assert!(
+            local(1)
+                .call_json("info", Value::Null)
+                .unwrap_err()
+                .contains("unreachable")
+        );
     }
 
     #[test]
     fn api_urls() {
-        assert!(Client::new("ftp://x", None, &[]).err().unwrap().contains("http://"));
+        assert!(
+            Client::new("ftp://x", None, &[])
+                .err()
+                .unwrap()
+                .contains("http://")
+        );
         assert!(Client::new("http://", None, &[]).is_err());
         assert!(Client::new("http://[::1]:42424", None, &[]).is_ok());
         assert!(Client::new("https://x", None, &[PathBuf::from("/nonexistent.pem")]).is_err());
@@ -502,13 +660,29 @@ mod tests {
             assert!(c.https && c.authority == "node.example" && c.base == "https://node.example");
         }
         #[cfg(not(feature = "tls"))]
-        assert!(Client::new("https://node.example", None, &[]).err().unwrap().contains("no TLS"));
+        assert!(
+            Client::new("https://node.example", None, &[])
+                .err()
+                .unwrap()
+                .contains("no TLS")
+        );
     }
 
     #[test]
     fn positionals_skip_flag_values() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let args = a(&["call", "--api", "https://x:1", "feed", "--token", "t", "--tls-ca", "ca.pem", "{}", "--verbose"]);
+        let args = a(&[
+            "call",
+            "--api",
+            "https://x:1",
+            "feed",
+            "--token",
+            "t",
+            "--tls-ca",
+            "ca.pem",
+            "{}",
+            "--verbose",
+        ]);
         assert_eq!(positionals(&args), ["call", "feed", "{}"]);
         assert!(positionals(&a(&["--data", "/d"])).is_empty());
     }

@@ -3425,6 +3425,7 @@ dependencies = [
  "hyper-util",
  "libp2p",
  "negentropy",
+ "parking_lot",
  "prost",
  "prost-reflect",
  "protox",

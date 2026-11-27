@@ -56,9 +56,16 @@ pub fn acceptor(cert: &Path, key: &Path) -> Result<TlsAcceptor, String> {
     Ok(TlsAcceptor::from(Arc::new(c)))
 }
 
-pub async fn connect(cfg: &Arc<ClientConfig>, host: &str, tcp: TcpStream) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+pub async fn connect(
+    cfg: &Arc<ClientConfig>,
+    host: &str,
+    tcp: TcpStream,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
     let name = ServerName::try_from(host.to_string()).map_err(|e| format!("{host}: {e}"))?;
-    TlsConnector::from(cfg.clone()).connect(name, tcp).await.map_err(|e| format!("TLS with {host}: {e}"))
+    TlsConnector::from(cfg.clone())
+        .connect(name, tcp)
+        .await
+        .map_err(|e| format!("TLS with {host}: {e}"))
 }
 
 #[cfg(test)]
@@ -68,13 +75,21 @@ mod tests {
     #[test]
     fn bad_files_are_reported() {
         let missing = PathBuf::from("/nonexistent/ca.pem");
-        assert!(client_config(std::slice::from_ref(&missing)).unwrap_err().contains("ca.pem"));
+        assert!(
+            client_config(std::slice::from_ref(&missing))
+                .unwrap_err()
+                .contains("ca.pem")
+        );
         assert!(acceptor(&missing, &missing).is_err());
         let dir = std::env::temp_dir().join(format!("sametra-tls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let empty = dir.join("empty.pem");
         std::fs::write(&empty, "not a certificate").unwrap();
-        assert!(client_config(std::slice::from_ref(&empty)).unwrap_err().contains("no PEM"));
+        assert!(
+            client_config(std::slice::from_ref(&empty))
+                .unwrap_err()
+                .contains("no PEM")
+        );
         assert!(client_config(&[]).is_ok(), "bundled roots alone");
     }
 }

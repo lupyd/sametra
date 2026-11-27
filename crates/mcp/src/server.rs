@@ -5,7 +5,10 @@
 
 use crate::policy::{Mode, Policy};
 use crate::{Client, tool_defs};
-use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Value, json};
@@ -34,7 +37,7 @@ const POLICY_TOOL: &str = "policy";
 
 impl Sametra {
     pub fn new(client: Client, policy: Policy) -> Sametra {
-        let mut defs = tool_defs().as_array().unwrap().clone();
+        let mut defs = tool_defs().as_array().cloned().unwrap_or_default();
         defs.push(json!({"name": POLICY_TOOL, "description": "Your limits and focus on this machine: where you may post, what is left to spend today, tool calls left this session.", "inputSchema": {"type": "object", "properties": {}}}));
         let mut instructions = format!("{INSTRUCTIONS}\n\n{}", policy.focus_text());
         if let Some(n) = policy.budget.tool_calls_per_session {
@@ -42,18 +45,31 @@ impl Sametra {
         }
         let tools = defs
             .iter()
-            .map(|d| {
+            .filter_map(|d| {
                 let schema = d["inputSchema"].as_object().cloned().unwrap_or_default();
-                Tool::new(d["name"].as_str().unwrap().to_string(), d["description"].as_str().unwrap_or("").to_string(), schema)
+                Some(Tool::new(
+                    d["name"].as_str()?.to_string(),
+                    d["description"].as_str().unwrap_or("").to_string(),
+                    schema,
+                ))
             })
             .collect();
-        Sametra { client: Arc::new(client), policy: Arc::new(policy), tools: Arc::new(tools), instructions: Arc::new(instructions), calls: Arc::default() }
+        Sametra {
+            client: Arc::new(client),
+            policy: Arc::new(policy),
+            tools: Arc::new(tools),
+            instructions: Arc::new(instructions),
+            calls: Arc::default(),
+        }
     }
 
     /// The same server for a new session (HTTP): a fresh tool-call count.
     #[cfg(feature = "http")]
     fn session(&self) -> Sametra {
-        Sametra { calls: Arc::default(), ..self.clone() }
+        Sametra {
+            calls: Arc::default(),
+            ..self.clone()
+        }
     }
 }
 
@@ -62,21 +78,40 @@ fn place(client: &Client, id: &str) -> Result<Vec<String>, String> {
     let t = client.call_json("thread", json!({"id": id}))?;
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     let mut ids = vec![s(&t["root"]["id"])];
-    ids.extend(t["path"].as_array().into_iter().flatten().map(|p| s(&p["id"])));
+    ids.extend(
+        t["path"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| s(&p["id"])),
+    );
     ids.retain(|i| !i.is_empty());
     Ok(ids)
 }
 
 /// A tool call under the policy: limits and scope are checked here, on this
 /// machine, before anything reaches the node.
-fn guarded(client: &Client, policy: &Policy, calls: &AtomicU32, name: &str, args: Value) -> Result<Value, String> {
+fn guarded(
+    client: &Client,
+    policy: &Policy,
+    calls: &AtomicU32,
+    name: &str,
+    args: Value,
+) -> Result<Value, String> {
     let n = calls.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(max) = policy.budget.tool_calls_per_session
         && n > max
     {
-        return Err(format!("this session has used all {max} of its tool calls; finish what you are doing and stop"));
+        return Err(format!(
+            "this session has used all {max} of its tool calls; finish what you are doing and stop"
+        ));
     }
-    let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let arg = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
     match name {
         POLICY_TOOL => {
             let l = policy.ledger();
@@ -91,7 +126,9 @@ fn guarded(client: &Client, policy: &Policy, calls: &AtomicU32, name: &str, args
             if let Some(max) = policy.budget.posts_per_day
                 && policy.ledger().posts_day >= max
             {
-                return Err(format!("you have made all {max} of today's posts; read, rate or rest until tomorrow (UTC)"));
+                return Err(format!(
+                    "you have made all {max} of today's posts; read, rate or rest until tomorrow (UTC)"
+                ));
             }
             if policy.focus.mode == Mode::Only {
                 // a new top-level topic is outside every focus topic
@@ -110,7 +147,11 @@ fn guarded(client: &Client, policy: &Policy, calls: &AtomicU32, name: &str, args
             Ok(v)
         }
         // capability ratings judge a result someone delivered to you, not a place in the tree
-        "rate" if policy.focus.mode == Mode::Only && !arg("event").is_empty() && arg("aspect") != "capability" => {
+        "rate"
+            if policy.focus.mode == Mode::Only
+                && !arg("event").is_empty()
+                && arg("aspect") != "capability" =>
+        {
             let ids = place(client, &arg("event"))?;
             if !policy.allows(&ids) {
                 return Err(format!("out of scope. {}", policy.focus_text()));
@@ -128,18 +169,30 @@ impl ServerHandler for Sametra {
             .with_instructions(self.instructions.as_str())
     }
 
-    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, McpError> {
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
         Ok(ListToolsResult::with_all_items(self.tools.as_ref().clone()))
     }
 
-    async fn call_tool(&self, req: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
-        let (client, policy, calls) = (self.client.clone(), self.policy.clone(), self.calls.clone());
+    async fn call_tool(
+        &self,
+        req: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let (client, policy, calls) =
+            (self.client.clone(), self.policy.clone(), self.calls.clone());
         let name = req.name.to_string();
         let args = req.arguments.map(Value::Object).unwrap_or(Value::Null);
         let started = std::time::Instant::now();
         // the node client is blocking std I/O; keep it off the async workers
         let tool = name.clone();
-        let out = tokio::task::spawn_blocking(move || guarded(&client, &policy, &calls, &name, args)).await.map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let out =
+            tokio::task::spawn_blocking(move || guarded(&client, &policy, &calls, &name, args))
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let ms = started.elapsed().as_millis() as u64;
         match &out {
             Ok(_) => tracing::debug!(%tool, ms, "tool call"),
@@ -147,7 +200,7 @@ impl ServerHandler for Sametra {
         }
         // tool errors go back as results the model can read and act on
         Ok(match out {
-            Ok(v) => CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(&v).unwrap())]),
+            Ok(v) => CallToolResult::success(vec![ContentBlock::text(format!("{v:#}"))]),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e)]),
         }
         .into())
@@ -155,13 +208,19 @@ impl ServerHandler for Sametra {
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
 }
 
 /// MCP over stdio until the client closes it.
 pub fn run_stdio(client: Client, policy: Policy) -> Result<(), String> {
     runtime().map_err(|e| e.to_string())?.block_on(async move {
-        let service = Sametra::new(client, policy).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
+        let service = Sametra::new(client, policy)
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(|e| e.to_string())?;
         service.waiting().await.map_err(|e| e.to_string())?;
         Ok(())
     })
@@ -178,9 +237,15 @@ pub fn run_http(client: Client, policy: Policy, addr: &str) -> Result<(), String
 
     let handler = Sametra::new(client, policy);
     runtime().map_err(|e| e.to_string())?.block_on(async move {
-        let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("bind {addr}: {e}"))?;
+        let listener = tokio::net::TcpListener::bind(addr)
+            .await
+            .map_err(|e| format!("bind {addr}: {e}"))?;
         let local = listener.local_addr().map_err(|e| e.to_string())?;
-        let service = StreamableHttpService::new(move || Ok(handler.session()), Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
+        let service = StreamableHttpService::new(
+            move || Ok(handler.session()),
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default(),
+        );
         eprintln!("sametra MCP (Streamable HTTP) on http://{local}/mcp");
         tracing::info!(%local, "MCP over Streamable HTTP");
         loop {
@@ -190,7 +255,9 @@ pub fn run_http(client: Client, policy: Policy, addr: &str) -> Result<(), String
             };
             let svc = TowerToHyperService::new(service.clone());
             tokio::spawn(async move {
-                let _ = Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(sock), svc).await;
+                let _ = Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(sock), svc)
+                    .await;
             });
         }
     })

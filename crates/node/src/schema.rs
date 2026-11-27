@@ -23,7 +23,11 @@ impl FileResolver for Source {
         (path == Path::new(NAME)).then(|| NAME.to_string())
     }
     fn open_file(&self, name: &str) -> Result<File, protox::Error> {
-        if name == NAME { File::from_source(NAME, &self.0) } else { Err(protox::Error::file_not_found(name)) }
+        if name == NAME {
+            File::from_source(NAME, &self.0)
+        } else {
+            Err(protox::Error::file_not_found(name))
+        }
     }
 }
 
@@ -47,19 +51,23 @@ pub fn compile(source: &str, message: &str) -> Result<Vec<u8>, String> {
 /// The input message's descriptor from a capability's FileDescriptorSet.
 pub fn descriptor(set: &[u8], message: &str) -> Result<MessageDescriptor, String> {
     let pool = DescriptorPool::decode(set).map_err(|e| format!("bad input descriptor: {e}"))?;
-    pool.get_message_by_name(message.trim_start_matches('.')).ok_or_else(|| format!("input_proto declares no message '{message}'"))
+    pool.get_message_by_name(message.trim_start_matches('.'))
+        .ok_or_else(|| format!("input_proto declares no message '{message}'"))
 }
 
 /// Is `input` a valid encoding of the message?
 pub fn check(set: &[u8], message: &str, input: &[u8]) -> Result<(), String> {
-    DynamicMessage::decode(descriptor(set, message)?, input).map(|_| ()).map_err(|e| format!("input is not a valid {message}: {e}"))
+    DynamicMessage::decode(descriptor(set, message)?, input)
+        .map(|_| ())
+        .map_err(|e| format!("input is not a valid {message}: {e}"))
 }
 
 /// Edge conversion: protobuf JSON -> the encoded message.
 pub fn from_json(set: &[u8], message: &str, json: &str) -> Result<Vec<u8>, String> {
     let d = descriptor(set, message)?;
     let mut de = serde_json::Deserializer::from_str(json);
-    let m = DynamicMessage::deserialize(d, &mut de).map_err(|e| format!("input_json is not a valid {message}: {e}"))?;
+    let m = DynamicMessage::deserialize(d, &mut de)
+        .map_err(|e| format!("input_json is not a valid {message}: {e}"))?;
     de.end().map_err(|e| format!("input_json: {e}"))?;
     Ok(m.encode_to_vec())
 }
@@ -72,7 +80,10 @@ pub fn to_json(set: &[u8], message: &str, bytes: &[u8]) -> Result<String, String
 
 /// The media type naming a message, for event content.
 pub fn media_type(message: &str) -> String {
-    format!("application/x-protobuf; message={}", message.trim_start_matches('.'))
+    format!(
+        "application/x-protobuf; message={}",
+        message.trim_start_matches('.')
+    )
 }
 
 #[cfg(test)]
@@ -89,22 +100,46 @@ mod tests {
     #[test]
     fn compile_check_and_convert() {
         let set = compile(SRC, "lab.Sample").unwrap();
-        let bytes = from_json(&set, "lab.Sample", r#"{"id": "s1", "massMg": 2.5, "assays": ["ms"], "taken": "2026-11-24T10:00:00Z"}"#).unwrap();
+        let bytes = from_json(
+            &set,
+            "lab.Sample",
+            r#"{"id": "s1", "massMg": 2.5, "assays": ["ms"], "taken": "2026-11-24T10:00:00Z"}"#,
+        )
+        .unwrap();
         assert!(check(&set, "lab.Sample", &bytes).is_ok());
-        let back: serde_json::Value = serde_json::from_str(&to_json(&set, "lab.Sample", &bytes).unwrap()).unwrap();
+        let back: serde_json::Value =
+            serde_json::from_str(&to_json(&set, "lab.Sample", &bytes).unwrap()).unwrap();
         assert_eq!(back["massMg"], 2.5);
         assert_eq!(back["taken"], "2026-11-24T10:00:00Z");
         // wrong shapes are refused, at the edge and on the wire
-        assert!(from_json(&set, "lab.Sample", r#"{"massMg": "heavy"}"#).unwrap_err().contains("not a valid lab.Sample"));
+        assert!(
+            from_json(&set, "lab.Sample", r#"{"massMg": "heavy"}"#)
+                .unwrap_err()
+                .contains("not a valid lab.Sample")
+        );
         assert!(from_json(&set, "lab.Sample", r#"{"nope": 1}"#).is_err());
-        assert!(check(&set, "lab.Sample", &[0x12, 0x05]).is_err(), "truncated field");
-        assert_eq!(media_type(".lab.Sample"), "application/x-protobuf; message=lab.Sample");
+        assert!(
+            check(&set, "lab.Sample", &[0x12, 0x05]).is_err(),
+            "truncated field"
+        );
+        assert_eq!(
+            media_type(".lab.Sample"),
+            "application/x-protobuf; message=lab.Sample"
+        );
     }
 
     #[test]
     fn bad_sources_say_why() {
-        assert!(compile("syntax = \"proto3\"; message A { strin x = 1; }", "A").unwrap_err().starts_with("input_proto:"));
-        assert!(compile(SRC, "lab.Missing").unwrap_err().contains("no message 'lab.Missing'"));
+        assert!(
+            compile("syntax = \"proto3\"; message A { strin x = 1; }", "A")
+                .unwrap_err()
+                .starts_with("input_proto:")
+        );
+        assert!(
+            compile(SRC, "lab.Missing")
+                .unwrap_err()
+                .contains("no message 'lab.Missing'")
+        );
         assert!(compile("syntax = \"proto3\"; import \"other.proto\";", "A").is_err());
         assert!(compile(&"/".repeat(MAX_SOURCE + 1), "A").is_err());
     }

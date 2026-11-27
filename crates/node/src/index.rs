@@ -10,13 +10,18 @@
 //! otherwise miss them.
 
 use crate::event::*;
+use parking_lot::Mutex;
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
-use tantivy::schema::{Field, IndexRecordOption, STORED, Schema, TextFieldIndexing, TextOptions, Value};
-use tantivy::tokenizer::{Language, LowerCaser, RemoveLongFilter, SimpleTokenizer, Stemmer, StopWordFilter, TextAnalyzer, TokenStream};
+use tantivy::schema::{
+    Field, IndexRecordOption, STORED, Schema, TextFieldIndexing, TextOptions, Value,
+};
+use tantivy::tokenizer::{
+    Language, LowerCaser, RemoveLongFilter, SimpleTokenizer, Stemmer, StopWordFilter, TextAnalyzer,
+    TokenStream,
+};
 use tantivy::{IndexReader, IndexWriter, TantivyDocument, Term};
 
 /// Kinds worth searching.
@@ -34,7 +39,9 @@ fn analyzer() -> TextAnalyzer {
     TextAnalyzer::builder(SimpleTokenizer::default())
         .filter(RemoveLongFilter::limit(40))
         .filter(LowerCaser)
-        .filter(StopWordFilter::new(Language::English).expect("English stopwords"))
+        .filter(
+            StopWordFilter::new(Language::English).unwrap_or_else(|| StopWordFilter::remove([])),
+        )
         .filter(Stemmer::new(Language::English))
         .build()
 }
@@ -43,7 +50,7 @@ fn analyzer() -> TextAnalyzer {
 /// stopwords), each once, in order.
 pub fn analyze(text: &str) -> Vec<String> {
     static A: std::sync::OnceLock<Mutex<TextAnalyzer>> = std::sync::OnceLock::new();
-    let mut a = A.get_or_init(|| Mutex::new(analyzer())).lock().unwrap();
+    let mut a = A.get_or_init(|| Mutex::new(analyzer())).lock();
     let mut ts = a.token_stream(text);
     let mut out: Vec<String> = Vec::new();
     while ts.advance() {
@@ -76,20 +83,20 @@ pub struct Index {
     any: QueryParser,
     every: QueryParser,
     f_id: Field,
+    f_title: Field,
+    f_body: Field,
     analyzer: Mutex<TextAnalyzer>,
     ids: HashSet<H32>,
     dirty: AtomicBool,
 }
 
-impl Default for Index {
-    fn default() -> Index {
-        Index::new()
-    }
-}
-
 impl Index {
-    pub fn new() -> Index {
-        let text = TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer(TOKENIZER).set_index_option(IndexRecordOption::WithFreqsAndPositions));
+    pub fn new() -> tantivy::Result<Index> {
+        let text = TextOptions::default().set_indexing_options(
+            TextFieldIndexing::default()
+                .set_tokenizer(TOKENIZER)
+                .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+        );
         let mut sb = Schema::builder();
         let f_id = sb.add_bytes_field("id", STORED | tantivy::schema::INDEXED);
         let f_title = sb.add_text_field("title", text.clone());
@@ -97,14 +104,25 @@ impl Index {
         let index = tantivy::Index::create_in_ram(sb.build());
         let analyzer = analyzer();
         index.tokenizers().register(TOKENIZER, analyzer.clone());
-        let writer = index.writer_with_num_threads(1, WRITER_BYTES).expect("index writer");
-        let reader = index.reader().expect("index reader");
+        let writer = index.writer_with_num_threads(1, WRITER_BYTES)?;
+        let reader = index.reader()?;
         let mut any = QueryParser::for_index(&index, vec![f_title, f_body]);
         any.set_field_boost(f_title, 2.0);
         let mut every = QueryParser::for_index(&index, vec![f_title, f_body]);
         every.set_field_boost(f_title, 2.0);
         every.set_conjunction_by_default();
-        Index { writer: Mutex::new(writer), reader, any, every, f_id, analyzer: Mutex::new(analyzer), ids: HashSet::new(), dirty: AtomicBool::new(false) }
+        Ok(Index {
+            writer: Mutex::new(writer),
+            reader,
+            any,
+            every,
+            f_id,
+            f_title,
+            f_body,
+            analyzer: Mutex::new(analyzer),
+            ids: HashSet::new(),
+            dirty: AtomicBool::new(false),
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -118,9 +136,16 @@ impl Index {
         if !indexed(e.kind) || !self.ids.insert(e.id) {
             return;
         }
-        let schema = self.reader.searcher().schema().clone();
-        let (f_title, f_body) = (schema.get_field("title").unwrap(), schema.get_field("body").unwrap());
-        let titles: Vec<&str> = e.tags.iter().filter(|t| t.len() >= 2 && matches!(t[0].as_str(), "title" | "name" | "d" | "alt" | "t" | "need")).map(|t| t[1].as_str()).collect();
+        let (f_title, f_body) = (self.f_title, self.f_body);
+        let titles: Vec<&str> = e
+            .tags
+            .iter()
+            .filter(|t| {
+                t.len() >= 2
+                    && matches!(t[0].as_str(), "title" | "name" | "d" | "alt" | "t" | "need")
+            })
+            .map(|t| t[1].as_str())
+            .collect();
         let mut body = e.searchable_text();
         if body.len() > MAX_TEXT {
             let mut cut = MAX_TEXT;
@@ -133,7 +158,7 @@ impl Index {
         doc.add_bytes(self.f_id, &e.id.0[..]);
         doc.add_text(f_title, titles.join(" "));
         doc.add_text(f_body, body);
-        if let Err(err) = self.writer.lock().unwrap().add_document(doc) {
+        if let Err(err) = self.writer.lock().add_document(doc) {
             tracing::warn!(error = %err, "indexing failed");
         }
         self.dirty.store(true, Ordering::Relaxed);
@@ -141,7 +166,9 @@ impl Index {
 
     pub fn remove(&mut self, id: &H32) {
         if self.ids.remove(id) {
-            self.writer.lock().unwrap().delete_term(Term::from_field_bytes(self.f_id, &id.0));
+            self.writer
+                .lock()
+                .delete_term(Term::from_field_bytes(self.f_id, &id.0));
             self.dirty.store(true, Ordering::Relaxed);
         }
     }
@@ -149,7 +176,11 @@ impl Index {
     /// Make recent adds and removals searchable (cheap when there are none).
     pub fn commit(&self) {
         if self.dirty.swap(false, Ordering::Relaxed) {
-            let r = self.writer.lock().unwrap().commit().and_then(|_| self.reader.reload());
+            let r = self
+                .writer
+                .lock()
+                .commit()
+                .and_then(|_| self.reader.reload());
             if let Err(err) = r {
                 tracing::warn!(error = %err, "committing the search index failed");
             }
@@ -161,7 +192,7 @@ impl Index {
     pub fn search(&self, query: &str, cap: usize) -> Vec<Hit> {
         // nothing left after stopwords: no results (rather than everything)
         let has_terms = {
-            let mut a = self.analyzer.lock().unwrap();
+            let mut a = self.analyzer.lock();
             let mut ts = a.token_stream(query);
             ts.advance()
         };
@@ -184,10 +215,26 @@ impl Index {
                 .collect()
         };
         let mut seen = HashSet::new();
-        let mut hits: Vec<Hit> = run(&self.every, cap).into_iter().filter(|(_, id)| seen.insert(*id)).map(|(score, id)| Hit { id, score, all: true }).collect();
+        let mut hits: Vec<Hit> = run(&self.every, cap)
+            .into_iter()
+            .filter(|(_, id)| seen.insert(*id))
+            .map(|(score, id)| Hit {
+                id,
+                score,
+                all: true,
+            })
+            .collect();
         if hits.len() < cap {
             let rest = run(&self.any, cap);
-            hits.extend(rest.into_iter().filter(|(_, id)| seen.insert(*id)).map(|(score, id)| Hit { id, score, all: false }));
+            hits.extend(
+                rest.into_iter()
+                    .filter(|(_, id)| seen.insert(*id))
+                    .map(|(score, id)| Hit {
+                        id,
+                        score,
+                        all: false,
+                    }),
+            );
             hits.truncate(cap);
         }
         hits
@@ -199,15 +246,27 @@ mod tests {
     use super::*;
 
     fn post(k: &Keys, title: &str, body: &str) -> Event {
-        k.sign(K_POST, vec![vec!["title".into(), title.into()]], body.into())
+        k.sign(
+            K_POST,
+            vec![vec!["title".into(), title.into()]],
+            body.into(),
+        )
     }
 
     #[test]
     fn ranks_full_matches_and_titles_first() {
         let k = Keys::generate();
-        let mut ix = Index::new();
-        let a = post(&k, "Marker X in cohort B", "We measured marker X with mass spectrometry.");
-        let b = post(&k, "Cohort notes", "marker levels were normal; spectrometry pending");
+        let mut ix = Index::new().unwrap();
+        let a = post(
+            &k,
+            "Marker X in cohort B",
+            "We measured marker X with mass spectrometry.",
+        );
+        let b = post(
+            &k,
+            "Cohort notes",
+            "marker levels were normal; spectrometry pending",
+        );
         let c = post(&k, "Unrelated", "cohort cohort cohort");
         let d = post(&k, "Spectrometry basics", "an introduction");
         for e in [&a, &b, &c, &d] {
@@ -219,7 +278,10 @@ mod tests {
         assert_eq!(h.iter().filter(|x| x.all).count(), 2);
         assert_eq!(h[0].id, a.id, "a title match outranks a body-only match");
         assert_eq!(h[1].id, b.id);
-        assert!(h[2..].iter().all(|x| !x.all) && h.iter().any(|x| x.id == d.id), "partial matches follow");
+        assert!(
+            h[2..].iter().all(|x| !x.all) && h.iter().any(|x| x.id == d.id),
+            "partial matches follow"
+        );
         assert!(!h.iter().any(|x| x.id == c.id));
         assert!(ix.search("the of", 10).is_empty(), "stopwords only");
         assert!(ix.search("zebrafish", 10).is_empty());
@@ -229,21 +291,49 @@ mod tests {
     #[test]
     fn stems_and_odd_queries() {
         let k = Keys::generate();
-        let mut ix = Index::new();
-        let a = post(&k, "Measuring proteins", "we measured protein folding rates");
+        let mut ix = Index::new().unwrap();
+        let a = post(
+            &k,
+            "Measuring proteins",
+            "we measured protein folding rates",
+        );
         ix.add(&a);
-        assert_eq!(ix.search("measure protein", 5)[0].id, a.id, "stemming: measuring, measured, measure");
-        assert!(ix.search("folding)(: \"rates", 5).iter().any(|h| h.id == a.id), "query syntax errors are forgiven");
+        assert_eq!(
+            ix.search("measure protein", 5)[0].id,
+            a.id,
+            "stemming: measuring, measured, measure"
+        );
+        assert!(
+            ix.search("folding)(: \"rates", 5)
+                .iter()
+                .any(|h| h.id == a.id),
+            "query syntax errors are forgiven"
+        );
     }
 
     #[test]
     fn only_searchable_kinds_and_removal() {
         let k = Keys::generate();
-        let mut ix = Index::new();
-        ix.add(&k.sign(K_RATING, vec![vec!["d".into(), "marker".into()]], "marker".into()));
+        let mut ix = Index::new().unwrap();
+        ix.add(&k.sign(
+            K_RATING,
+            vec![vec!["d".into(), "marker".into()]],
+            "marker".into(),
+        ));
         assert!(ix.is_empty());
-        let cap = k.sign(K_CAPABILITY, vec![vec!["d".into(), "ms".into()], vec!["t".into(), "proteomics".into()]], r#"{"name":"Mass spec"}"#.into());
-        let file = k.sign(K_FILE, vec![vec!["alt".into(), "tumour biology.csv".into()]], "cohort counts".into());
+        let cap = k.sign(
+            K_CAPABILITY,
+            vec![
+                vec!["d".into(), "ms".into()],
+                vec!["t".into(), "proteomics".into()],
+            ],
+            r#"{"name":"Mass spec"}"#.into(),
+        );
+        let file = k.sign(
+            K_FILE,
+            vec![vec!["alt".into(), "tumour biology.csv".into()]],
+            "cohort counts".into(),
+        );
         ix.add(&cap);
         ix.add(&file);
         assert_eq!(ix.search("proteomics", 5)[0].id, cap.id);
@@ -257,8 +347,10 @@ mod tests {
     #[test]
     fn many_documents_and_removals() {
         let k = Keys::generate();
-        let mut ix = Index::new();
-        let evs: Vec<Event> = (0..3000).map(|i| post(&k, &format!("t{i}"), "common words here")).collect();
+        let mut ix = Index::new().unwrap();
+        let evs: Vec<Event> = (0..3000)
+            .map(|i| post(&k, &format!("t{i}"), "common words here"))
+            .collect();
         for e in &evs {
             ix.add(e);
         }

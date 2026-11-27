@@ -19,7 +19,10 @@ pub const QUIET: &str = "connexa::task::swarm=off";
 pub const DEFAULT: &str = "warn,sametra=info,sametra_node=info,sametra_mcp=info,sametra_transport=info,sametra_proto=info,connexa::task::swarm=off";
 
 fn opt(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 /// The filter to use, and where it came from (for error messages).
@@ -31,7 +34,14 @@ fn filter_spec(args: &[String]) -> (String, &'static str) {
         if let Ok(f) = std::env::var(var)
             && !f.trim().is_empty()
         {
-            return (f, if var == "RUST_LOG" { "$RUST_LOG" } else { "$SAMETRA_LOG" });
+            return (
+                f,
+                if var == "RUST_LOG" {
+                    "$RUST_LOG"
+                } else {
+                    "$SAMETRA_LOG"
+                },
+            );
         }
     }
     (DEFAULT.to_string(), "default")
@@ -42,8 +52,14 @@ fn filter_spec(args: &[String]) -> (String, &'static str) {
 fn expand(spec: &str) -> String {
     let s = spec.trim();
     if matches!(s, "trace" | "debug" | "info" | "warn" | "error") {
-        let deps = if matches!(s, "error") { "error" } else { "warn" };
-        format!("{deps},sametra={s},sametra_node={s},sametra_mcp={s},sametra_transport={s},sametra_proto={s},{QUIET}")
+        let deps = if matches!(s, "error") {
+            "error"
+        } else {
+            "warn"
+        };
+        format!(
+            "{deps},sametra={s},sametra_node={s},sametra_mcp={s},sametra_transport={s},sametra_proto={s},{QUIET}"
+        )
     } else {
         s.to_string()
     }
@@ -57,9 +73,13 @@ pub fn json(args: &[String]) -> bool {
 /// Install the subscriber. Safe to call more than once (later calls do nothing).
 pub fn init(args: &[String]) -> Result<(), String> {
     let (spec, from) = filter_spec(args);
-    let filter = EnvFilter::try_new(expand(&spec)).map_err(|e| format!("{from}: bad log filter '{spec}': {e}"))?;
+    let filter = EnvFilter::try_new(expand(&spec))
+        .map_err(|e| format!("{from}: bad log filter '{spec}': {e}"))?;
     let ansi = std::io::stderr().is_terminal();
-    let b = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(ansi);
+    let b = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(ansi);
     let r = match opt(args, "--log-format").as_deref().unwrap_or("compact") {
         "compact" => b.compact().try_init(),
         "pretty" => b.pretty().try_init(),
@@ -77,7 +97,10 @@ mod tests {
 
     #[test]
     fn filters() {
-        assert_eq!(expand("debug"), "warn,sametra=debug,sametra_node=debug,sametra_mcp=debug,sametra_transport=debug,sametra_proto=debug,connexa::task::swarm=off");
+        assert_eq!(
+            expand("debug"),
+            "warn,sametra=debug,sametra_node=debug,sametra_mcp=debug,sametra_transport=debug,sametra_proto=debug,connexa::task::swarm=off"
+        );
         assert!(expand("error").starts_with("error,sametra=error"));
         assert_eq!(expand("off"), "off");
         assert_eq!(expand("warn,sametra_node=trace"), "warn,sametra_node=trace");

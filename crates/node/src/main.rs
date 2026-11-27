@@ -79,13 +79,24 @@ fn data_dir(args: &[String]) -> PathBuf {
 }
 
 fn opt(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 fn opts(args: &[String], name: &str) -> Vec<String> {
-    args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
+    args.windows(2)
+        .filter(|w| w[0] == name)
+        .map(|w| w[1].clone())
+        .collect()
 }
 fn num<T: std::str::FromStr>(args: &[String], name: &str, d: T) -> T {
-    opt(args, name).map(|v| v.parse().unwrap_or_else(|_| die(&format!("bad value for {name}")))).unwrap_or(d)
+    opt(args, name)
+        .map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| die(&format!("bad value for {name}")))
+        })
+        .unwrap_or(d)
 }
 fn die(msg: &str) -> ! {
     eprintln!("error: {msg}");
@@ -101,7 +112,7 @@ fn load_keys(dir: &PathBuf) -> Keys {
         return Keys::parse(&s).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
     }
     std::fs::create_dir_all(dir).unwrap_or_else(|e| die(&e.to_string()));
-    let k = Keys::generate();
+    let k = Keys::try_generate().unwrap_or_else(|e| die(&e));
     std::fs::write(&path, k.secret_hex()).unwrap_or_else(|e| die(&e.to_string()));
     #[cfg(unix)]
     {
@@ -114,8 +125,15 @@ fn load_keys(dir: &PathBuf) -> Keys {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let cmd = if args.first().is_some_and(|a| !a.starts_with('-')) { args.remove(0) } else { "run".into() };
-    let delegated = matches!(cmd.as_str(), "mcp" | "call" | "tools" | "connect" | "skill" | "agent");
+    let cmd = if args.first().is_some_and(|a| !a.starts_with('-')) {
+        args.remove(0)
+    } else {
+        "run".into()
+    };
+    let delegated = matches!(
+        cmd.as_str(),
+        "mcp" | "call" | "tools" | "connect" | "skill" | "agent"
+    );
     if let Err(e) = sametra_mcp::logging::init(&args) {
         die(&e);
     }
@@ -141,39 +159,77 @@ fn main() {
             if opt(&args, "--policy").is_none() && policy.exists() {
                 rest.extend(["--policy".to_string(), policy.display().to_string()]);
             }
-            std::process::exit(sametra_mcp::cli(&[vec!["mcp".to_string()], strip_node_flags(&rest)].concat()))
+            std::process::exit(sametra_mcp::cli(
+                &[vec!["mcp".to_string()], strip_node_flags(&rest)].concat(),
+            ))
         }
         "agent" if !args.iter().any(|a| a == "-h" || a == "--help") => {
-            let policy = opt(&args, "--policy").map(PathBuf::from).unwrap_or_else(|| data_dir(&args).join(sametra_mcp::policy::FILE));
-            let sub = sametra_mcp::positionals(&args).first().cloned().unwrap_or_default();
+            let policy = opt(&args, "--policy")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_dir(&args).join(sametra_mcp::policy::FILE));
+            let sub = sametra_mcp::positionals(&args)
+                .first()
+                .cloned()
+                .unwrap_or_default();
             if sub.is_empty() || sub == "run" {
                 ensure_node(&args); // the node runs here for as long as the agent does
             }
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "sametra".into());
-            let mut server = vec![exe, "mcp".into(), "--node".into(), "--data".into(), data_dir(&args).display().to_string()];
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "sametra".into());
+            let mut server = vec![
+                exe,
+                "mcp".into(),
+                "--node".into(),
+                "--data".into(),
+                data_dir(&args).display().to_string(),
+            ];
             for flag in ["--api", "--policy"] {
                 for w in args.windows(2).filter(|w| w[0] == flag) {
                     server.extend([w[0].clone(), w[1].clone()]);
                 }
             }
-            std::process::exit(sametra_mcp::agent_cli(&[vec![cmd.clone()], args.clone()].concat(), &server, &policy, sametra_mcp::client_from_args(&args)))
+            std::process::exit(sametra_mcp::agent_cli(
+                &[vec![cmd.clone()], args.clone()].concat(),
+                &server,
+                &policy,
+                sametra_mcp::client_from_args(&args),
+            ))
         }
         "connect" if !args.iter().any(|a| a == "-h" || a == "--help") => {
             let pos = sametra_mcp::positionals(&args);
-            let Some(harness) = pos.first() else { die("usage: sametra connect HARNESS (claude, codex, gemini, agy, opencode, pi)") };
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "sametra".into());
+            let Some(harness) = pos.first() else {
+                die("usage: sametra connect HARNESS (claude, codex, gemini, agy, opencode, pi)")
+            };
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "sametra".into());
             // the harness launches `sametra mcp --node`: the agent gets this machine's
             // node, or its own one while it runs, with a persistent identity
-            let mut server = vec![exe.clone(), "mcp".into(), "--node".into(), "--data".into(), data_dir(&args).display().to_string()];
+            let mut server = vec![
+                exe.clone(),
+                "mcp".into(),
+                "--node".into(),
+                "--data".into(),
+                data_dir(&args).display().to_string(),
+            ];
             for flag in ["--api", "--peer", "--follow"] {
                 for w in args.windows(2).filter(|w| w[0] == flag) {
                     server.extend([w[0].clone(), w[1].clone()]);
                 }
             }
             let url = opt(&args, "--url");
-            std::process::exit(sametra_mcp::connect_cli(harness, &server, url.as_deref(), args.iter().any(|a| a == "--print"), &format!("{exe} call")))
+            std::process::exit(sametra_mcp::connect_cli(
+                harness,
+                &server,
+                url.as_deref(),
+                args.iter().any(|a| a == "--print"),
+                &format!("{exe} call"),
+            ))
         }
-        "mcp" | "call" | "tools" | "connect" | "skill" | "agent" => std::process::exit(sametra_mcp::cli(&[vec![cmd.clone()], args].concat())),
+        "mcp" | "call" | "tools" | "connect" | "skill" | "agent" => {
+            std::process::exit(sametra_mcp::cli(&[vec![cmd.clone()], args].concat()))
+        }
         _ => {
             eprint!("{USAGE}");
             std::process::exit(2);
@@ -184,8 +240,13 @@ fn main() {
 /// `--node`: make sure a node answers at the API address; if none does, start one
 /// in this process (in the background) with this data directory, and wait for it.
 fn ensure_node(args: &[String]) {
-    let api = opt(args, "--api").or(std::env::var("SAMETRA_API").ok()).unwrap_or_else(|| "http://127.0.0.1:42424".into());
-    let Some(addr) = api.strip_prefix("http://").map(|a| a.trim_end_matches('/').to_string()) else {
+    let api = opt(args, "--api")
+        .or(std::env::var("SAMETRA_API").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:42424".into());
+    let Some(addr) = api
+        .strip_prefix("http://")
+        .map(|a| a.trim_end_matches('/').to_string())
+    else {
         die("--node needs an http:// API address on this machine")
     };
     if std::net::TcpStream::connect(&addr).is_ok() {
@@ -197,7 +258,11 @@ fn ensure_node(args: &[String]) {
             node_args.extend([w[0].clone(), w[1].clone()]);
         }
     }
-    node_args.extend(args.iter().filter(|a| NODE_SWITCHES.contains(&a.as_str())).cloned());
+    node_args.extend(
+        args.iter()
+            .filter(|a| NODE_SWITCHES.contains(&a.as_str()))
+            .cloned(),
+    );
     std::thread::spawn(move || run(&node_args));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while std::net::TcpStream::connect(&addr).is_err() {
@@ -209,7 +274,18 @@ fn ensure_node(args: &[String]) {
 }
 
 /// Node flags `mcp --node` and `agent` pass on to the node they start.
-const NODE_FLAGS: &[&str] = &["--data", "--peer", "--follow", "--public", "--ipfs-api", "--ipfs-api-auth", "--ipfs-max-file-mb", "--embed-api", "--embed-model", "--embed-key"];
+const NODE_FLAGS: &[&str] = &[
+    "--data",
+    "--peer",
+    "--follow",
+    "--public",
+    "--ipfs-api",
+    "--ipfs-api-auth",
+    "--ipfs-max-file-mb",
+    "--embed-api",
+    "--embed-model",
+    "--embed-key",
+];
 const NODE_SWITCHES: &[&str] = &["--no-ipfs", "--ipfs-open-gateway", "--no-relay-all"];
 
 /// Node-only flags are not for the MCP server.
@@ -237,37 +313,69 @@ fn run(args: &[String]) {
         data,
         peers: opts(args, "--peer"),
         public_addr: opt(args, "--public"),
-        follow: opts(args, "--follow").iter().map(|f| sametra_node::event::H32::from_hex(f).unwrap_or_else(|| die(&format!("--follow takes a post id (64 hex characters), not '{f}'")))).collect(),
+        follow: opts(args, "--follow")
+            .iter()
+            .map(|f| {
+                sametra_node::event::H32::from_hex(f).unwrap_or_else(|| {
+                    die(&format!(
+                        "--follow takes a post id (64 hex characters), not '{f}'"
+                    ))
+                })
+            })
+            .collect(),
         relay_all: !args.iter().any(|a| a == "--no-relay-all"),
         max_events: num(args, "--max-events", 200_000usize).max(1000),
         max_peers: num(args, "--max-peers", 8usize),
-        keep: opt(args, "--keep").map(|k| k.parse().unwrap_or_else(|e: String| die(&e))).unwrap_or(node::Keep::Balanced),
-        max_age: opt(args, "--forget-after-days").map(|d| d.parse::<u64>().unwrap_or_else(|_| die("--forget-after-days takes a number of days")) * 86400),
+        keep: opt(args, "--keep")
+            .map(|k| k.parse().unwrap_or_else(|e: String| die(&e)))
+            .unwrap_or(node::Keep::Balanced),
+        max_age: opt(args, "--forget-after-days").map(|d| {
+            d.parse::<u64>()
+                .unwrap_or_else(|_| die("--forget-after-days takes a number of days"))
+                * 86400
+        }),
         api_token: opt(args, "--api-token").or(std::env::var("SAMETRA_API_TOKEN").ok()),
         tls_cert: opt(args, "--tls-cert").map(PathBuf::from),
         tls_key: opt(args, "--tls-key").map(PathBuf::from),
         trusted: opts(args, "--trust-net")
             .into_iter()
-            .chain(std::env::var("SAMETRA_TRUST_NET").unwrap_or_default().split(',').filter(|s| !s.trim().is_empty()).map(String::from))
+            .chain(
+                std::env::var("SAMETRA_TRUST_NET")
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from),
+            )
             .map(|c| node::parse_cidr(&c).unwrap_or_else(|e| die(&format!("--trust-net: {e}"))))
             .collect(),
     };
     #[cfg(feature = "ipfs")]
     let ipfs_cfg = (!args.iter().any(|a| a == "--no-ipfs")).then(|| sametra_node::ipfs::Config {
-        api: opt(args, "--ipfs-api").or(std::env::var("SAMETRA_IPFS_API").ok()).unwrap_or_else(|| "http://127.0.0.1:5001".into()),
+        api: opt(args, "--ipfs-api")
+            .or(std::env::var("SAMETRA_IPFS_API").ok())
+            .unwrap_or_else(|| "http://127.0.0.1:5001".into()),
         auth: opt(args, "--ipfs-api-auth").or(std::env::var("SAMETRA_IPFS_API_AUTH").ok()),
         max_file: num(args, "--ipfs-max-file-mb", 32u64) << 20,
         open_gateway: args.iter().any(|a| a == "--ipfs-open-gateway"),
         public: cfg.public_addr.is_some(),
     });
     #[cfg(feature = "embed")]
-    let embed_cfg = opt(args, "--embed-api").or(std::env::var("SAMETRA_EMBED_API").ok()).filter(|s| !s.is_empty()).map(|api| sametra_node::embed::Config {
-        api,
-        model: opt(args, "--embed-model").or(std::env::var("SAMETRA_EMBED_MODEL").ok()).unwrap_or_default(),
-        auth: opt(args, "--embed-key").or(std::env::var("SAMETRA_EMBED_KEY").ok()).map(|k| format!("Bearer {k}")),
-    });
+    let embed_cfg = opt(args, "--embed-api")
+        .or(std::env::var("SAMETRA_EMBED_API").ok())
+        .filter(|s| !s.is_empty())
+        .map(|api| sametra_node::embed::Config {
+            api,
+            model: opt(args, "--embed-model")
+                .or(std::env::var("SAMETRA_EMBED_MODEL").ok())
+                .unwrap_or_default(),
+            auth: opt(args, "--embed-key")
+                .or(std::env::var("SAMETRA_EMBED_KEY").ok())
+                .map(|k| format!("Bearer {k}")),
+        });
     #[cfg(feature = "embed")]
-    let embedder = embed_cfg.map(|c| std::sync::Arc::new(sametra_node::embed::Embedder::new(c).unwrap_or_else(|e| die(&e))));
+    let embedder = embed_cfg.map(|c| {
+        std::sync::Arc::new(sametra_node::embed::Embedder::new(c).unwrap_or_else(|e| die(&e)))
+    });
     #[cfg(not(feature = "embed"))]
     if opt(args, "--embed-api").is_some() {
         die("this build has no embeddings support (feature `embed`)");
@@ -275,11 +383,16 @@ fn run(args: &[String]) {
     let json_logs = sametra_mcp::logging::json(args);
     let threads = num(args, "--threads", 2usize).max(1);
     let rt = if threads == 1 {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
     } else {
-        tokio::runtime::Builder::new_multi_thread().worker_threads(threads).enable_all().build()
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .enable_all()
+            .build()
     }
-    .unwrap();
+    .unwrap_or_else(|e| die(&format!("could not start the async runtime: {e}")));
     rt.block_on(async move {
         let mut cfg = cfg;
         let listen = cfg.listen.clone();
@@ -289,7 +402,7 @@ fn run(args: &[String]) {
         // QUIC takes the UDP port with the same number (also when port 0 picked one)
         cfg.listen = local.clone();
         let node = node::Node::new(cfg, keys).unwrap_or_else(|e| die(&format!("starting node: {e}")));
-        let cached = node.store.lock().unwrap().len();
+        let cached = node.store.lock().len();
         let tls = node.cfg.tls_cert.is_some();
         // the banner is for people; with JSON logs the same facts go out as one event
         if !json_logs {
@@ -330,7 +443,7 @@ fn run(args: &[String]) {
         #[cfg(feature = "embed")]
         if let Some(emb) = embedder {
             if !json_logs {
-                eprintln!("  embed     {} at {} ({} posts embedded)", emb.cfg.model, emb.cfg.api, node.vectors.read().unwrap().len());
+                eprintln!("  embed     {} at {} ({} posts embedded)", emb.cfg.model, emb.cfg.api, node.vectors.read().len());
             }
             let _ = node.embedder.set(emb.clone());
             sametra_node::embed::spawn(node.clone(), emb);
@@ -349,7 +462,7 @@ fn run(args: &[String]) {
         if let Some(p) = node.p2p.get() {
             p.stop().await;
         }
-        node.store.lock().unwrap().flush();
+        node.store.lock().flush();
         node.save_vectors();
     });
 }
@@ -375,7 +488,17 @@ mod tests {
 
     #[test]
     fn flag_parsing() {
-        let args = a(&["--peer", "ws://a", "--follow", "m", "--peer", "ws://b", "--max-peers", "3", "--no-relay-all"]);
+        let args = a(&[
+            "--peer",
+            "ws://a",
+            "--follow",
+            "m",
+            "--peer",
+            "ws://b",
+            "--max-peers",
+            "3",
+            "--no-relay-all",
+        ]);
         assert_eq!(opt(&args, "--follow").as_deref(), Some("m"));
         assert_eq!(opt(&args, "--listen"), None);
         assert_eq!(opts(&args, "--peer"), ["ws://a", "ws://b"]);

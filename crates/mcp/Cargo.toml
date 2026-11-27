@@ -27,3 +27,6 @@ serde = { workspace = true, features = ["derive"] }
 [[bin]]
 name = "sametra-mcp"
 path = "src/bin/sametra-mcp.rs"
+
+[lints]
+workspace = true

@@ -24,7 +24,11 @@ impl Drop for TempDir {
 }
 pub fn tempdir(name: &str) -> TempDir {
     static N: AtomicU64 = AtomicU64::new(0);
-    let d = std::env::temp_dir().join(format!("sametra-it-{name}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let d = std::env::temp_dir().join(format!(
+        "sametra-it-{name}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     TempDir(d)
@@ -51,7 +55,10 @@ pub struct Resp {
 }
 impl Resp {
     pub fn header(&self, k: &str) -> Option<&str> {
-        self.headers.iter().find(|(h, _)| h.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(h, _)| h.eq_ignore_ascii_case(k))
+            .map(|(_, v)| v.as_str())
     }
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
@@ -70,7 +77,12 @@ pub async fn spawn_with(keys: Keys, dir: TempDir, f: impl FnOnce(&mut Config)) -
 
 /// Start a node on a given address (e.g. to bring one back where it was), waiting
 /// for the port to be free again.
-pub async fn spawn_on(keys: Keys, dir: TempDir, addr: SocketAddr, f: impl FnOnce(&mut Config)) -> TestNode {
+pub async fn spawn_on(
+    keys: Keys,
+    dir: TempDir,
+    addr: SocketAddr,
+    f: impl FnOnce(&mut Config),
+) -> TestNode {
     let end = Instant::now() + Duration::from_secs(10);
     let listener = loop {
         match TcpListener::bind(addr).await {
@@ -85,14 +97,29 @@ pub async fn spawn_on(keys: Keys, dir: TempDir, addr: SocketAddr, f: impl FnOnce
     start_on(keys, dir, listener, f).await
 }
 
-async fn start_on(keys: Keys, dir: TempDir, listener: TcpListener, f: impl FnOnce(&mut Config)) -> TestNode {
+async fn start_on(
+    keys: Keys,
+    dir: TempDir,
+    listener: TcpListener,
+    f: impl FnOnce(&mut Config),
+) -> TestNode {
     let addr = listener.local_addr().unwrap();
-    let mut cfg = Config { listen: addr.to_string(), data: dir.0.clone(), ..Default::default() };
+    let mut cfg = Config {
+        listen: addr.to_string(),
+        data: dir.0.clone(),
+        ..Default::default()
+    };
     f(&mut cfg);
     let node = Node::new(cfg, keys).unwrap();
     node.start_p2p().unwrap();
     let server = tokio::spawn(http::serve(node.clone(), listener));
-    TestNode { node, addr, ws: format!("ws://{addr}"), dir, server }
+    TestNode {
+        node,
+        addr,
+        ws: format!("ws://{addr}"),
+        dir,
+        server,
+    }
 }
 
 impl TestNode {
@@ -105,26 +132,49 @@ impl TestNode {
         let mut s = TcpStream::connect(self.addr).await.unwrap();
         s.write_all(req).await.unwrap();
         let mut buf = vec![];
-        tokio::time::timeout(Duration::from_secs(15), s.read_to_end(&mut buf)).await.expect("response timeout").unwrap();
+        tokio::time::timeout(Duration::from_secs(15), s.read_to_end(&mut buf))
+            .await
+            .expect("response timeout")
+            .unwrap();
         parse_resp(&buf)
     }
 
     pub async fn get(&self, path: &str) -> Resp {
-        self.raw(format!("GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", self.host()).as_bytes()).await
+        self.raw(format!("GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", self.host()).as_bytes())
+            .await
     }
 
     pub async fn post_raw(&self, path: &str, extra_headers: &str, body: &[u8]) -> Resp {
-        let head = format!("POST {path} HTTP/1.1\r\nHost: {}\r\n{extra_headers}Content-Length: {}\r\n\r\n", self.host(), body.len());
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {}\r\n{extra_headers}Content-Length: {}\r\n\r\n",
+            self.host(),
+            body.len()
+        );
         self.raw(&[head.as_bytes(), body].concat()).await
     }
 
     /// Protobuf API call; Err((status, message)) on failure.
-    pub async fn call<Q: MessageWrite, R: for<'a> MessageRead<'a>>(&self, tool: &str, req: &Q) -> Result<R, (u16, String)> {
-        let r = self.post_raw(&format!("/api/{tool}"), "Content-Type: application/x-protobuf\r\n", &pb::encode(req)).await;
+    pub async fn call<Q: MessageWrite, R: for<'a> MessageRead<'a>>(
+        &self,
+        tool: &str,
+        req: &Q,
+    ) -> Result<R, (u16, String)> {
+        let r = self
+            .post_raw(
+                &format!("/api/{tool}"),
+                "Content-Type: application/x-protobuf\r\n",
+                &pb::encode(req),
+            )
+            .await;
         if r.status == 200 {
             Ok(pb::decode(&r.body).expect("response decodes"))
         } else {
-            Err((r.status, pb::decode::<pb::Error>(&r.body).map(|e| e.message).unwrap_or_else(|_| r.text())))
+            Err((
+                r.status,
+                pb::decode::<pb::Error>(&r.body)
+                    .map(|e| e.message)
+                    .unwrap_or_else(|_| r.text()),
+            ))
         }
     }
 
@@ -145,7 +195,10 @@ impl TestNode {
     /// This node's libp2p address (QUIC on loopback, with its peer id).
     pub async fn p2p_addr(&self) -> sametra_node::p2p::Multiaddr {
         let p = self.node.p2p.get().expect("p2p running").clone();
-        assert!(eventually(Duration::from_secs(10), || !p.listen_addrs().is_empty()).await, "p2p never listened");
+        assert!(
+            eventually(Duration::from_secs(10), || !p.listen_addrs().is_empty()).await,
+            "p2p never listened"
+        );
         p.listen_addrs()[0].clone()
     }
 
@@ -153,11 +206,23 @@ impl TestNode {
     /// gossip subscriptions (so what one publishes reaches the other).
     pub async fn connect(&self, other: &TestNode) {
         let addr = other.p2p_addr().await;
-        let (me, them) = (self.node.p2p.get().unwrap().clone(), other.node.p2p.get().unwrap().clone());
+        let (me, them) = (
+            self.node.p2p.get().unwrap().clone(),
+            other.node.p2p.get().unwrap().clone(),
+        );
         me.dial(addr.clone());
         let meta = sametra_node::p2p::META.to_string();
-        let sees = |a: &sametra_node::p2p::P2p, b: &sametra_node::p2p::P2p| a.peers().iter().any(|(id, i)| *id == b.peer_id && i.topics.contains(&meta));
-        assert!(eventually(Duration::from_secs(10), || sees(&me, &them) && sees(&them, &me)).await, "link to {addr} did not come up");
+        let sees = |a: &sametra_node::p2p::P2p, b: &sametra_node::p2p::P2p| {
+            a.peers()
+                .iter()
+                .any(|(id, i)| *id == b.peer_id && i.topics.contains(&meta))
+        };
+        assert!(
+            eventually(Duration::from_secs(10), || sees(&me, &them)
+                && sees(&them, &me))
+            .await,
+            "link to {addr} did not come up"
+        );
     }
 
     /// Raw HTTPS request (trusting `ca`), whole response.
@@ -165,26 +230,48 @@ impl TestNode {
     pub async fn raw_tls(&self, ca: &std::path::Path, req: &[u8]) -> Result<Resp, String> {
         use sametra_node::transport::tls;
         let cfg = tls::client_config(&[ca.to_path_buf()])?;
-        let tcp = TcpStream::connect(self.addr).await.map_err(|e| e.to_string())?;
+        let tcp = TcpStream::connect(self.addr)
+            .await
+            .map_err(|e| e.to_string())?;
         let mut s = tls::connect(&cfg, "localhost", tcp).await?;
         s.write_all(req).await.map_err(|e| e.to_string())?;
         let mut buf = vec![];
-        let _ = tokio::time::timeout(Duration::from_secs(15), s.read_to_end(&mut buf)).await.map_err(|_| "timeout")?;
+        let _ = tokio::time::timeout(Duration::from_secs(15), s.read_to_end(&mut buf))
+            .await
+            .map_err(|_| "timeout")?;
         Ok(parse_resp(&buf))
     }
 
     pub fn has(&self, id: &str) -> bool {
-        sametra_node::event::H32::from_hex(id).is_some_and(|h| self.node.store.lock().unwrap().get(&h).is_some())
+        sametra_node::event::H32::from_hex(id)
+            .is_some_and(|h| self.node.store.lock().get(&h).is_some())
     }
 }
 
 pub fn parse_resp(buf: &[u8]) -> Resp {
-    let split = buf.windows(4).position(|w| w == b"\r\n\r\n").expect("no header terminator");
+    let split = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("no header terminator");
     let head = String::from_utf8_lossy(&buf[..split]).to_string();
     let mut lines = head.split("\r\n");
-    let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
-    let headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
-    Resp { status, headers, body: buf[split + 4..].to_vec() }
+    let status = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+    Resp {
+        status,
+        headers,
+        body: buf[split + 4..].to_vec(),
+    }
 }
 
 /// Poll `f` every 25 ms until true or timeout.
@@ -201,18 +288,35 @@ pub async fn eventually(timeout: Duration, mut f: impl FnMut() -> bool) -> bool 
 
 /// A new top-level topic.
 pub fn post(title: &str, content: &str) -> pb::PostRequest {
-    pb::PostRequest { title: title.into(), content: content.into(), ..Default::default() }
+    pb::PostRequest {
+        title: title.into(),
+        content: content.into(),
+        ..Default::default()
+    }
 }
 pub fn reply(parent: &str, content: &str) -> pb::PostRequest {
-    pb::PostRequest { parent: parent.into(), content: content.into(), ..Default::default() }
+    pb::PostRequest {
+        parent: parent.into(),
+        content: content.into(),
+        ..Default::default()
+    }
 }
 /// A signed post by `k` under `parent` (naming all of parent's ancestors).
 pub fn under(k: &Keys, parent: &Event, content: &str) -> Event {
-    k.sign(K_POST, ancestry_tags(&parent.id, &parent.ancestors()), content.into())
+    k.sign(
+        K_POST,
+        ancestry_tags(&parent.id, &parent.ancestors()),
+        content.into(),
+    )
 }
 pub fn id(i: &str) -> pb::IdRequest {
-    pb::IdRequest { id: i.into(), thread: false }
+    pb::IdRequest {
+        id: i.into(),
+        thread: false,
+    }
 }
 pub fn tags(v: &[&[&str]]) -> Vec<Vec<String>> {
-    v.iter().map(|t| t.iter().map(|s| s.to_string()).collect()).collect()
+    v.iter()
+        .map(|t| t.iter().map(|s| s.to_string()).collect())
+        .collect()
 }

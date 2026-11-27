@@ -4,8 +4,8 @@
 //! With a certificate configured the same port also speaks TLS: connections that
 //! open with a TLS ClientHello get HTTPS/WSS, the rest plain HTTP/WS.
 
-use crate::{api, pb};
 use crate::node::{self, Node};
+use crate::{api, pb};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,8 +25,12 @@ const MAX_UPLOAD: usize = 32 << 20;
 pub async fn serve(node: Arc<Node>, listener: TcpListener) {
     let sem = Arc::new(tokio::sync::Semaphore::new(1024));
     loop {
-        let Ok((sock, peer)) = listener.accept().await else { continue };
-        let Ok(permit) = sem.clone().try_acquire_owned() else { continue }; // shed load
+        let Ok((sock, peer)) = listener.accept().await else {
+            continue;
+        };
+        let Ok(permit) = sem.clone().try_acquire_owned() else {
+            continue;
+        }; // shed load
         let _ = sock.set_nodelay(true);
         let node = node.clone();
         tokio::spawn(async move {
@@ -43,7 +47,10 @@ struct Req {
 }
 impl Req {
     fn header(&self, k: &str) -> Option<&str> {
-        self.headers.iter().find(|(h, _)| h.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(h, _)| h.eq_ignore_ascii_case(k))
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -57,19 +64,31 @@ async fn conn(node: Arc<Node>, sock: TcpStream, peer: SocketAddr) -> std::io::Re
     #[cfg(feature = "tls")]
     if let Some(acceptor) = node.tls.clone() {
         let timed_out = |_| std::io::Error::from(std::io::ErrorKind::TimedOut);
-        if tokio::time::timeout(TIMEOUT, sametra_transport::starts_with_tls(&sock)).await.map_err(timed_out)?? {
-            let tls = tokio::time::timeout(TIMEOUT, acceptor.accept(sock)).await.map_err(timed_out)??;
+        if tokio::time::timeout(TIMEOUT, sametra_transport::starts_with_tls(&sock))
+            .await
+            .map_err(timed_out)??
+        {
+            let tls = tokio::time::timeout(TIMEOUT, acceptor.accept(sock))
+                .await
+                .map_err(timed_out)??;
             return handle(node, tls, peer, true).await;
         }
     }
     handle(node, sock, peer, false).await
 }
 
-async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(node: Arc<Node>, mut sock: S, peer: SocketAddr, secure: bool) -> std::io::Result<()> {
+async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(
+    node: Arc<Node>,
+    mut sock: S,
+    peer: SocketAddr,
+    secure: bool,
+) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(2048);
     let head_end = loop {
         let mut chunk = [0u8; 2048];
-        let n = tokio::time::timeout(TIMEOUT, sock.read(&mut chunk)).await.map_err(|_| std::io::ErrorKind::TimedOut)??;
+        let n = tokio::time::timeout(TIMEOUT, sock.read(&mut chunk))
+            .await
+            .map_err(|_| std::io::ErrorKind::TimedOut)??;
         if n == 0 {
             return Ok(());
         }
@@ -91,14 +110,23 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(node: Arc<Node>, mut s
     let r = Req {
         method,
         path: path.to_string(),
-        headers: lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect(),
+        headers: lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect(),
     };
 
     // --- the relay: binary protobuf frames over WebSocket
-    if r.header("upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket")) {
-        let Some(key) = r.header("sec-websocket-key") else { return respond(&mut sock, 400, "text/plain", b"missing key").await };
+    if r.header("upgrade")
+        .is_some_and(|u| u.eq_ignore_ascii_case("websocket"))
+    {
+        let Some(key) = r.header("sec-websocket-key") else {
+            return respond(&mut sock, 400, "text/plain", b"missing key").await;
+        };
         let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
-        let resp = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
         sock.write_all(resp.as_bytes()).await?;
         node::serve_ws(node, sock, buf[head_end..].to_vec(), peer.to_string()).await;
         return Ok(());
@@ -116,22 +144,48 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(node: Arc<Node>, mut s
     };
     let tool = tool.trim_end_matches('/').to_string();
     if r.method != "POST" {
-        return pb_resp(&mut sock, 405, &pb::Error { message: "use POST with a protobuf body".into() }).await;
+        return pb_resp(
+            &mut sock,
+            405,
+            &pb::Error {
+                message: "use POST with a protobuf body".into(),
+            },
+        )
+        .await;
     }
     // Requiring the protobuf content type also blocks cross-site form posts (CSRF):
     // browsers must preflight it, and we never grant CORS.
-    if !r.header("content-type").is_some_and(|c| c.starts_with(PROTO)) {
-        return pb_resp(&mut sock, 415, &pb::Error { message: format!("Content-Type must be {PROTO}") }).await;
+    if !r
+        .header("content-type")
+        .is_some_and(|c| c.starts_with(PROTO))
+    {
+        return pb_resp(
+            &mut sock,
+            415,
+            &pb::Error {
+                message: format!("Content-Type must be {PROTO}"),
+            },
+        )
+        .await;
     }
-    let clen: usize = r.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let max = if tool == "ipfs_add" { MAX_UPLOAD } else { MAX_BODY };
+    let clen: usize = r
+        .header("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let max = if tool == "ipfs_add" {
+        MAX_UPLOAD
+    } else {
+        MAX_BODY
+    };
     if clen > max {
         return respond(&mut sock, 413, "text/plain", b"body too large").await;
     }
     let mut body = buf[head_end..].to_vec();
     while body.len() < clen {
         let mut chunk = vec![0u8; (clen - body.len()).min(64 * 1024)];
-        let n = tokio::time::timeout(TIMEOUT, sock.read(&mut chunk)).await.map_err(|_| std::io::ErrorKind::TimedOut)??;
+        let n = tokio::time::timeout(TIMEOUT, sock.read(&mut chunk))
+            .await
+            .map_err(|_| std::io::ErrorKind::TimedOut)??;
         if n == 0 {
             break;
         }
@@ -139,7 +193,9 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(node: Arc<Node>, mut s
     }
     body.truncate(clen);
 
-    if api::is_write(&tool) && let Err(e) = authorize(&node, &r, &peer, secure) {
+    if api::is_write(&tool)
+        && let Err(e) = authorize(&node, &r, &peer, secure)
+    {
         tracing::info!(%tool, %peer, reason = e, "write tool refused");
         return pb_resp(&mut sock, 403, &pb::Error { message: e.into() }).await;
     }
@@ -155,7 +211,16 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(node: Arc<Node>, mut s
             tracing::debug!(%tool, ms, error = %e, "api error");
             pb_resp(&mut sock, 400, &pb::Error { message: e }).await
         }
-        None => pb_resp(&mut sock, 404, &pb::Error { message: format!("unknown tool '{tool}'") }).await,
+        None => {
+            pb_resp(
+                &mut sock,
+                404,
+                &pb::Error {
+                    message: format!("unknown tool '{tool}'"),
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -164,33 +229,77 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(node: Arc<Node>, mut s
 /// The operator's requests may fetch from the network; others get what this node
 /// has, unless the gateway is open.
 #[cfg(feature = "ipfs")]
-async fn ipfs_gateway<S: AsyncWrite + Unpin>(node: &Arc<Node>, sock: &mut S, r: &Req, query: &str, operator: bool) -> std::io::Result<()> {
+async fn ipfs_gateway<S: AsyncWrite + Unpin>(
+    node: &Arc<Node>,
+    sock: &mut S,
+    r: &Req,
+    query: &str,
+    operator: bool,
+) -> std::io::Result<()> {
     use futures_util::StreamExt;
     if r.method != "GET" && r.method != "HEAD" {
         return respond(sock, 405, "text/plain", b"method not allowed").await;
     }
-    let Some(ipfs) = node.ipfs.get() else { return respond(sock, 404, "text/plain", b"IPFS is off on this node").await };
+    let Some(ipfs) = node.ipfs.get() else {
+        return respond(sock, 404, "text/plain", b"IPFS is off on this node").await;
+    };
     let local = !(operator || ipfs.cfg.open_gateway);
     let (cid, path) = match crate::files::parse_path(&r.path) {
         Ok(p) => p,
         Err(e) => return respond(sock, 400, "text/plain", e.as_bytes()).await,
     };
-    let missing = |e: String| if local { format!("not on this node: {e}") } else { e };
+    let missing = |e: String| {
+        if local {
+            format!("not on this node: {e}")
+        } else {
+            e
+        }
+    };
     let cors = "Access-Control-Allow-Origin: *\r\n";
     let immutable = "Cache-Control: public, max-age=29030400, immutable\r\n";
-    let raw = query.split('&').any(|kv| kv == "format=raw") || r.header("accept").is_some_and(|a| a.contains("application/vnd.ipld.raw"));
+    let raw = query.split('&').any(|kv| kv == "format=raw")
+        || r.header("accept")
+            .is_some_and(|a| a.contains("application/vnd.ipld.raw"));
     if raw {
         if path != format!("/ipfs/{cid}") {
             return respond(sock, 400, "text/plain", b"raw blocks: ask for a bare CID").await;
         }
         return match ipfs.block(&cid, local).await {
-            Ok(b) => write_resp(sock, 200, "application/vnd.ipld.raw", &b, &format!("{immutable}{cors}ETag: \"{cid}.raw\"\r\nX-Ipfs-Path: {}\r\n", r.path)).await,
+            Ok(b) => {
+                write_resp(
+                    sock,
+                    200,
+                    "application/vnd.ipld.raw",
+                    &b,
+                    &format!(
+                        "{immutable}{cors}ETag: \"{cid}.raw\"\r\nX-Ipfs-Path: {}\r\n",
+                        r.path
+                    ),
+                )
+                .await
+            }
             Err(e) => respond(sock, 404, "text/plain", missing(e).as_bytes()).await,
         };
     }
-    let name = query.split('&').find_map(|kv| kv.strip_prefix("filename=")).map(String::from).unwrap_or_else(|| path.rsplit('/').next().filter(|n| *n != cid).unwrap_or("").to_string());
+    let name = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("filename="))
+        .map(String::from)
+        .unwrap_or_else(|| {
+            path.rsplit('/')
+                .next()
+                .filter(|n| *n != cid)
+                .unwrap_or("")
+                .to_string()
+        });
     // a bare CID has no name: take it from the file's signed metadata, if known
-    let name = if name.is_empty() { api::file_meta(node, &cid).and_then(|e| e.tag("alt").map(String::from)).unwrap_or_default() } else { name };
+    let name = if name.is_empty() {
+        api::file_meta(node, &cid)
+            .and_then(|e| e.tag("alt").map(String::from))
+            .unwrap_or_default()
+    } else {
+        name
+    };
     let mut chunks = match ipfs.cat_stream(&path, local, Duration::from_secs(60)).await {
         Ok(c) => Box::pin(c),
         Err(e) => return respond(sock, 404, "text/plain", missing(e).as_bytes()).await,
@@ -213,9 +322,12 @@ async fn ipfs_gateway<S: AsyncWrite + Unpin>(node: &Arc<Node>, sock: &mut S, r: 
     let mut next = Some(Ok(first));
     while let Some(c) = next {
         // on an error mid-file, stop without the final chunk: the client sees it cut short
-        let Ok(c) = c else { return sock.shutdown().await };
+        let Ok(c) = c else {
+            return sock.shutdown().await;
+        };
         if !c.is_empty() {
-            sock.write_all(format!("{:x}\r\n", c.len()).as_bytes()).await?;
+            sock.write_all(format!("{:x}\r\n", c.len()).as_bytes())
+                .await?;
             sock.write_all(&c).await?;
             sock.write_all(b"\r\n").await?;
         }
@@ -235,7 +347,9 @@ async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::R
     let dir_index = format!("{}/index.html", r.path.trim_end_matches('/'));
     let (path, body) = match find(&r.path) {
         Some(b) => (r.path.as_str(), b),
-        None if r.path.rsplit('/').next().is_some_and(|l| l.contains('.')) => return respond(sock, 404, "text/plain", b"not found").await,
+        None if r.path.rsplit('/').next().is_some_and(|l| l.contains('.')) => {
+            return respond(sock, 404, "text/plain", b"not found").await;
+        }
         None => match find(&dir_index) {
             Some(b) => (dir_index.as_str(), b),
             None => ("/index.html", find("/index.html").unwrap_or(NO_UI)),
@@ -254,7 +368,11 @@ async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::R
         _ => "application/octet-stream",
     };
     // Astro fingerprints everything under /_astro/, so those can be cached forever.
-    let cache = if path.starts_with("/_astro/") { "Cache-Control: public, max-age=31536000, immutable\r\n" } else { "" };
+    let cache = if path.starts_with("/_astro/") {
+        "Cache-Control: public, max-age=31536000, immutable\r\n"
+    } else {
+        ""
+    };
     let csp = "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n";
     write_resp(sock, 200, ct, body, &format!("{cache}{csp}")).await
 }
@@ -264,9 +382,12 @@ async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::R
 /// (CSRF, DNS rebinding) from driving a node on localhost.
 fn authorize(node: &Node, r: &Req, peer: &SocketAddr, secure: bool) -> Result<(), &'static str> {
     if let Some(tok) = &node.cfg.api_token
-        && r.header("authorization").and_then(|h| h.strip_prefix("Bearer ")) == Some(tok.as_str()) {
-            return Ok(());
-        }
+        && r.header("authorization")
+            .and_then(|h| h.strip_prefix("Bearer "))
+            == Some(tok.as_str())
+    {
+        return Ok(());
+    }
     if !node.cfg.trusts(peer.ip()) {
         return Err("write tools are only available from localhost or with the API token");
     }
@@ -284,15 +405,30 @@ fn authorize(node: &Node, r: &Req, peer: &SocketAddr, secure: bool) -> Result<()
     Ok(())
 }
 
-async fn pb_resp<S: AsyncWrite + Unpin, M: sametra_proto::quick_protobuf::MessageWrite>(sock: &mut S, code: u16, m: &M) -> std::io::Result<()> {
+async fn pb_resp<S: AsyncWrite + Unpin, M: sametra_proto::quick_protobuf::MessageWrite>(
+    sock: &mut S,
+    code: u16,
+    m: &M,
+) -> std::io::Result<()> {
     respond(sock, code, PROTO, &pb::encode(m)).await
 }
 
-async fn respond<S: AsyncWrite + Unpin>(sock: &mut S, code: u16, ct: &str, body: &[u8]) -> std::io::Result<()> {
+async fn respond<S: AsyncWrite + Unpin>(
+    sock: &mut S,
+    code: u16,
+    ct: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
     write_resp(sock, code, ct, body, "").await
 }
 
-async fn write_resp<S: AsyncWrite + Unpin>(sock: &mut S, code: u16, ct: &str, body: &[u8], extra: &str) -> std::io::Result<()> {
+async fn write_resp<S: AsyncWrite + Unpin>(
+    sock: &mut S,
+    code: u16,
+    ct: &str,
+    body: &[u8],
+    extra: &str,
+) -> std::io::Result<()> {
     let reason = match code {
         200 => "OK",
         400 => "Bad Request",
@@ -307,7 +443,11 @@ async fn write_resp<S: AsyncWrite + Unpin>(sock: &mut S, code: u16, ct: &str, bo
     let head = format!(
         "HTTP/1.1 {code} {reason}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n{}X-Content-Type-Options: nosniff\r\n{extra}\r\n",
         body.len(),
-        if extra.contains("Cache-Control") { "" } else { "Cache-Control: no-cache\r\n" }
+        if extra.contains("Cache-Control") {
+            ""
+        } else {
+            "Cache-Control: no-cache\r\n"
+        }
     );
     sock.write_all(head.as_bytes()).await?;
     sock.write_all(body).await?;
@@ -324,10 +464,25 @@ mod tests {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let data = std::env::temp_dir().join(format!("sametra-http-{}-{n}", std::process::id()));
-        Node::new(Config { data, api_token: token.map(String::from), ..Default::default() }, Keys::generate()).unwrap()
+        Node::new(
+            Config {
+                data,
+                api_token: token.map(String::from),
+                ..Default::default()
+            },
+            Keys::generate(),
+        )
+        .unwrap()
     }
     fn req(h: &[(&str, &str)]) -> Req {
-        Req { method: "POST".into(), path: "/api/post".into(), headers: h.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
+        Req {
+            method: "POST".into(),
+            path: "/api/post".into(),
+            headers: h
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+        }
     }
     const LOCAL: &str = "127.0.0.1:5555";
     const REMOTE: &str = "203.0.113.9:5555";
@@ -335,44 +490,142 @@ mod tests {
     #[test]
     fn trusted_networks() {
         use crate::node::parse_cidr;
-        let mut cfg = Config { trusted: vec![parse_cidr("10.42.0.1/32").unwrap(), parse_cidr("fd00::/8").unwrap()], ..Default::default() };
-        assert!(cfg.trusts("10.42.0.1".parse().unwrap()) && !cfg.trusts("10.42.0.2".parse().unwrap()));
-        assert!(cfg.trusts("fd12::5".parse().unwrap()) && !cfg.trusts("2001:db8::1".parse().unwrap()));
+        let mut cfg = Config {
+            trusted: vec![
+                parse_cidr("10.42.0.1/32").unwrap(),
+                parse_cidr("fd00::/8").unwrap(),
+            ],
+            ..Default::default()
+        };
+        assert!(
+            cfg.trusts("10.42.0.1".parse().unwrap()) && !cfg.trusts("10.42.0.2".parse().unwrap())
+        );
+        assert!(
+            cfg.trusts("fd12::5".parse().unwrap()) && !cfg.trusts("2001:db8::1".parse().unwrap())
+        );
         assert!(cfg.trusts("127.0.0.1".parse().unwrap()));
         cfg.trusted = vec![parse_cidr("172.16.0.0/12").unwrap()];
-        assert!(cfg.trusts("172.31.255.1".parse().unwrap()) && !cfg.trusts("172.32.0.1".parse().unwrap()));
+        assert!(
+            cfg.trusts("172.31.255.1".parse().unwrap())
+                && !cfg.trusts("172.32.0.1".parse().unwrap())
+        );
         assert!(parse_cidr("1.2.3.4/33").is_err() && parse_cidr("nope").is_err());
         assert_eq!(parse_cidr("1.2.3.4").unwrap().1, 32);
         // a trusted peer still needs a local Host (no DNS rebinding through it)
         let data = std::env::temp_dir().join(format!("sametra-http-trust-{}", std::process::id()));
-        let n = Node::new(Config { data, trusted: vec![parse_cidr("10.42.0.1").unwrap()], ..Default::default() }, Keys::generate()).unwrap();
+        let n = Node::new(
+            Config {
+                data,
+                trusted: vec![parse_cidr("10.42.0.1").unwrap()],
+                ..Default::default()
+            },
+            Keys::generate(),
+        )
+        .unwrap();
         let peer = "10.42.0.1:5000".parse().unwrap();
         assert!(authorize(&n, &req(&[("Host", "127.0.0.1:42424")]), &peer, false).is_ok());
-        assert_eq!(authorize(&n, &req(&[("Host", "evil.example")]), &peer, false), Err("bad Host header"));
-        assert!(authorize(&n, &req(&[("Host", "127.0.0.1:42424")]), &"10.42.0.9:1".parse().unwrap(), false).is_err());
+        assert_eq!(
+            authorize(&n, &req(&[("Host", "evil.example")]), &peer, false),
+            Err("bad Host header")
+        );
+        assert!(
+            authorize(
+                &n,
+                &req(&[("Host", "127.0.0.1:42424")]),
+                &"10.42.0.9:1".parse().unwrap(),
+                false
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn authorize_rules() {
         let n = node(Some("s3cret"));
-        let a = |h: &[(&str, &str)], peer: &str| authorize(&n, &req(h), &peer.parse().unwrap(), false);
+        let a =
+            |h: &[(&str, &str)], peer: &str| authorize(&n, &req(h), &peer.parse().unwrap(), false);
         assert!(a(&[("Host", "127.0.0.1:42424")], LOCAL).is_ok());
-        assert!(a(&[("host", "localhost:42424"), ("Origin", "http://localhost:42424")], LOCAL).is_ok());
+        assert!(
+            a(
+                &[
+                    ("host", "localhost:42424"),
+                    ("Origin", "http://localhost:42424")
+                ],
+                LOCAL
+            )
+            .is_ok()
+        );
         assert!(a(&[("Host", "[::1]:42424")], "[::1]:9").is_ok());
-        assert!(a(&[("Host", "127.0.0.1:42424")], REMOTE).is_err(), "remote without token");
-        assert_eq!(a(&[("Host", "evil.example:42424")], LOCAL), Err("bad Host header"), "DNS rebinding");
-        assert_eq!(a(&[("Host", "127.0.0.1:42424"), ("Origin", "http://evil.example")], LOCAL), Err("cross-origin write refused"));
-        assert!(a(&[("Host", "127.0.0.1:42424"), ("Origin", "http://127.0.0.1:9999")], LOCAL).is_err(), "other local port");
+        assert!(
+            a(&[("Host", "127.0.0.1:42424")], REMOTE).is_err(),
+            "remote without token"
+        );
+        assert_eq!(
+            a(&[("Host", "evil.example:42424")], LOCAL),
+            Err("bad Host header"),
+            "DNS rebinding"
+        );
+        assert_eq!(
+            a(
+                &[
+                    ("Host", "127.0.0.1:42424"),
+                    ("Origin", "http://evil.example")
+                ],
+                LOCAL
+            ),
+            Err("cross-origin write refused")
+        );
+        assert!(
+            a(
+                &[
+                    ("Host", "127.0.0.1:42424"),
+                    ("Origin", "http://127.0.0.1:9999")
+                ],
+                LOCAL
+            )
+            .is_err(),
+            "other local port"
+        );
         assert!(a(&[], LOCAL).is_err(), "Host is required");
         // the token admits remote callers regardless of Host
-        assert!(a(&[("Authorization", "Bearer s3cret"), ("Host", "node.example")], REMOTE).is_ok());
-        assert!(a(&[("Authorization", "Bearer wrong"), ("Host", "node.example")], REMOTE).is_err());
-        assert!(a(&[("Authorization", "s3cret")], REMOTE).is_err(), "Bearer scheme required");
+        assert!(
+            a(
+                &[("Authorization", "Bearer s3cret"), ("Host", "node.example")],
+                REMOTE
+            )
+            .is_ok()
+        );
+        assert!(
+            a(
+                &[("Authorization", "Bearer wrong"), ("Host", "node.example")],
+                REMOTE
+            )
+            .is_err()
+        );
+        assert!(
+            a(&[("Authorization", "s3cret")], REMOTE).is_err(),
+            "Bearer scheme required"
+        );
         // without a configured token, a Bearer header grants nothing
         let open = node(None);
-        assert!(authorize(&open, &req(&[("Authorization", "Bearer "), ("Host", "x")]), &REMOTE.parse().unwrap(), false).is_err());
+        assert!(
+            authorize(
+                &open,
+                &req(&[("Authorization", "Bearer "), ("Host", "x")]),
+                &REMOTE.parse().unwrap(),
+                false
+            )
+            .is_err()
+        );
         // over TLS the page's origin is https://
-        let s = |o: &str| authorize(&open, &req(&[("Host", "localhost:42424"), ("Origin", o)]), &LOCAL.parse().unwrap(), true);
+        let s = |o: &str| {
+            authorize(
+                &open,
+                &req(&[("Host", "localhost:42424"), ("Origin", o)]),
+                &LOCAL.parse().unwrap(),
+                true,
+            )
+        };
         assert!(s("https://localhost:42424").is_ok());
         assert!(s("http://localhost:42424").is_err());
     }

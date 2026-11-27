@@ -76,13 +76,41 @@ impl Kubo {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let peer_id = format!("12D3KooWFake{port:05}{}", "x".repeat(36));
-        let k = Kubo { port, peer_id: peer_id.clone(), blocks: Blocks::default(), pins: Default::default(), connected: Default::default(), calls: Default::default() };
-        swarm.0.lock().unwrap().insert(peer_id.clone(), k.blocks.clone());
-        let (swarm, blocks, pins, connected, calls) = (swarm.clone(), k.blocks.clone(), k.pins.clone(), k.connected.clone(), k.calls.clone());
+        let k = Kubo {
+            port,
+            peer_id: peer_id.clone(),
+            blocks: Blocks::default(),
+            pins: Default::default(),
+            connected: Default::default(),
+            calls: Default::default(),
+        };
+        swarm
+            .0
+            .lock()
+            .unwrap()
+            .insert(peer_id.clone(), k.blocks.clone());
+        let (swarm, blocks, pins, connected, calls) = (
+            swarm.clone(),
+            k.blocks.clone(),
+            k.pins.clone(),
+            k.connected.clone(),
+            k.calls.clone(),
+        );
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
-                let (swarm, blocks, pins, connected, calls, peer_id) = (swarm.clone(), blocks.clone(), pins.clone(), connected.clone(), calls.clone(), peer_id.clone());
-                std::thread::spawn(move || serve(s, port, &peer_id, &swarm, &blocks, &pins, &connected, &calls));
+                let (swarm, blocks, pins, connected, calls, peer_id) = (
+                    swarm.clone(),
+                    blocks.clone(),
+                    pins.clone(),
+                    connected.clone(),
+                    calls.clone(),
+                    peer_id.clone(),
+                );
+                std::thread::spawn(move || {
+                    serve(
+                        s, port, &peer_id, &swarm, &blocks, &pins, &connected, &calls,
+                    )
+                });
             }
         });
         k
@@ -98,16 +126,36 @@ impl Kubo {
 }
 
 fn reply(s: &mut TcpStream, code: u16, ct: &str, body: &[u8]) {
-    let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let _ = write!(
+        s,
+        "HTTP/1.1 {code} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
     let _ = s.write_all(body);
 }
 
 fn error(s: &mut TcpStream, msg: &str) {
-    reply(s, 500, "application/json", serde_json::json!({"Message": msg, "Code": 0, "Type": "error"}).to_string().as_bytes());
+    reply(
+        s,
+        500,
+        "application/json",
+        serde_json::json!({"Message": msg, "Code": 0, "Type": "error"})
+            .to_string()
+            .as_bytes(),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn serve(mut s: TcpStream, port: u16, me: &str, swarm: &Swarm, blocks: &Blocks, pins: &Mutex<HashSet<String>>, connected: &Mutex<Vec<String>>, calls: &Mutex<Vec<String>>) {
+fn serve(
+    mut s: TcpStream,
+    port: u16,
+    me: &str,
+    swarm: &Swarm,
+    blocks: &Blocks,
+    pins: &Mutex<HashSet<String>>,
+    connected: &Mutex<Vec<String>>,
+    calls: &Mutex<Vec<String>>,
+) {
     let mut r = BufReader::new(s.try_clone().unwrap());
     let mut first = String::new();
     if r.read_line(&mut first).is_err() || first.is_empty() {
@@ -127,11 +175,21 @@ fn serve(mut s: TcpStream, port: u16, me: &str, swarm: &Swarm, blocks: &Blocks, 
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).unwrap();
     let target = first.split(' ').nth(1).unwrap_or("").to_string();
-    let cmd = target.split('?').next().unwrap().trim_start_matches("/api/v0/").to_string();
+    let cmd = target
+        .split('?')
+        .next()
+        .unwrap()
+        .trim_start_matches("/api/v0/")
+        .to_string();
     calls.lock().unwrap().push(cmd.clone());
     let q = query(&target);
     let arg = q.get("arg").cloned().unwrap_or_default();
-    let cid = arg.trim_start_matches("/ipfs/").split('/').next().unwrap_or("").to_string();
+    let cid = arg
+        .trim_start_matches("/ipfs/")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
     let offline = q.get("offline").is_some_and(|v| v == "true");
     // find a block: here, or (online) from a connected peer, keeping a copy
     let fetch = |cid: &str| -> Option<Vec<u8>> {
@@ -143,11 +201,26 @@ fn serve(mut s: TcpStream, port: u16, me: &str, swarm: &Swarm, blocks: &Blocks, 
         }
         let peers = connected.lock().unwrap().clone();
         let sw = swarm.0.lock().unwrap();
-        let found = peers.iter().filter_map(|p| sw.get(p)).find_map(|b| b.lock().unwrap().get(cid).cloned())?;
-        blocks.lock().unwrap().insert(cid.to_string(), found.clone());
+        let found = peers
+            .iter()
+            .filter_map(|p| sw.get(p))
+            .find_map(|b| b.lock().unwrap().get(cid).cloned())?;
+        blocks
+            .lock()
+            .unwrap()
+            .insert(cid.to_string(), found.clone());
         Some(found)
     };
-    let missing = |s: &mut TcpStream| error(s, if offline { "block was not found locally (offline): ipld: could not find node" } else { "context deadline exceeded" });
+    let missing = |s: &mut TcpStream| {
+        error(
+            s,
+            if offline {
+                "block was not found locally (offline): ipld: could not find node"
+            } else {
+                "context deadline exceeded"
+            },
+        )
+    };
     match cmd.as_str() {
         "id" => reply(&mut s, 200, "application/json", serde_json::json!({"ID": me, "Addresses": [format!("/ip4/127.0.0.1/tcp/{port}/p2p/{me}")], "AgentVersion": "kubo/0.43.1-fake"}).to_string().as_bytes()),
         "add" => {

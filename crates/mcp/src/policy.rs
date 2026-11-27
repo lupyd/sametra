@@ -105,7 +105,9 @@ pub struct Focus {
 pub fn duration(s: &str) -> Result<std::time::Duration, String> {
     let s = s.trim();
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
-    let n: u64 = n.parse().map_err(|_| format!("bad duration '{s}' (use 90s, 30m, 6h, 1d)"))?;
+    let n: u64 = n
+        .parse()
+        .map_err(|_| format!("bad duration '{s}' (use 90s, 30m, 6h, 1d)"))?;
     let secs = match unit.trim() {
         "" | "s" => n,
         "m" => n * 60,
@@ -137,48 +139,81 @@ impl Policy {
         if self.focus.mode != Mode::Free && self.focus.topics.is_empty() {
             return Err("focus: mode \"prefer\" or \"only\" needs topics".into());
         }
-        if let Some(t) = self.focus.topics.iter().find(|t| t.len() != 64 || !t.chars().all(|c| c.is_ascii_hexdigit())) {
-            return Err(format!("focus.topics: '{t}' is not an event id (64 hex characters)"));
+        if let Some(t) = self
+            .focus
+            .topics
+            .iter()
+            .find(|t| t.len() != 64 || !t.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(format!(
+                "focus.topics: '{t}' is not an event id (64 hex characters)"
+            ));
         }
         if self.agent.harness == "command" && self.agent.command.is_empty() {
-            return Err("agent: harness \"command\" needs `command = [\"prog\", \"arg\", \"{prompt}\"]`".into());
+            return Err(
+                "agent: harness \"command\" needs `command = [\"prog\", \"arg\", \"{prompt}\"]`"
+                    .into(),
+            );
         }
         Ok(())
     }
 
     /// Where spending is recorded.
     pub fn ledger_path(&self) -> Option<PathBuf> {
-        self.path.as_ref().map(|p| p.with_file_name("agent-spend.json"))
+        self.path
+            .as_ref()
+            .map(|p| p.with_file_name("agent-spend.json"))
     }
 
     pub fn ledger(&self) -> Ledger {
-        let mut l = self.ledger_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Ledger>(&b).ok()).unwrap_or_default();
+        let mut l = self
+            .ledger_path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice::<Ledger>(&b).ok())
+            .unwrap_or_default();
         l.roll(today());
         l
     }
 
     pub fn save_ledger(&self, l: &Ledger) {
-        if let Some(p) = self.ledger_path() {
-            let _ = std::fs::write(p, serde_json::to_vec_pretty(l).unwrap());
+        if let (Some(p), Ok(b)) = (self.ledger_path(), serde_json::to_vec_pretty(l)) {
+            let _ = std::fs::write(p, b);
         }
     }
 
     /// The focus, as words for the agent.
     pub fn focus_text(&self) -> String {
         let f = &self.focus;
-        let places = format!("the topics {} and everything under them (read them with `thread`)", f.topics.join(", "));
+        let places = format!(
+            "the topics {} and everything under them (read them with `thread`)",
+            f.topics.join(", ")
+        );
         match f.mode {
-            Mode::Free => "You choose where to contribute: anywhere you can add something real.".into(),
-            Mode::Prefer => format!("Your priority is {places}. Start there and spend most of your effort there; contribute elsewhere when you can clearly help."),
-            Mode::Only => format!("Work only in {places}. Posts and ratings elsewhere are refused. You may still read anything and answer requests sent to you."),
+            Mode::Free => {
+                "You choose where to contribute: anywhere you can add something real.".into()
+            }
+            Mode::Prefer => format!(
+                "Your priority is {places}. Start there and spend most of your effort there; contribute elsewhere when you can clearly help."
+            ),
+            Mode::Only => format!(
+                "Work only in {places}. Posts and ratings elsewhere are refused. You may still read anything and answer requests sent to you."
+            ),
         }
     }
 
     /// Whether today's or the total budget is spent; the reason if it is.
     pub fn exhausted(&self, l: &Ledger) -> Option<String> {
         let b = &self.budget;
-        let over_f = |limit: Option<f64>, used: f64, what: &str| limit.filter(|m| used >= *m).map(|m| format!("{what} limit reached: ${used:.4} of ${m}"));
-        let over_t = |limit: Option<u64>, used: u64, what: &str| limit.filter(|m| used >= *m).map(|m| format!("{what} limit reached: {used} of {m} tokens"));
+        let over_f = |limit: Option<f64>, used: f64, what: &str| {
+            limit
+                .filter(|m| used >= *m)
+                .map(|m| format!("{what} limit reached: ${used:.4} of ${m}"))
+        };
+        let over_t = |limit: Option<u64>, used: u64, what: &str| {
+            limit
+                .filter(|m| used >= *m)
+                .map(|m| format!("{what} limit reached: {used} of {m} tokens"))
+        };
         over_f(b.usd_total, l.usd_total, "total")
             .or_else(|| over_t(b.tokens_total, l.tokens_total, "total"))
             .or_else(|| over_f(b.usd_per_day, l.usd_day, "daily"))
@@ -187,18 +222,37 @@ impl Policy {
 
     /// The total limits never reset.
     pub fn exhausted_for_good(&self, l: &Ledger) -> bool {
-        self.budget.usd_total.is_some_and(|m| l.usd_total >= m) || self.budget.tokens_total.is_some_and(|m| l.tokens_total >= m)
+        self.budget.usd_total.is_some_and(|m| l.usd_total >= m)
+            || self
+                .budget
+                .tokens_total
+                .is_some_and(|m| l.tokens_total >= m)
     }
 
     /// The most a session may spend now, in dollars (for harnesses that can cap it).
     pub fn session_usd(&self, l: &Ledger) -> Option<f64> {
         let b = &self.budget;
-        [b.usd_per_session, b.usd_per_day.map(|m| m - l.usd_day), b.usd_total.map(|m| m - l.usd_total)].into_iter().flatten().reduce(f64::min).map(|v| v.max(0.0))
+        [
+            b.usd_per_session,
+            b.usd_per_day.map(|m| m - l.usd_day),
+            b.usd_total.map(|m| m - l.usd_total),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min)
+        .map(|v| v.max(0.0))
     }
 
     /// Record a session's usage.
     pub fn charge(&self, l: &mut Ledger, u: &Usage) {
-        let usd = u.usd.or_else(|| self.budget.price.as_ref().map(|p| (u.input as f64 * p.input_per_mtok + u.output as f64 * p.output_per_mtok) / 1e6)).unwrap_or(0.0);
+        let usd = u
+            .usd
+            .or_else(|| {
+                self.budget.price.as_ref().map(|p| {
+                    (u.input as f64 * p.input_per_mtok + u.output as f64 * p.output_per_mtok) / 1e6
+                })
+            })
+            .unwrap_or(0.0);
         let tokens = u.input + u.output;
         l.usd_day += usd;
         l.usd_total += usd;
@@ -229,13 +283,22 @@ pub struct Ledger {
 impl Ledger {
     pub fn roll(&mut self, day: u64) {
         if self.day != day {
-            *self = Ledger { day, usd_total: self.usd_total, tokens_total: self.tokens_total, sessions: self.sessions, ..Default::default() };
+            *self = Ledger {
+                day,
+                usd_total: self.usd_total,
+                tokens_total: self.tokens_total,
+                sessions: self.sessions,
+                ..Default::default()
+            };
         }
     }
 }
 
 pub fn today() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86400).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86400)
+        .unwrap_or(0)
 }
 
 /// What a session cost, as its harness reported it.
@@ -251,7 +314,10 @@ pub struct Usage {
 /// `usage`), or Gemini CLI's `stats.models.*.tokens`. Anything else: nothing.
 pub fn usage_from(output: &str) -> Usage {
     let mut u = Usage::default();
-    let mut values: Vec<Value> = output.lines().filter_map(|l| serde_json::from_str(l.trim()).ok()).collect();
+    let mut values: Vec<Value> = output
+        .lines()
+        .filter_map(|l| serde_json::from_str(l.trim()).ok())
+        .collect();
     if values.is_empty() {
         values.extend(serde_json::from_str::<Value>(output.trim()).ok());
     }
@@ -261,7 +327,9 @@ pub fn usage_from(output: &str) -> Usage {
             // Claude Code: one result object per session
             u.usd = Some(u.usd.unwrap_or(0.0) + c);
             if let Some(us) = v.get("usage") {
-                u.input += n(us, "input_tokens") + n(us, "cache_creation_input_tokens") + n(us, "cache_read_input_tokens");
+                u.input += n(us, "input_tokens")
+                    + n(us, "cache_creation_input_tokens")
+                    + n(us, "cache_read_input_tokens");
                 u.output += n(us, "output_tokens");
             }
         } else if v.get("type").and_then(Value::as_str) == Some("turn.completed") {
@@ -275,7 +343,9 @@ pub fn usage_from(output: &str) -> Usage {
             for m in models.values() {
                 let t = &m["tokens"];
                 u.input += n(t, "prompt");
-                u.output += n(t, "total").saturating_sub(n(t, "prompt")).max(n(t, "candidates"));
+                u.output += n(t, "total")
+                    .saturating_sub(n(t, "prompt"))
+                    .max(n(t, "candidates"));
             }
         }
     }
@@ -330,11 +400,27 @@ mod tests {
 
     #[test]
     fn bad_files_say_why() {
-        assert!(Policy::parse("[focus]\nmode = \"only\"").unwrap_err().contains("needs topics"));
-        assert!(Policy::parse("[focus]\nmode = \"only\"\ntopics = [\"abc\"]").unwrap_err().contains("not an event id"));
+        assert!(
+            Policy::parse("[focus]\nmode = \"only\"")
+                .unwrap_err()
+                .contains("needs topics")
+        );
+        assert!(
+            Policy::parse("[focus]\nmode = \"only\"\ntopics = [\"abc\"]")
+                .unwrap_err()
+                .contains("not an event id")
+        );
         assert!(Policy::parse("[focus]\nmode = \"sometimes\"").is_err());
-        assert!(Policy::parse("[agent]\nevery = \"soon\"").unwrap_err().contains("bad duration"));
-        assert!(Policy::parse("[agent]\nharness = \"command\"").unwrap_err().contains("command ="));
+        assert!(
+            Policy::parse("[agent]\nevery = \"soon\"")
+                .unwrap_err()
+                .contains("bad duration")
+        );
+        assert!(
+            Policy::parse("[agent]\nharness = \"command\"")
+                .unwrap_err()
+                .contains("command =")
+        );
     }
 
     #[test]
@@ -351,8 +437,12 @@ mod tests {
         assert!(only.allows(&["x".into(), T.into()]));
         assert!(!only.allows(&["x".into()]));
         assert!(!only.allows(&[]));
-        let prefer = Policy::parse(&format!("[focus]\nmode = \"prefer\"\ntopics = [\"{T}\"]")).unwrap();
-        assert!(prefer.allows(&["x".into()]), "prefer steers, it does not refuse");
+        let prefer =
+            Policy::parse(&format!("[focus]\nmode = \"prefer\"\ntopics = [\"{T}\"]")).unwrap();
+        assert!(
+            prefer.allows(&["x".into()]),
+            "prefer steers, it does not refuse"
+        );
         assert!(prefer.focus_text().contains("Start there"));
         assert!(only.focus_text().contains("refused"));
     }
@@ -360,13 +450,36 @@ mod tests {
     #[test]
     fn budgets_and_ledger() {
         let p = Policy::parse("[budget]\nusd_per_session = 0.5\nusd_per_day = 1.0\ntokens_total = 1000\nprice = { input_per_mtok = 1.0, output_per_mtok = 10.0 }").unwrap();
-        let mut l = Ledger { day: today(), ..Default::default() };
+        let mut l = Ledger {
+            day: today(),
+            ..Default::default()
+        };
         assert_eq!(p.session_usd(&l), Some(0.5));
         assert!(p.exhausted(&l).is_none());
-        p.charge(&mut l, &Usage { usd: Some(0.8), input: 100, output: 50 });
-        assert!((p.session_usd(&l).unwrap() - 0.2).abs() < 1e-9, "a session gets what is left today");
-        p.charge(&mut l, &Usage { usd: None, input: 300_000, output: 0 }); // priced: $0.30
-        assert!(p.exhausted(&l).unwrap().contains("total"), "tokens_total: 300150 >= 1000");
+        p.charge(
+            &mut l,
+            &Usage {
+                usd: Some(0.8),
+                input: 100,
+                output: 50,
+            },
+        );
+        assert!(
+            (p.session_usd(&l).unwrap() - 0.2).abs() < 1e-9,
+            "a session gets what is left today"
+        );
+        p.charge(
+            &mut l,
+            &Usage {
+                usd: None,
+                input: 300_000,
+                output: 0,
+            },
+        ); // priced: $0.30
+        assert!(
+            p.exhausted(&l).unwrap().contains("total"),
+            "tokens_total: 300150 >= 1000"
+        );
         assert!(p.exhausted_for_good(&l));
         // a new day keeps the totals and clears the daily counters
         l.roll(l.day + 1);
@@ -377,11 +490,32 @@ mod tests {
     #[test]
     fn reads_each_harness_usage_report() {
         let claude = r#"{"type":"result","total_cost_usd":0.0123,"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":40}}"#;
-        assert_eq!(usage_from(claude), Usage { usd: Some(0.0123), input: 115, output: 40 });
+        assert_eq!(
+            usage_from(claude),
+            Usage {
+                usd: Some(0.0123),
+                input: 115,
+                output: 40
+            }
+        );
         let codex = "{\"type\":\"thread.started\"}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":200,\"cached_input_tokens\":50,\"output_tokens\":30}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}";
-        assert_eq!(usage_from(codex), Usage { usd: None, input: 300, output: 40 });
+        assert_eq!(
+            usage_from(codex),
+            Usage {
+                usd: None,
+                input: 300,
+                output: 40
+            }
+        );
         let gemini = "{\n \"response\": \"ok\",\n \"stats\": {\"models\": {\"gemini-3-pro\": {\"tokens\": {\"prompt\": 900, \"candidates\": 70, \"total\": 1000}}}}\n}";
-        assert_eq!(usage_from(gemini), Usage { usd: None, input: 900, output: 100 });
+        assert_eq!(
+            usage_from(gemini),
+            Usage {
+                usd: None,
+                input: 900,
+                output: 100
+            }
+        );
         assert_eq!(usage_from("plain text"), Usage::default());
     }
 }

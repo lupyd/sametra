@@ -37,8 +37,9 @@ use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, Respons
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent, dial_opts::DialOpts};
 pub use libp2p::{Multiaddr, PeerId};
 use libp2p::{StreamProtocol, identify, identity, kad, multiaddr::Protocol, ping};
+use parking_lot::Mutex;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
@@ -75,9 +76,13 @@ pub fn parse_addr(s: &str) -> Result<Multiaddr, String> {
         return s.parse().map_err(|e| format!("bad multiaddr '{s}': {e}"));
     }
     if s.contains("://") {
-        return Err(format!("'{s}': nodes connect over libp2p now; give host:port (QUIC, UDP) or a multiaddr"));
+        return Err(format!(
+            "'{s}': nodes connect over libp2p now; give host:port (QUIC, UDP) or a multiaddr"
+        ));
     }
-    let (host, port) = s.rsplit_once(':').ok_or_else(|| format!("'{s}': expected host:port or a multiaddr"))?;
+    let (host, port) = s
+        .rsplit_once(':')
+        .ok_or_else(|| format!("'{s}': expected host:port or a multiaddr"))?;
     let port: u16 = port.parse().map_err(|_| format!("'{s}': bad port"))?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let base = match host.parse::<std::net::IpAddr>() {
@@ -89,9 +94,10 @@ pub fn parse_addr(s: &str) -> Result<Multiaddr, String> {
 }
 
 /// The libp2p identity for the node's key.
-pub fn identity(keys: &Keys) -> identity::Keypair {
-    let sk = identity::secp256k1::SecretKey::try_from_bytes(keys.secret_bytes()).expect("a valid secp256k1 key");
-    identity::secp256k1::Keypair::from(sk).into()
+pub fn identity(keys: &Keys) -> Result<identity::Keypair, String> {
+    let sk = identity::secp256k1::SecretKey::try_from_bytes(keys.secret_bytes())
+        .map_err(|e| format!("p2p identity: {e}"))?;
+    Ok(identity::secp256k1::Keypair::from(sk).into())
 }
 
 // ---- wire codec: one protobuf message per stream -----------------------------
@@ -104,7 +110,11 @@ impl request_response::Codec for Codec {
     type Request = pb::PeerRequest;
     type Response = pb::PeerResponse;
 
-    async fn read_request<T>(&mut self, _: &StreamProtocol, io: &mut T) -> std::io::Result<pb::PeerRequest>
+    async fn read_request<T>(
+        &mut self,
+        _: &StreamProtocol,
+        io: &mut T,
+    ) -> std::io::Result<pb::PeerRequest>
     where
         T: libp2p::futures::AsyncRead + Unpin + Send,
     {
@@ -112,7 +122,11 @@ impl request_response::Codec for Codec {
         io.take(MAX_REQUEST).read_to_end(&mut b).await?;
         pb::decode(&b).map_err(std::io::Error::other)
     }
-    async fn read_response<T>(&mut self, _: &StreamProtocol, io: &mut T) -> std::io::Result<pb::PeerResponse>
+    async fn read_response<T>(
+        &mut self,
+        _: &StreamProtocol,
+        io: &mut T,
+    ) -> std::io::Result<pb::PeerResponse>
     where
         T: libp2p::futures::AsyncRead + Unpin + Send,
     {
@@ -120,13 +134,23 @@ impl request_response::Codec for Codec {
         io.take(MAX_RESPONSE).read_to_end(&mut b).await?;
         pb::decode(&b).map_err(std::io::Error::other)
     }
-    async fn write_request<T>(&mut self, _: &StreamProtocol, io: &mut T, r: pb::PeerRequest) -> std::io::Result<()>
+    async fn write_request<T>(
+        &mut self,
+        _: &StreamProtocol,
+        io: &mut T,
+        r: pb::PeerRequest,
+    ) -> std::io::Result<()>
     where
         T: libp2p::futures::AsyncWrite + Unpin + Send,
     {
         io.write_all(&pb::encode(&r)).await
     }
-    async fn write_response<T>(&mut self, _: &StreamProtocol, io: &mut T, r: pb::PeerResponse) -> std::io::Result<()>
+    async fn write_response<T>(
+        &mut self,
+        _: &StreamProtocol,
+        io: &mut T,
+        r: pb::PeerResponse,
+    ) -> std::io::Result<()>
     where
         T: libp2p::futures::AsyncWrite + Unpin + Send,
     {
@@ -197,7 +221,13 @@ struct Entry {
 /// doubling, at most a minute while alone, else 5 minutes for `--peer`
 /// addresses and an hour for the rest.
 fn backoff(fails: u32, configured: bool, alone: bool) -> u64 {
-    let cap = if alone { 60 } else if configured { 300 } else { 3600 };
+    let cap = if alone {
+        60
+    } else if configured {
+        300
+    } else {
+        3600
+    };
     (2u64 << fails.min(16)).min(cap)
 }
 
@@ -206,12 +236,22 @@ fn backoff(fails: u32, configured: bool, alone: bool) -> u64 {
 fn worth_dialing(addr: &Multiaddr, via: &Multiaddr) -> bool {
     let global = |a: &Multiaddr| {
         a.iter().all(|p| match p {
-            Protocol::Ip4(ip) => !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()),
-            Protocol::Ip6(ip) => !(ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80),
+            Protocol::Ip4(ip) => {
+                !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified())
+            }
+            Protocol::Ip6(ip) => {
+                !(ip.is_loopback()
+                    || ip.is_unspecified()
+                    || (ip.segments()[0] & 0xfe00) == 0xfc00
+                    || (ip.segments()[0] & 0xffc0) == 0xfe80)
+            }
             _ => true,
         })
     };
-    let unspecified = addr.iter().any(|p| matches!(p, Protocol::Ip4(ip) if ip.is_unspecified()) || matches!(p, Protocol::Ip6(ip) if ip.is_unspecified()));
+    let unspecified = addr.iter().any(|p| {
+        matches!(p, Protocol::Ip4(ip) if ip.is_unspecified())
+            || matches!(p, Protocol::Ip6(ip) if ip.is_unspecified())
+    });
     !unspecified && (global(addr) || !global(via))
 }
 
@@ -220,7 +260,11 @@ enum Cmd {
     Publish(Vec<String>, Vec<u8>),
     Subscribe(String),
     Unsubscribe(String),
-    Request(PeerId, pb::PeerRequest, oneshot::Sender<Result<pb::PeerResponse, String>>),
+    Request(
+        PeerId,
+        pb::PeerRequest,
+        oneshot::Sender<Result<pb::PeerResponse, String>>,
+    ),
     Respond(ResponseChannel<pb::PeerResponse>, pb::PeerResponse),
     /// who announced they hold posts under this anchor
     FindProviders(H32, mpsc::UnboundedSender<PeerId>),
@@ -245,7 +289,7 @@ impl P2p {
     }
     /// Subscribe to exactly these topics.
     pub fn set_topics(&self, want: BTreeSet<String>) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         for t in st.topics.difference(&want) {
             let _ = self.cmd.send(Cmd::Unsubscribe(t.clone()));
         }
@@ -254,14 +298,20 @@ impl P2p {
         }
         st.topics = want;
     }
-    pub async fn request(&self, peer: PeerId, req: pb::PeerRequest) -> Result<pb::PeerResponse, String> {
+    pub async fn request(
+        &self,
+        peer: PeerId,
+        req: pb::PeerRequest,
+    ) -> Result<pb::PeerResponse, String> {
         // a peer just found (e.g. a provider) may still be connecting: give it a moment
         let end = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !self.state.lock().unwrap().peers.contains_key(&peer) && tokio::time::Instant::now() < end {
+        while !self.state.lock().peers.contains_key(&peer) && tokio::time::Instant::now() < end {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let (tx, rx) = oneshot::channel();
-        self.cmd.send(Cmd::Request(peer, req, tx)).map_err(|_| "network stopped".to_string())?;
+        self.cmd
+            .send(Cmd::Request(peer, req, tx))
+            .map_err(|_| "network stopped".to_string())?;
         rx.await.map_err(|_| "network stopped".to_string())?
     }
     /// Peers that announced they hold posts under `anchor` (Kademlia provider
@@ -286,13 +336,18 @@ impl P2p {
         let _ = self.cmd.send(Cmd::SetProvided(anchors));
     }
     pub fn peers(&self) -> Vec<(PeerId, PeerInfo)> {
-        self.state.lock().unwrap().peers.iter().map(|(p, i)| (*p, i.clone())).collect()
+        self.state
+            .lock()
+            .peers
+            .iter()
+            .map(|(p, i)| (*p, i.clone()))
+            .collect()
     }
     pub fn peer_count(&self) -> usize {
-        self.state.lock().unwrap().peers.len()
+        self.state.lock().peers.len()
     }
     pub fn listen_addrs(&self) -> Vec<Multiaddr> {
-        self.state.lock().unwrap().listen.clone()
+        self.state.lock().listen.clone()
     }
     /// Close every connection (peers are told, so they notice at once) and stop
     /// networking; returns once done, or after 3 s. The node keeps serving its API.
@@ -306,7 +361,13 @@ impl P2p {
 
 /// Dial addresses from the book that are due, up to `want`, then peers Kademlia
 /// knows about. Returns how many dials started.
-fn fill(swarm: &mut libp2p::Swarm<Behaviour>, book: &mut HashMap<Multiaddr, Entry>, dialing: &mut HashMap<libp2p::swarm::ConnectionId, Multiaddr>, me: PeerId, mut want: usize) -> usize {
+fn fill(
+    swarm: &mut libp2p::Swarm<Behaviour>,
+    book: &mut HashMap<Multiaddr, Entry>,
+    dialing: &mut HashMap<libp2p::swarm::ConnectionId, Multiaddr>,
+    me: PeerId,
+    mut want: usize,
+) -> usize {
     let connected: HashSet<PeerId> = swarm.connected_peers().copied().collect();
     let t = now();
     let mut due: Vec<(Multiaddr, Entry)> = book
@@ -328,7 +389,14 @@ fn fill(swarm: &mut libp2p::Swarm<Behaviour>, book: &mut HashMap<Multiaddr, Entr
         want = want.saturating_sub(1);
         started += 1;
     }
-    let found: Vec<PeerId> = swarm.behaviour_mut().kad.kbuckets().flat_map(|b| b.iter().map(|e| *e.node.key.preimage()).collect::<Vec<_>>()).filter(|p| !connected.contains(p) && *p != me).take(want).collect();
+    let found: Vec<PeerId> = swarm
+        .behaviour_mut()
+        .kad
+        .kbuckets()
+        .flat_map(|b| b.iter().map(|e| *e.node.key.preimage()).collect::<Vec<_>>())
+        .filter(|p| !connected.contains(p) && *p != me)
+        .take(want)
+        .collect();
     for p in found {
         let _ = swarm.dial(DialOpts::peer_id(p).build());
         started += 1;
@@ -337,16 +405,25 @@ fn fill(swarm: &mut libp2p::Swarm<Behaviour>, book: &mut HashMap<Multiaddr, Entr
 }
 
 /// Mirror the address book into `State` for `info`.
-fn report(book: &HashMap<Multiaddr, Entry>, dialing: &HashMap<libp2p::swarm::ConnectionId, Multiaddr>, p2p: &P2p) {
-    let retry_at = book.iter().filter(|(a, _)| !dialing.values().any(|d| d == *a)).map(|(_, e)| e.next).min().unwrap_or(0);
-    let mut st = p2p.state.lock().unwrap();
+fn report(
+    book: &HashMap<Multiaddr, Entry>,
+    dialing: &HashMap<libp2p::swarm::ConnectionId, Multiaddr>,
+    p2p: &P2p,
+) {
+    let retry_at = book
+        .iter()
+        .filter(|(a, _)| !dialing.values().any(|d| d == *a))
+        .map(|(_, e)| e.next)
+        .min()
+        .unwrap_or(0);
+    let mut st = p2p.state.lock();
     st.known_addrs = book.len();
     st.retry_at = retry_at;
 }
 
 /// Start the swarm for `node`, listening on `listen` (the node's `host:port`).
 pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
-    let key = identity(&node.keys);
+    let key = identity(&node.keys)?;
     let peer_id = key.public().to_peer_id();
     let mut swarm = libp2p::SwarmBuilder::with_existing_identity(key)
         .with_tokio()
@@ -360,24 +437,36 @@ pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
                 .validate_messages()
                 // the same event on the same topic is the same message, whoever publishes it
                 .message_id_fn(|m: &gossipsub::Message| {
-                    let id = pb::decode::<pb::Event>(&m.data).map(|e| e.id).unwrap_or_default();
+                    let id = pb::decode::<pb::Event>(&m.data)
+                        .map(|e| e.id)
+                        .unwrap_or_default();
                     MessageId::from([m.topic.as_str().as_bytes(), b"\0", &id].concat())
                 })
                 .build()
                 .map_err(|e| e.to_string())?;
-            let gossip = gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Anonymous, gossip_cfg)?;
+            let gossip =
+                gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Anonymous, gossip_cfg)?;
             let mut kcfg = kad::Config::new(KAD_PROTOCOL);
             kcfg.set_query_timeout(Duration::from_secs(30));
             kcfg.set_provider_publication_interval(Some(Duration::from_secs(6 * 3600)));
             kcfg.set_provider_record_ttl(Some(Duration::from_secs(24 * 3600)));
-            let kad = kad::Behaviour::with_config(key.public().to_peer_id(), kad::store::MemoryStore::new(key.public().to_peer_id()), kcfg);
+            let kad = kad::Behaviour::with_config(
+                key.public().to_peer_id(),
+                kad::store::MemoryStore::new(key.public().to_peer_id()),
+                kcfg,
+            );
             let req = request_response::Behaviour::with_codec(
                 Codec,
                 [(REQ_PROTOCOL, ProtocolSupport::Full)],
-                request_response::Config::default().with_request_timeout(Duration::from_secs(20)).with_max_concurrent_streams(64),
+                request_response::Config::default()
+                    .with_request_timeout(Duration::from_secs(20))
+                    .with_max_concurrent_streams(64),
             );
             Ok(Behaviour {
-                identify: identify::Behaviour::new(identify::Config::new(ID_PROTOCOL.into(), key.public()).with_agent_version(format!("sametra/{}", env!("CARGO_PKG_VERSION")))),
+                identify: identify::Behaviour::new(
+                    identify::Config::new(ID_PROTOCOL.into(), key.public())
+                        .with_agent_version(format!("sametra/{}", env!("CARGO_PKG_VERSION"))),
+                ),
                 ping: ping::Behaviour::default(),
                 kad,
                 gossip,
@@ -389,40 +478,69 @@ pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
         .build();
 
     let listen = listen_addr(&node.cfg.listen)?;
-    swarm.listen_on(listen.clone()).map_err(|e| format!("p2p listen {listen}: {e}"))?;
+    swarm
+        .listen_on(listen.clone())
+        .map_err(|e| format!("p2p listen {listen}: {e}"))?;
     if let Some(p) = &node.cfg.public_addr {
         let a = parse_addr(p)?;
         swarm.add_external_address(a);
         swarm.behaviour_mut().kad.set_mode(Some(kad::Mode::Server));
     }
     let (tx, rx) = mpsc::unbounded_channel();
-    let p2p = Arc::new(P2p { peer_id, cmd: tx, state: Mutex::default() });
+    let p2p = Arc::new(P2p {
+        peer_id,
+        cmd: tx,
+        state: Mutex::default(),
+    });
     tokio::spawn(run(swarm, rx, Arc::downgrade(node), p2p.clone()));
     Ok(p2p)
 }
 
 /// QUIC on the UDP port with the same number as the node's TCP listener.
 fn listen_addr(listen: &str) -> Result<Multiaddr, String> {
-    let sa: std::net::SocketAddr = listen.parse().map_err(|_| format!("--listen '{listen}': expected ip:port"))?;
+    let sa: std::net::SocketAddr = listen
+        .parse()
+        .map_err(|_| format!("--listen '{listen}': expected ip:port"))?;
     let ip = match sa.ip() {
         std::net::IpAddr::V4(ip) => Protocol::Ip4(ip),
         std::net::IpAddr::V6(ip) => Protocol::Ip6(ip),
     };
-    Ok(Multiaddr::empty().with(ip).with(Protocol::Udp(sa.port())).with(Protocol::QuicV1))
+    Ok(Multiaddr::empty()
+        .with(ip)
+        .with(Protocol::Udp(sa.port()))
+        .with(Protocol::QuicV1))
+}
+
+/// Nanoseconds since the epoch: an id of last resort when the OS has no randomness.
+pub(crate) fn nanos() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
-async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceiver<Cmd>, node: Weak<Node>, p2p: Arc<P2p>) {
-    let mut pending: HashMap<OutboundRequestId, oneshot::Sender<Result<pb::PeerResponse, String>>> = HashMap::new();
+async fn run(
+    mut swarm: libp2p::Swarm<Behaviour>,
+    mut rx: mpsc::UnboundedReceiver<Cmd>,
+    node: Weak<Node>,
+    p2p: Arc<P2p>,
+) {
+    let mut pending: HashMap<OutboundRequestId, oneshot::Sender<Result<pb::PeerResponse, String>>> =
+        HashMap::new();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     // the address book: where peers were reached, and when to try again
     let mut book: HashMap<Multiaddr, Entry> = HashMap::new();
     let mut dialing: HashMap<libp2p::swarm::ConnectionId, Multiaddr> = HashMap::new();
     let hello = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut finding: HashMap<kad::QueryId, (mpsc::UnboundedSender<PeerId>, Vec<PeerId>)> = HashMap::new();
+    let mut finding: HashMap<kad::QueryId, (mpsc::UnboundedSender<PeerId>, Vec<PeerId>)> =
+        HashMap::new();
     let mut routed = false;
     let mut ticks = 0u64;
     if let Some(n) = node.upgrade() {
@@ -436,10 +554,12 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
             }
         }
         if book.is_empty() {
-            tracing::warn!("no peers to connect to: this node is on its own until one dials it (start it with --peer host:port to join a network)");
+            tracing::warn!(
+                "no peers to connect to: this node is on its own until one dials it (start it with --peer host:port to join a network)"
+            );
         }
     }
-    p2p.state.lock().unwrap().alone_since = now();
+    p2p.state.lock().alone_since = now();
     loop {
         tokio::select! {
             cmd = rx.recv() => {
@@ -491,7 +611,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                         finding.insert(id, (back, vec![]));
                     }
                     Cmd::SetProvided(want) => {
-                        let mut st = p2p.state.lock().unwrap();
+                        let mut st = p2p.state.lock();
                         for a in st.provided.difference(&want) {
                             b.kad.stop_providing(&kad::RecordKey::new(&a.0));
                         }
@@ -510,7 +630,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                 match ev {
                     SwarmEvent::NewListenAddr { address, .. } => {
                         tracing::info!(addr = %address, "p2p listening");
-                        p2p.state.lock().unwrap().listen.push(address.with_p2p(p2p.peer_id).unwrap_or_else(|a| a));
+                        p2p.state.lock().listen.push(address.with_p2p(p2p.peer_id).unwrap_or_else(|a| a));
                     }
                     SwarmEvent::ConnectionEstablished { peer_id, endpoint, num_established, connection_id, .. } => {
                         let outbound = endpoint.is_dialer();
@@ -519,17 +639,17 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                             let e = book.entry(a).or_default();
                             (e.fails, e.next) = (0, 0);
                         }
-                        let was_alone = std::mem::take(&mut p2p.state.lock().unwrap().alone_since);
+                        let was_alone = std::mem::take(&mut p2p.state.lock().alone_since);
                         if was_alone > 0 {
                             // back on the network: rejoin the DHT and announce what we hold
                             // again (on the first route); `catch_up` below fetches what we missed
                             tracing::info!(peer = %peer_id, alone_for = now().saturating_sub(was_alone), "connected to the network");
                             routed = false;
-                            p2p.state.lock().unwrap().dial_error.clear();
+                            p2p.state.lock().dial_error.clear();
                         }
                         if num_established.get() == 1 {
                             tracing::info!(peer = %peer_id, %addr, outbound, "peer connected");
-                            p2p.state.lock().unwrap().peers.insert(peer_id, PeerInfo { addr: addr.clone(), outbound, since: now(), topics: HashSet::new() });
+                            p2p.state.lock().peers.insert(peer_id, PeerInfo { addr: addr.clone(), outbound, since: now(), topics: HashSet::new() });
                             if outbound {
                                 swarm.behaviour_mut().kad.add_address(&peer_id, addr);
                             }
@@ -542,7 +662,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                     }
                     SwarmEvent::ConnectionClosed { peer_id, num_established: 0, cause, .. } => {
                         let alone = {
-                            let mut st = p2p.state.lock().unwrap();
+                            let mut st = p2p.state.lock();
                             st.peers.remove(&peer_id);
                             st.peers.is_empty() && st.alone_since == 0
                         };
@@ -550,7 +670,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                         if alone {
                             // the last one: look for the network again, every address at once
                             tracing::warn!(known = book.len(), "lost every peer; reconnecting");
-                            p2p.state.lock().unwrap().alone_since = now();
+                            p2p.state.lock().alone_since = now();
                             for e in book.values_mut() {
                                 (e.fails, e.next) = (0, 0);
                             }
@@ -560,7 +680,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                     }
                     SwarmEvent::OutgoingConnectionError { connection_id, error, .. } => {
                         if let Some(a) = dialing.remove(&connection_id) {
-                            let alone = p2p.state.lock().unwrap().alone_since > 0;
+                            let alone = p2p.state.lock().alone_since > 0;
                             let e = book.entry(a.clone()).or_default();
                             e.fails += 1;
                             let wait = backoff(e.fails, e.configured, alone);
@@ -575,7 +695,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                             if !configured && fails >= 8 {
                                 book.remove(&a);
                             }
-                            p2p.state.lock().unwrap().dial_error = format!("{a}: {error}");
+                            p2p.state.lock().dial_error = format!("{a}: {error}");
                             report(&book, &dialing, &p2p);
                         }
                     }
@@ -583,7 +703,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                         if info.protocols.contains(&KAD_PROTOCOL) {
                             // a peer that serves the DHT: remember where it can be dialed,
                             // so it can be found again if we lose touch
-                            let via = p2p.state.lock().unwrap().peers.get(&peer_id).map(|p| p.addr.clone());
+                            let via = p2p.state.lock().peers.get(&peer_id).map(|p| p.addr.clone());
                             for a in info.listen_addrs {
                                 if via.as_ref().is_some_and(|v| worth_dialing(&a, v)) {
                                     let full = if matches!(a.iter().last(), Some(Protocol::P2p(_))) { a.clone() } else { a.clone().with(Protocol::P2p(peer_id)) };
@@ -593,7 +713,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                             }
                             if !routed {
                                 routed = true;
-                                let provided = p2p.state.lock().unwrap().provided.clone();
+                                let provided = p2p.state.lock().provided.clone();
                                 for a in provided {
                                     let _ = swarm.behaviour_mut().kad.start_providing(kad::RecordKey::new(&a.0));
                                 }
@@ -634,7 +754,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                         kad::Event::RoutingUpdated { .. } if !routed => {
                             // the first route: announce what we hold now that someone can store it
                             routed = true;
-                            let provided = p2p.state.lock().unwrap().provided.clone();
+                            let provided = p2p.state.lock().provided.clone();
                             for a in provided {
                                 let _ = swarm.behaviour_mut().kad.start_providing(kad::RecordKey::new(&a.0));
                             }
@@ -671,12 +791,12 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                                     n.heartbeat();
                                 });
                             }
-                            if let Some(p) = p2p.state.lock().unwrap().peers.get_mut(&peer_id) {
+                            if let Some(p) = p2p.state.lock().peers.get_mut(&peer_id) {
                                 p.topics.insert(topic);
                             }
                         }
                         gossipsub::Event::Unsubscribed { peer_id, topic } => {
-                            if let Some(p) = p2p.state.lock().unwrap().peers.get_mut(&peer_id) {
+                            if let Some(p) = p2p.state.lock().peers.get_mut(&peer_id) {
                                 p.topics.remove(&topic.into_string());
                             }
                         }
@@ -709,7 +829,7 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
                 let Some(n) = node.upgrade() else { break };
                 // keep up to max_peers outbound connections: the address book first,
                 // then peers Kademlia knows about
-                let outbound = p2p.state.lock().unwrap().peers.values().filter(|p| p.outbound).count();
+                let outbound = p2p.state.lock().peers.values().filter(|p| p.outbound).count();
                 if outbound < n.cfg.max_peers {
                     fill(&mut swarm, &mut book, &mut dialing, p2p.peer_id, n.cfg.max_peers - outbound);
                 }
@@ -734,7 +854,15 @@ async fn run(mut swarm: libp2p::Swarm<Behaviour>, mut rx: mpsc::UnboundedReceive
 /// Pull what we missed from a peer that just connected: reconcile everything we
 /// keep (or, on a scoped node, what it follows and needs) and fetch the difference.
 async fn catch_up(node: &Arc<Node>, _p2p: &P2p, peer: PeerId) {
-    let filters: Vec<Filter> = node.sync_filters(0).into_iter().map(|f| Filter { since: None, limit: None, ..f }).collect();
+    let filters: Vec<Filter> = node
+        .sync_filters(0)
+        .into_iter()
+        .map(|f| Filter {
+            since: None,
+            limit: None,
+            ..f
+        })
+        .collect();
     match node.reconcile(peer, filters, false, CATCH_UP_MAX).await {
         Ok((fetched, they_lack)) => tracing::debug!(peer = %peer, fetched, they_lack, "caught up"),
         Err(e) => tracing::debug!(peer = %peer, error = %e, "catch-up failed"),
@@ -745,14 +873,18 @@ async fn catch_up(node: &Arc<Node>, _p2p: &P2p, peer: PeerId) {
 const CATCH_UP_MAX: usize = 20_000;
 
 /// The (time, id) set of what we hold that matches `filters`, for Negentropy.
-fn neg_storage(node: &Node, filters: &[Filter]) -> Result<negentropy::NegentropyStorageVector, String> {
+fn neg_storage(
+    node: &Node,
+    filters: &[Filter],
+) -> Result<negentropy::NegentropyStorageVector, String> {
     let mut s = negentropy::NegentropyStorageVector::new();
     let mut seen = HashSet::new();
-    let st = node.store.lock().unwrap();
+    let st = node.store.lock();
     for f in filters {
         for e in st.query(f, 1_000_000) {
             if seen.insert(e.id) {
-                s.insert(e.created_at, negentropy::Id::from_byte_array(e.id.0)).map_err(|e| e.to_string())?;
+                s.insert(e.created_at, negentropy::Id::from_byte_array(e.id.0))
+                    .map_err(|e| e.to_string())?;
             }
         }
     }
@@ -769,15 +901,24 @@ async fn answer(node: &Arc<Node>, peer: PeerId, r: pb::PeerRequest) -> pb::PeerR
             .and_then(|s| negentropy::Negentropy::owned(s, 0).map_err(|e| e.to_string()))
             .and_then(|mut n| n.reconcile(&r.negentropy).map_err(|e| e.to_string()));
         return match out {
-            Ok(m) => pb::PeerResponse { negentropy: m, ..Default::default() },
-            Err(e) => pb::PeerResponse { error: format!("reconcile: {e}"), ..Default::default() },
+            Ok(m) => pb::PeerResponse {
+                negentropy: m,
+                ..Default::default()
+            },
+            Err(e) => pb::PeerResponse {
+                error: format!("reconcile: {e}"),
+                ..Default::default()
+            },
         };
     }
     let search = filters.iter().any(|f| f.search.is_some());
     let hops = r.hops.min(crate::node::MAX_HOPS);
     let mut hits: Vec<Ev> = {
-        let st = node.store.lock().unwrap();
-        filters.iter().flat_map(|f| st.query(f, if search { 200 } else { 5000 })).collect()
+        let st = node.store.lock();
+        filters
+            .iter()
+            .flat_map(|f| st.query(f, if search { 200 } else { 5000 }))
+            .collect()
     };
     let mut seen = HashSet::new();
     hits.retain(|e| seen.insert(e.id));
@@ -786,8 +927,15 @@ async fn answer(node: &Arc<Node>, peer: PeerId, r: pb::PeerRequest) -> pb::PeerR
         && let Some(q) = filters.iter().find_map(|f| f.search.clone())
     {
         let close = node.semantic_hits(&q, 50).await;
-        let rest: Vec<Filter> = filters.iter().map(|f| Filter { search: None, limit: None, ..f.clone() }).collect();
-        let st = node.store.lock().unwrap();
+        let rest: Vec<Filter> = filters
+            .iter()
+            .map(|f| Filter {
+                search: None,
+                limit: None,
+                ..f.clone()
+            })
+            .collect();
+        let st = node.store.lock();
         for (id, _) in close {
             if let Some(e) = st.get(&id)
                 && rest.iter().any(|f| f.matches(e))
@@ -800,7 +948,7 @@ async fn answer(node: &Arc<Node>, peer: PeerId, r: pb::PeerRequest) -> pb::PeerR
     {
         // popularity: found by a search, or fetched by id
         let by_id = filters.iter().any(|f| f.ids.is_some());
-        let mut st = node.store.lock().unwrap();
+        let mut st = node.store.lock();
         for e in hits.iter().take(200) {
             if search {
                 st.bump(&e.id, 0.2)
@@ -810,25 +958,44 @@ async fn answer(node: &Arc<Node>, peer: PeerId, r: pb::PeerRequest) -> pb::PeerR
         }
     }
     // forward a search further only while few are in flight (shared with clients' searches)
-    let slot = (search && hops > 0 && !r.search_id.is_empty() && r.search_id.len() <= 64 && node.fresh_search(&r.search_id))
-        .then(|| node.search_slots.clone().try_acquire_owned().ok())
-        .flatten();
+    let slot = (search
+        && hops > 0
+        && !r.search_id.is_empty()
+        && r.search_id.len() <= 64
+        && node.fresh_search(&r.search_id))
+    .then(|| node.search_slots.clone().try_acquire_owned().ok())
+    .flatten();
     if let Some(_slot) = slot {
         let near = node.near_peers(Some(peer));
-        let more = node.ask_with(&near, filters, crate::node::search_timeout(hops - 1), hops - 1, Some(r.search_id), r.semantic).await;
+        let more = node
+            .ask_with(
+                &near,
+                filters,
+                crate::node::search_timeout(hops - 1),
+                hops - 1,
+                Some(r.search_id),
+                r.semantic,
+            )
+            .await;
         for e in more {
             if seen.insert(e.id) {
                 hits.push(e);
             }
         }
     }
-    pb::PeerResponse { events: hits.iter().map(|e| e.to_pb()).collect(), ..Default::default() }
+    pb::PeerResponse {
+        events: hits.iter().map(|e| e.to_pb()).collect(),
+        ..Default::default()
+    }
 }
 
 /// Which gossip topics an event goes to.
 pub fn topics_for(e: &Event) -> Vec<String> {
     let mut t = vec![ALL.to_string()];
-    if crate::node::GLOBAL_KINDS.contains(&e.kind) || e.kind == K_HEARTBEAT || crate::node::is_mention(e) {
+    if crate::node::GLOBAL_KINDS.contains(&e.kind)
+        || e.kind == K_HEARTBEAT
+        || crate::node::is_mention(e)
+    {
         t.push(META.into());
     }
     if e.kind == K_POST {
@@ -846,12 +1013,19 @@ impl Node {
             t.insert(ALL.into());
             return t;
         }
-        let st = self.store.lock().unwrap();
-        for f in self.following.lock().unwrap().iter() {
+        let st = self.store.lock();
+        for f in self.following.lock().iter() {
             let root = st.get(f).and_then(|e| e.root()).unwrap_or(*f);
             t.insert(tree_topic(&root));
         }
-        let mine = st.query(&Filter { kinds: Some(vec![K_POST]), authors: Some(vec![self.keys.pubkey.hex()]), ..Default::default() }, 2000);
+        let mine = st.query(
+            &Filter {
+                kinds: Some(vec![K_POST]),
+                authors: Some(vec![self.keys.pubkey.hex()]),
+                ..Default::default()
+            },
+            2000,
+        );
         for e in mine {
             t.insert(tree_topic(&e.root().unwrap_or(e.id)));
         }
@@ -867,7 +1041,10 @@ impl Node {
     /// one it arrived on: GossipSub already carries it there).
     pub(crate) fn gossip(&self, e: &Event, arrived_on: Option<&str>) {
         if let Some(p) = self.p2p.get() {
-            let topics: Vec<String> = topics_for(e).into_iter().filter(|t| Some(t.as_str()) != arrived_on).collect();
+            let topics: Vec<String> = topics_for(e)
+                .into_iter()
+                .filter(|t| Some(t.as_str()) != arrived_on)
+                .collect();
             if !topics.is_empty() {
                 p.publish(topics, pb::encode(&e.to_pb()));
             }
@@ -875,8 +1052,17 @@ impl Node {
     }
     /// Connected peers, for `peers` and `info`.
     pub fn peer_list(&self) -> Vec<pb::Peer> {
-        let Some(p) = self.p2p.get() else { return vec![] };
-        p.peers().into_iter().map(|(id, i)| pb::Peer { addr: i.addr.with_p2p(id).unwrap_or_else(|a| a).to_string(), outbound: i.outbound, since: i.since }).collect()
+        let Some(p) = self.p2p.get() else {
+            return vec![];
+        };
+        p.peers()
+            .into_iter()
+            .map(|(id, i)| pb::Peer {
+                addr: i.addr.with_p2p(id).unwrap_or_else(|a| a).to_string(),
+                outbound: i.outbound,
+                since: i.since,
+            })
+            .collect()
     }
     pub fn peer_count(&self) -> usize {
         self.p2p.get().map(|p| p.peer_count()).unwrap_or(0)
@@ -885,23 +1071,54 @@ impl Node {
     /// Send `filters` to up to FANOUT peers (except `exclude`) and collect what
     /// they return until all answered or `timeout` passed. What comes back is
     /// stored (it was asked for).
-    pub async fn ask_peers(&self, filters: Vec<Filter>, timeout: Duration, hops: u32, exclude: Option<PeerId>, sid: Option<String>) -> Vec<Ev> {
+    pub async fn ask_peers(
+        &self,
+        filters: Vec<Filter>,
+        timeout: Duration,
+        hops: u32,
+        exclude: Option<PeerId>,
+        sid: Option<String>,
+    ) -> Vec<Ev> {
         let peers = self.near_peers(exclude);
-        self.ask_with(&peers, filters, timeout, hops, sid, false).await
+        self.ask_with(&peers, filters, timeout, hops, sid, false)
+            .await
     }
 
     /// Up to FANOUT connected peers (except `exclude`).
     pub fn near_peers(&self, exclude: Option<PeerId>) -> Vec<PeerId> {
-        let Some(p2p) = self.p2p.get() else { return vec![] };
-        p2p.peers().into_iter().map(|x| x.0).filter(|p| Some(*p) != exclude).take(crate::node::FANOUT).collect()
+        let Some(p2p) = self.p2p.get() else {
+            return vec![];
+        };
+        p2p.peers()
+            .into_iter()
+            .map(|x| x.0)
+            .filter(|p| Some(*p) != exclude)
+            .take(crate::node::FANOUT)
+            .collect()
     }
 
     /// Send `filters` to these peers (connecting if needed) and collect, store
     /// and return what they answer within `timeout`. `semantic`: a search that
     /// peers may also run by meaning.
-    pub async fn ask_with(&self, peers: &[PeerId], filters: Vec<Filter>, timeout: Duration, hops: u32, sid: Option<String>, semantic: bool) -> Vec<Ev> {
-        let Some(p2p) = self.p2p.get().cloned() else { return vec![] };
-        let req = pb::PeerRequest { filters: filters.iter().map(Filter::to_pb).collect(), hops, search_id: sid.unwrap_or_default(), semantic, ..Default::default() };
+    pub async fn ask_with(
+        &self,
+        peers: &[PeerId],
+        filters: Vec<Filter>,
+        timeout: Duration,
+        hops: u32,
+        sid: Option<String>,
+        semantic: bool,
+    ) -> Vec<Ev> {
+        let Some(p2p) = self.p2p.get().cloned() else {
+            return vec![];
+        };
+        let req = pb::PeerRequest {
+            filters: filters.iter().map(Filter::to_pb).collect(),
+            hops,
+            search_id: sid.unwrap_or_default(),
+            semantic,
+            ..Default::default()
+        };
         let started = tokio::time::Instant::now();
         let asks = peers.iter().map(|p| {
             let (p2p, req) = (p2p.clone(), req.clone());
@@ -926,17 +1143,31 @@ impl Node {
                 _ => unanswered += 1,
             }
         }
-        tracing::debug!(hops, asked = peers.len(), unanswered, found = out.len(), ms = started.elapsed().as_millis() as u64, "asked peers");
+        tracing::debug!(
+            hops,
+            asked = peers.len(),
+            unanswered,
+            found = out.len(),
+            ms = started.elapsed().as_millis() as u64,
+            "asked peers"
+        );
         out
     }
 
     /// Reconcile the events matching `filters` with `peer` (Negentropy) and fetch
     /// what we lack, up to `max`. `force` keeps them even outside our interests
     /// (they were asked for). Returns (fetched, how many we have that they lack).
-    pub async fn reconcile(&self, peer: PeerId, filters: Vec<Filter>, force: bool, max: usize) -> Result<(usize, usize), String> {
+    pub async fn reconcile(
+        &self,
+        peer: PeerId,
+        filters: Vec<Filter>,
+        force: bool,
+        max: usize,
+    ) -> Result<(usize, usize), String> {
         let p2p = self.p2p.get().cloned().ok_or("no network")?;
         let storage = neg_storage(self, &filters)?;
-        let mut neg = negentropy::Negentropy::owned(storage, NEG_FRAME).map_err(|e| e.to_string())?;
+        let mut neg =
+            negentropy::Negentropy::owned(storage, NEG_FRAME).map_err(|e| e.to_string())?;
         let mut msg = neg.initiate().map_err(|e| e.to_string())?;
         let pf: Vec<pb::Filter> = filters.iter().map(Filter::to_pb).collect();
         let (mut have, mut need) = (Vec::new(), Vec::new());
@@ -944,11 +1175,23 @@ impl Node {
             if round == NEG_ROUNDS {
                 return Err("reconciliation did not converge".into());
             }
-            let r = p2p.request(peer, pb::PeerRequest { filters: pf.clone(), negentropy: msg, ..Default::default() }).await?;
+            let r = p2p
+                .request(
+                    peer,
+                    pb::PeerRequest {
+                        filters: pf.clone(),
+                        negentropy: msg,
+                        ..Default::default()
+                    },
+                )
+                .await?;
             if !r.error.is_empty() {
                 return Err(r.error);
             }
-            match neg.reconcile_with_ids(&r.negentropy, &mut have, &mut need).map_err(|e| e.to_string())? {
+            match neg
+                .reconcile_with_ids(&r.negentropy, &mut have, &mut need)
+                .map_err(|e| e.to_string())?
+            {
                 Some(next) => msg = next,
                 None => break,
             }
@@ -957,7 +1200,16 @@ impl Node {
         let mut fetched = 0;
         for chunk in need.chunks(200).take(max.div_ceil(200)) {
             let ids: Vec<String> = chunk.iter().map(|i| hex::encode(i.as_bytes())).collect();
-            let req = pb::PeerRequest { filters: vec![Filter { ids: Some(ids), ..Default::default() }.to_pb()], ..Default::default() };
+            let req = pb::PeerRequest {
+                filters: vec![
+                    Filter {
+                        ids: Some(ids),
+                        ..Default::default()
+                    }
+                    .to_pb(),
+                ],
+                ..Default::default()
+            };
             let r = p2p.request(peer, req).await?;
             for e in r.events.into_iter().filter_map(Event::from_pb) {
                 if matches!(self.ingest(e, ORIGIN_SYNC, force), Ok((_, true))) {
@@ -973,20 +1225,33 @@ impl Node {
     /// plus connected peers; each is reconciled with (Negentropy), so only what
     /// is missing moves. Returns how many events arrived.
     pub async fn fetch_subtree(&self, id: H32, budget: Duration) -> usize {
-        let Some(p2p) = self.p2p.get().cloned() else { return 0 };
+        let Some(p2p) = self.p2p.get().cloned() else {
+            return 0;
+        };
         let work = async {
             // where to look: the post's nearest anchor (itself if we do not hold it yet)
-            let known = self.store.lock().unwrap().get(&id).cloned();
+            let known = self.store.lock().get(&id).cloned();
             let mut fetched = 0;
             let known = match known {
                 Some(e) => Some(e),
                 None => {
-                    let got = self.remote_fetch(vec![Filter { ids: Some(vec![id.hex()]), ..Default::default() }], Duration::from_millis(1500)).await;
+                    let got = self
+                        .remote_fetch(
+                            vec![Filter {
+                                ids: Some(vec![id.hex()]),
+                                ..Default::default()
+                            }],
+                            Duration::from_millis(1500),
+                        )
+                        .await;
                     fetched += got.len();
                     got.into_iter().find(|e| e.id == id)
                 }
             };
-            let anchor = known.as_ref().and_then(|e| e.anchors().last().copied()).unwrap_or(id);
+            let anchor = known
+                .as_ref()
+                .and_then(|e| e.anchors().last().copied())
+                .unwrap_or(id);
             let mut peers = p2p.find_providers(anchor).await;
             for (p, _) in p2p.peers() {
                 if !peers.contains(&p) {
@@ -994,8 +1259,22 @@ impl Node {
                 }
             }
             peers.truncate(4);
-            let filters = vec![Filter { ids: Some(vec![id.hex()]), ..Default::default() }, Filter { tags: vec![("e".into(), vec![id.hex()])], ..Default::default() }];
-            let results = libp2p::futures::future::join_all(peers.iter().map(|p| self.reconcile(*p, filters.clone(), true, 5000))).await;
+            let filters = vec![
+                Filter {
+                    ids: Some(vec![id.hex()]),
+                    ..Default::default()
+                },
+                Filter {
+                    tags: vec![("e".into(), vec![id.hex()])],
+                    ..Default::default()
+                },
+            ];
+            let results = libp2p::futures::future::join_all(
+                peers
+                    .iter()
+                    .map(|p| self.reconcile(*p, filters.clone(), true, 5000)),
+            )
+            .await;
             for (p, r) in peers.iter().zip(results) {
                 match r {
                     Ok((n, _)) => fetched += n,
@@ -1010,7 +1289,9 @@ impl Node {
 
     /// Announce the anchors we hold posts under now (also done every minute).
     pub fn announce_anchors(self: &Arc<Self>) {
-        let Some(p) = self.p2p.get().cloned() else { return };
+        let Some(p) = self.p2p.get().cloned() else {
+            return;
+        };
         let n = self.clone();
         tokio::task::spawn_blocking(move || p.set_provided(n.to_provide()));
     }
@@ -1022,9 +1303,19 @@ impl Node {
         let anchors = self.anchors_held(MAX_PROVIDED);
         let mut words: Vec<String> = Vec::new();
         {
-            let st = self.store.lock().unwrap();
-            let titled = anchors.iter().filter_map(|a| st.get(a)).filter_map(|e| e.tag("title").map(String::from));
-            let mine = st.query(&Filter { kinds: Some(vec![K_CAPABILITY]), authors: Some(vec![self.keys.pubkey.hex()]), ..Default::default() }, 100);
+            let st = self.store.lock();
+            let titled = anchors
+                .iter()
+                .filter_map(|a| st.get(a))
+                .filter_map(|e| e.tag("title").map(String::from));
+            let mine = st.query(
+                &Filter {
+                    kinds: Some(vec![K_CAPABILITY]),
+                    authors: Some(vec![self.keys.pubkey.hex()]),
+                    ..Default::default()
+                },
+                100,
+            );
             let caps = mine.iter().map(|e| e.searchable_text());
             for text in titled.chain(caps) {
                 for w in crate::index::analyze(&text) {
@@ -1041,7 +1332,7 @@ impl Node {
         // nodes with the same embedding model share these keys)
         let mut semantic = BTreeSet::new();
         {
-            let vs = self.vectors.read().unwrap();
+            let vs = self.vectors.read();
             if !vs.model.is_empty() {
                 for v in anchors.iter().filter_map(|a| vs.get(a)) {
                     if semantic.len() >= MAX_TERMS {
@@ -1062,14 +1353,20 @@ impl Node {
     pub fn anchors_held(&self, max: usize) -> BTreeSet<H32> {
         let mut counts: HashMap<H32, usize> = HashMap::new();
         {
-            let st = self.store.lock().unwrap();
-            for e in st.query(&Filter { kinds: Some(vec![K_POST]), ..Default::default() }, usize::MAX) {
+            let st = self.store.lock();
+            for e in st.query(
+                &Filter {
+                    kinds: Some(vec![K_POST]),
+                    ..Default::default()
+                },
+                usize::MAX,
+            ) {
                 for a in e.anchors() {
                     *counts.entry(a).or_default() += 1;
                 }
             }
         }
-        let mut out: BTreeSet<H32> = self.following.lock().unwrap().iter().copied().take(max).collect();
+        let mut out: BTreeSet<H32> = self.following.lock().iter().copied().take(max).collect();
         let mut by: Vec<(H32, usize)> = counts.into_iter().collect();
         by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (a, _) in by {
@@ -1096,7 +1393,9 @@ impl Node {
     pub async fn remote_search(&self, filters: Vec<Filter>, hops: u32) -> Vec<Ev> {
         let hops = hops.min(crate::node::MAX_HOPS);
         let mut rnd = [0u8; 8];
-        getrandom::getrandom(&mut rnd).unwrap();
+        if getrandom::getrandom(&mut rnd).is_err() {
+            rnd = nanos().to_le_bytes();
+        }
         let sid = format!("q-{}", hex::encode(rnd));
         self.fresh_search(&sid);
         let targeted = async {
@@ -1104,35 +1403,76 @@ impl Node {
             if targets.is_empty() {
                 return vec![];
             }
-            self.ask_with(&targets, filters.clone(), crate::node::search_timeout(0) + Duration::from_secs(2), 0, None, true).await
+            self.ask_with(
+                &targets,
+                filters.clone(),
+                crate::node::search_timeout(0) + Duration::from_secs(2),
+                0,
+                None,
+                true,
+            )
+            .await
         };
         let near = self.near_peers(None);
-        let around = self.ask_with(&near, filters.clone(), crate::node::search_timeout(hops), hops, Some(sid), true);
+        let around = self.ask_with(
+            &near,
+            filters.clone(),
+            crate::node::search_timeout(hops),
+            hops,
+            Some(sid),
+            true,
+        );
         let (a, b) = libp2p::futures::future::join(targeted, around).await;
         let mut seen = HashSet::new();
-        a.into_iter().chain(b).filter(|e| seen.insert(e.id)).collect()
+        a.into_iter()
+            .chain(b)
+            .filter(|e| seen.insert(e.id))
+            .collect()
     }
 
     /// Who to ask about a search: the peers that announced the most of its words
     /// (Minerva-style peer selection over the word directory), or that hold the
     /// subtree it is limited to.
     pub async fn search_targets(&self, filters: &[Filter]) -> Vec<PeerId> {
-        let Some(p2p) = self.p2p.get().cloned() else { return vec![] };
-        let Some(q) = filters.iter().find_map(|f| f.search.clone()) else { return vec![] };
-        let within = filters.iter().flat_map(|f| f.tags.iter()).find(|(n, _)| n == "e").and_then(|(_, v)| v.first()).and_then(|v| H32::from_hex(v));
+        let Some(p2p) = self.p2p.get().cloned() else {
+            return vec![];
+        };
+        let Some(q) = filters.iter().find_map(|f| f.search.clone()) else {
+            return vec![];
+        };
+        let within = filters
+            .iter()
+            .flat_map(|f| f.tags.iter())
+            .find(|(n, _)| n == "e")
+            .and_then(|(_, v)| v.first())
+            .and_then(|v| H32::from_hex(v));
         let keys: Vec<H32> = match within {
             Some(w) => {
-                let anchor = self.store.lock().unwrap().get(&w).and_then(|e| e.anchors().last().copied()).unwrap_or(w);
+                let anchor = self
+                    .store
+                    .lock()
+                    .get(&w)
+                    .and_then(|e| e.anchors().last().copied())
+                    .unwrap_or(w);
                 vec![anchor]
             }
             None => {
                 // its words, and (with an embeddings service) its meaning's buckets
-                let mut k: Vec<H32> = crate::index::analyze(&q).iter().take(5).map(|w| crate::index::term_key(w)).collect();
+                let mut k: Vec<H32> = crate::index::analyze(&q)
+                    .iter()
+                    .take(5)
+                    .map(|w| crate::index::term_key(w))
+                    .collect();
                 k.extend(self.semantic_keys(&q).await);
                 k
             }
         };
-        let lists = tokio::time::timeout(Duration::from_secs(4), libp2p::futures::future::join_all(keys.iter().map(|k| p2p.find_providers(*k)))).await.unwrap_or_default();
+        let lists = tokio::time::timeout(
+            Duration::from_secs(4),
+            libp2p::futures::future::join_all(keys.iter().map(|k| p2p.find_providers(*k))),
+        )
+        .await
+        .unwrap_or_default();
         let mut count: HashMap<PeerId, usize> = HashMap::new();
         for l in lists {
             for p in l {
@@ -1151,21 +1491,37 @@ mod tests {
 
     #[test]
     fn addresses() {
-        assert_eq!(parse_addr("10.0.0.1:42424").unwrap().to_string(), "/ip4/10.0.0.1/udp/42424/quic-v1");
-        assert_eq!(parse_addr("[::1]:5").unwrap().to_string(), "/ip6/::1/udp/5/quic-v1");
-        assert_eq!(parse_addr("node.example:42424").unwrap().to_string(), "/dns/node.example/udp/42424/quic-v1");
+        assert_eq!(
+            parse_addr("10.0.0.1:42424").unwrap().to_string(),
+            "/ip4/10.0.0.1/udp/42424/quic-v1"
+        );
+        assert_eq!(
+            parse_addr("[::1]:5").unwrap().to_string(),
+            "/ip6/::1/udp/5/quic-v1"
+        );
+        assert_eq!(
+            parse_addr("node.example:42424").unwrap().to_string(),
+            "/dns/node.example/udp/42424/quic-v1"
+        );
         assert!(parse_addr("/ip4/1.2.3.4/udp/1/quic-v1").is_ok());
         assert!(parse_addr("ws://x:1").unwrap_err().contains("libp2p"));
         assert!(parse_addr("nope").is_err());
-        assert_eq!(listen_addr("0.0.0.0:42424").unwrap().to_string(), "/ip4/0.0.0.0/udp/42424/quic-v1");
+        assert_eq!(
+            listen_addr("0.0.0.0:42424").unwrap().to_string(),
+            "/ip4/0.0.0.0/udp/42424/quic-v1"
+        );
     }
 
     #[test]
     fn the_peer_id_is_the_node_key() {
         let k = Keys::generate();
-        let id = identity(&k);
+        let id = identity(&k).unwrap();
         let pk = id.public().try_into_secp256k1().unwrap().to_bytes();
-        assert_eq!(&pk[1..], &k.pubkey.0, "compressed key: parity byte, then the x coordinate");
+        assert_eq!(
+            &pk[1..],
+            &k.pubkey.0,
+            "compressed key: parity byte, then the x coordinate"
+        );
     }
 
     #[test]
@@ -1173,8 +1529,15 @@ mod tests {
         let k = Keys::generate();
         let root = k.sign(K_POST, vec![], "q".into());
         let reply = k.sign(K_POST, ancestry_tags(&root.id, &[]), "a".into());
-        assert_eq!(topics_for(&root), vec![ALL.to_string(), tree_topic(&root.id)]);
-        assert_eq!(topics_for(&reply), vec![ALL.to_string(), tree_topic(&root.id)], "a reply goes to its root's tree");
+        assert_eq!(
+            topics_for(&root),
+            vec![ALL.to_string(), tree_topic(&root.id)]
+        );
+        assert_eq!(
+            topics_for(&reply),
+            vec![ALL.to_string(), tree_topic(&root.id)],
+            "a reply goes to its root's tree"
+        );
         let rating = k.sign(K_RATING, vec![], String::new());
         assert_eq!(topics_for(&rating), vec![ALL.to_string(), META.to_string()]);
     }

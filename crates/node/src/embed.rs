@@ -21,8 +21,8 @@
 //!   down the node keeps working on tree closeness and retries.
 
 use crate::event::H32;
+use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::sync::RwLock;
 
 /// Text sent to the model per post, at most (bytes).
 pub const MAX_TEXT: usize = 2000;
@@ -51,7 +51,10 @@ impl Vector {
         if !(n.is_finite() && n > 0.0) {
             return None;
         }
-        let q: Box<[i8]> = v.iter().map(|x| (x / n * 127.0).round().clamp(-127.0, 127.0) as i8).collect();
+        let q: Box<[i8]> = v
+            .iter()
+            .map(|x| (x / n * 127.0).round().clamp(-127.0, 127.0) as i8)
+            .collect();
         Some(Vector::from_q(q))
     }
     fn from_q(q: Box<[i8]>) -> Vector {
@@ -62,7 +65,12 @@ impl Vector {
         if self.q.len() != o.q.len() || self.norm == 0.0 || o.norm == 0.0 {
             return 0.0;
         }
-        let dot: i32 = self.q.iter().zip(o.q.iter()).map(|(&a, &b)| a as i32 * b as i32).sum();
+        let dot: i32 = self
+            .q
+            .iter()
+            .zip(o.q.iter())
+            .map(|(&a, &b)| a as i32 * b as i32)
+            .sum();
         dot as f64 / (self.norm as f64 * o.norm as f64)
     }
 }
@@ -95,7 +103,11 @@ impl Vectors {
             && d != v.q.len()
         {
             // the service changed models under the same name
-            tracing::warn!(old = d, new = v.q.len(), "embedding dimensions changed; starting over");
+            tracing::warn!(
+                old = d,
+                new = v.q.len(),
+                "embedding dimensions changed; starting over"
+            );
             self.map.clear();
         }
         self.map.insert(id, v);
@@ -136,37 +148,68 @@ impl Vectors {
                 }
             }
         }
-        self.base = if n > 0 { (sum / n as f64).clamp(-0.5, 0.9) } else { DEFAULT_BASE };
+        self.base = if n > 0 {
+            (sum / n as f64).clamp(-0.5, 0.9)
+        } else {
+            DEFAULT_BASE
+        };
     }
     /// How close two posts are in meaning, 0..1; None if either has no vector.
     pub fn closeness(&self, a: &H32, b: &H32) -> Option<f64> {
         let (x, y) = (self.map.get(a)?, self.map.get(b)?);
-        let base = if self.map.len() < CALIBRATE_FROM { DEFAULT_BASE } else { self.base };
+        let base = if self.map.len() < CALIBRATE_FROM {
+            DEFAULT_BASE
+        } else {
+            self.base
+        };
         Some(((x.cosine(y) - base) / (1.0 - base)).clamp(0.0, 1.0))
     }
 
     pub fn load(path: &std::path::Path) -> Vectors {
-        let Ok(b) = std::fs::read(path) else { return Vectors { base: DEFAULT_BASE, ..Default::default() } };
+        let Ok(b) = std::fs::read(path) else {
+            return Vectors {
+                base: DEFAULT_BASE,
+                ..Default::default()
+            };
+        };
         let Ok(pb) = crate::pb::decode::<crate::pb::Vectors>(&b) else {
             tracing::warn!(path = %path.display(), "unreadable vectors file; re-embedding");
-            return Vectors { base: DEFAULT_BASE, ..Default::default() };
+            return Vectors {
+                base: DEFAULT_BASE,
+                ..Default::default()
+            };
         };
         let map = pb
             .items
             .into_iter()
             .filter_map(|v| {
                 let id = H32(v.id.as_slice().try_into().ok()?);
-                Some((id, Vector::from_q(v.q.into_iter().map(|b| b as i8).collect())))
+                Some((
+                    id,
+                    Vector::from_q(v.q.into_iter().map(|b| b as i8).collect()),
+                ))
             })
             .collect();
-        let mut v = Vectors { model: pb.model, map, base: DEFAULT_BASE, dirty: false };
+        let mut v = Vectors {
+            model: pb.model,
+            map,
+            base: DEFAULT_BASE,
+            dirty: false,
+        };
         v.calibrate();
         v
     }
     pub fn to_pb(&self) -> crate::pb::Vectors {
         crate::pb::Vectors {
             model: self.model.clone(),
-            items: self.map.iter().map(|(id, v)| crate::pb::Vector { id: id.0.to_vec(), q: v.q.iter().map(|&x| x as u8).collect() }).collect(),
+            items: self
+                .map
+                .iter()
+                .map(|(id, v)| crate::pb::Vector {
+                    id: id.0.to_vec(),
+                    q: v.q.iter().map(|&x| x as u8).collect(),
+                })
+                .collect(),
         }
     }
 }
@@ -185,7 +228,7 @@ impl crate::rep::Closeness for Closeness {
         }
         let r = |x: &H32| self.root_of.get(x).copied().unwrap_or(*x);
         let same_tree = r(a) == r(b);
-        match self.vectors.read().unwrap().closeness(a, b) {
+        match self.vectors.read().closeness(a, b) {
             Some(c) => c.max(if same_tree { SAME_TREE } else { FLOOR }),
             None if same_tree => 1.0,
             None => crate::node::FAR,
@@ -210,8 +253,9 @@ pub const SEMANTIC_MIN: f64 = 0.25;
 fn planes(model: &str, dims: usize) -> std::sync::Arc<Vec<Vec<i8>>> {
     use sha2::Digest;
     type Planes = std::sync::Arc<Vec<Vec<i8>>>;
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, usize), Planes>>> = std::sync::OnceLock::new();
-    let mut c = CACHE.get_or_init(Default::default).lock().unwrap();
+    static CACHE: std::sync::OnceLock<parking_lot::Mutex<HashMap<(String, usize), Planes>>> =
+        std::sync::OnceLock::new();
+    let mut c = CACHE.get_or_init(Default::default).lock();
     c.entry((model.to_string(), dims))
         .or_insert_with(|| {
             let planes = (0..LSH_BANDS * LSH_BITS)
@@ -219,7 +263,9 @@ fn planes(model: &str, dims: usize) -> std::sync::Arc<Vec<Vec<i8>>> {
                     let mut out = Vec::with_capacity(dims);
                     let mut block = 0u32;
                     while out.len() < dims {
-                        let h = sha2::Sha256::digest(format!("sametra/lsh/1\0{model}\0{p}\0{block}").as_bytes());
+                        let h = sha2::Sha256::digest(
+                            format!("sametra/lsh/1\0{model}\0{p}\0{block}").as_bytes(),
+                        );
                         for byte in h {
                             for bit in 0..8 {
                                 if out.len() < dims {
@@ -246,10 +292,17 @@ pub fn lsh_keys(model: &str, v: &Vector) -> Vec<H32> {
             let mut code = 0u32;
             for bit in 0..LSH_BITS {
                 let p = &planes[band * LSH_BITS + bit];
-                let dot: i32 = p.iter().zip(v.q.iter()).map(|(&a, &b)| a as i32 * b as i32).sum();
+                let dot: i32 = p
+                    .iter()
+                    .zip(v.q.iter())
+                    .map(|(&a, &b)| a as i32 * b as i32)
+                    .sum();
                 code = code << 1 | (dot >= 0) as u32;
             }
-            H32(sha2::Sha256::digest(format!("sametra/lsh/1\0{model}\0{band}\0{code}").as_bytes()).into())
+            H32(
+                sha2::Sha256::digest(format!("sametra/lsh/1\0{model}\0{band}\0{code}").as_bytes())
+                    .into(),
+            )
         })
         .collect()
 }
@@ -259,8 +312,17 @@ impl Vectors {
     /// at least `min`), at most `k`. A scan of the byte vectors; fine for the
     /// hundred thousand or so posts a node keeps.
     pub fn nearest(&self, q: &Vector, k: usize, min: f64) -> Vec<(H32, f64)> {
-        let base = if self.map.len() < CALIBRATE_FROM { DEFAULT_BASE } else { self.base };
-        let mut hits: Vec<(H32, f64)> = self.map.iter().map(|(id, v)| (*id, ((q.cosine(v) - base) / (1.0 - base)).clamp(0.0, 1.0))).filter(|x| x.1 >= min).collect();
+        let base = if self.map.len() < CALIBRATE_FROM {
+            DEFAULT_BASE
+        } else {
+            self.base
+        };
+        let mut hits: Vec<(H32, f64)> = self
+            .map
+            .iter()
+            .map(|(id, v)| (*id, ((q.cosine(v) - base) / (1.0 - base)).clamp(0.0, 1.0)))
+            .filter(|x| x.1 >= min)
+            .collect();
         hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         hits.truncate(k);
         hits
@@ -308,8 +370,9 @@ mod client {
     use hyper::body::Bytes;
     use hyper_util::client::legacy::{Client, connect::HttpConnector};
     use hyper_util::rt::TokioExecutor;
+    use parking_lot::Mutex;
     use std::collections::{BTreeSet, VecDeque};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
 
     #[derive(Debug, Clone)]
@@ -340,13 +403,17 @@ mod client {
         }
         /// Posts close in meaning to `q`: (id, closeness), best first.
         pub async fn semantic_hits(&self, q: &str, k: usize) -> Vec<(H32, f64)> {
-            let Some(v) = self.embed_query(q).await else { return vec![] };
-            self.vectors.read().unwrap().nearest(&v, k, SEMANTIC_MIN)
+            let Some(v) = self.embed_query(q).await else {
+                return vec![];
+            };
+            self.vectors.read().nearest(&v, k, SEMANTIC_MIN)
         }
         /// The DHT keys a semantic search looks up: the query's LSH buckets.
         pub async fn semantic_keys(&self, q: &str) -> Vec<H32> {
-            let Some(v) = self.embed_query(q).await else { return vec![] };
-            let model = self.vectors.read().unwrap().model.clone();
+            let Some(v) = self.embed_query(q).await else {
+                return vec![];
+            };
+            let model = self.vectors.read().model.clone();
             lsh_keys(&model, &v)
         }
     }
@@ -354,18 +421,29 @@ mod client {
     impl Embedder {
         pub fn new(cfg: Config) -> Result<Embedder, String> {
             if !cfg.api.starts_with("http://") {
-                return Err(format!("--embed-api must be http://host:port/v1 (got '{}'); put a TLS proxy in front of a remote service", cfg.api));
+                return Err(format!(
+                    "--embed-api must be http://host:port/v1 (got '{}'); put a TLS proxy in front of a remote service",
+                    cfg.api
+                ));
             }
             if cfg.model.is_empty() {
                 return Err("--embed-model is required with --embed-api".into());
             }
-            let http = Client::builder(TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(30)).build_http();
-            Ok(Embedder { http, cfg, queue: Mutex::default(), wake: tokio::sync::Notify::new(), error: Mutex::default() })
+            let http = Client::builder(TokioExecutor::new())
+                .pool_idle_timeout(Duration::from_secs(30))
+                .build_http();
+            Ok(Embedder {
+                http,
+                cfg,
+                queue: Mutex::default(),
+                wake: tokio::sync::Notify::new(),
+                error: Mutex::default(),
+            })
         }
 
         /// Embed this post when the worker gets to it.
         pub fn enqueue(&self, id: H32) {
-            let mut q = self.queue.lock().unwrap();
+            let mut q = self.queue.lock();
             if q.1.insert(id) {
                 q.0.push_back(id);
                 drop(q);
@@ -373,10 +451,10 @@ mod client {
             }
         }
         pub fn pending(&self) -> usize {
-            self.queue.lock().unwrap().0.len()
+            self.queue.lock().0.len()
         }
         fn take(&self, n: usize) -> Vec<H32> {
-            let mut q = self.queue.lock().unwrap();
+            let mut q = self.queue.lock();
             let k = n.min(q.0.len());
             let ids: Vec<H32> = q.0.drain(..k).collect();
             for id in &ids {
@@ -393,17 +471,38 @@ mod client {
             if let Some(a) = &self.cfg.auth {
                 req = req.header("Authorization", a);
             }
-            let req = req.body(Full::new(Bytes::from(serde_json::to_vec(&body).unwrap()))).map_err(|e| e.to_string())?;
+            let req = req
+                .body(Full::new(Bytes::from(
+                    serde_json::to_vec(&body).map_err(|e| e.to_string())?,
+                )))
+                .map_err(|e| e.to_string())?;
             let t = Duration::from_secs(60);
             let resp = tokio::time::timeout(t, self.http.request(req))
                 .await
-                .map_err(|_| format!("embeddings service at {} did not answer in time", self.cfg.api))?
+                .map_err(|_| {
+                    format!(
+                        "embeddings service at {} did not answer in time",
+                        self.cfg.api
+                    )
+                })?
                 .map_err(|e| format!("no embeddings service at {} ({e})", self.cfg.api))?;
             let status = resp.status();
-            let bytes = tokio::time::timeout(t, resp.into_body().collect()).await.map_err(|_| "embeddings: reply timed out".to_string())?.map_err(|e| e.to_string())?.to_bytes();
-            let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| format!("embeddings: HTTP {status}, not JSON: {}", String::from_utf8_lossy(&bytes[..bytes.len().min(200)])))?;
+            let bytes = tokio::time::timeout(t, resp.into_body().collect())
+                .await
+                .map_err(|_| "embeddings: reply timed out".to_string())?
+                .map_err(|e| e.to_string())?
+                .to_bytes();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+                format!(
+                    "embeddings: HTTP {status}, not JSON: {}",
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(200)])
+                )
+            })?;
             if !status.is_success() {
-                let msg = v["error"]["message"].as_str().or(v["error"].as_str()).unwrap_or("");
+                let msg = v["error"]["message"]
+                    .as_str()
+                    .or(v["error"].as_str())
+                    .unwrap_or("");
                 return Err(format!("embeddings: HTTP {status} {msg}"));
             }
             let mut out: Vec<(usize, Vec<f32>)> = v["data"]
@@ -413,13 +512,25 @@ mod client {
                 .enumerate()
                 .map(|(i, d)| {
                     let at = d["index"].as_u64().map(|x| x as usize).unwrap_or(i);
-                    let e = d["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
+                    let e = d["embedding"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_f64())
+                                .map(|x| x as f32)
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     (at, e)
                 })
                 .collect();
             out.sort_by_key(|x| x.0);
             if out.len() != texts.len() || out.iter().any(|x| x.1.is_empty()) {
-                return Err(format!("embeddings: asked for {}, got {} usable vectors", texts.len(), out.iter().filter(|x| !x.1.is_empty()).count()));
+                return Err(format!(
+                    "embeddings: asked for {}, got {} usable vectors",
+                    texts.len(),
+                    out.iter().filter(|x| !x.1.is_empty()).count()
+                ));
             }
             Ok(out.into_iter().map(|x| x.1).collect())
         }
@@ -428,11 +539,17 @@ mod client {
     /// Start embedding: queue every post that has no vector yet, then keep up
     /// with new ones (the node queues them as they arrive).
     pub fn spawn(node: Arc<Node>, emb: Arc<Embedder>) {
-        node.vectors.write().unwrap().use_model(&emb.cfg.model);
+        node.vectors.write().use_model(&emb.cfg.model);
         {
-            let st = node.store.lock().unwrap();
-            let vs = node.vectors.read().unwrap();
-            let posts = st.query(&crate::event::Filter { kinds: Some(vec![K_POST]), ..Default::default() }, usize::MAX);
+            let st = node.store.lock();
+            let vs = node.vectors.read();
+            let posts = st.query(
+                &crate::event::Filter {
+                    kinds: Some(vec![K_POST]),
+                    ..Default::default()
+                },
+                usize::MAX,
+            );
             for e in posts.iter().rev() {
                 if !vs.has(&e.id) {
                     emb.enqueue(e.id);
@@ -443,13 +560,17 @@ mod client {
             let mut backoff = 0u64;
             loop {
                 if emb.pending() == 0 {
-                    let _ = tokio::time::timeout(Duration::from_secs(30), emb.wake.notified()).await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(30), emb.wake.notified()).await;
                     continue;
                 }
                 let ids = emb.take(BATCH);
                 let posts: Vec<(H32, String)> = {
-                    let st = node.store.lock().unwrap();
-                    ids.iter().filter_map(|id| st.get(id).map(|e| (*id, text_of(e)))).filter(|x| !x.1.trim().is_empty()).collect()
+                    let st = node.store.lock();
+                    ids.iter()
+                        .filter_map(|id| st.get(id).map(|e| (*id, text_of(e))))
+                        .filter(|x| !x.1.trim().is_empty())
+                        .collect()
                 };
                 if posts.is_empty() {
                     continue;
@@ -457,7 +578,7 @@ mod client {
                 let texts: Vec<String> = posts.iter().map(|x| x.1.clone()).collect();
                 match emb.embed(&texts).await {
                     Ok(vecs) => {
-                        let mut vs = node.vectors.write().unwrap();
+                        let mut vs = node.vectors.write();
                         for ((id, _), v) in posts.iter().zip(vecs) {
                             if let Some(q) = Vector::quantize(&v) {
                                 vs.insert(*id, q);
@@ -465,7 +586,7 @@ mod client {
                         }
                         let n = vs.len();
                         drop(vs);
-                        if emb.error.lock().unwrap().take().is_some() {
+                        if emb.error.lock().take().is_some() {
                             tracing::info!(api = %emb.cfg.api, "embeddings service answering again");
                         }
                         tracing::debug!(embedded = posts.len(), held = n, "embedded posts");
@@ -475,7 +596,7 @@ mod client {
                         for (id, _) in &posts {
                             emb.enqueue(*id);
                         }
-                        let first = emb.error.lock().unwrap().replace(e.clone()).is_none();
+                        let first = emb.error.lock().replace(e.clone()).is_none();
                         if first {
                             tracing::warn!(error = %e, "embedding failed; standing uses the post tree until the service answers");
                         }
@@ -499,19 +620,43 @@ mod tests {
     #[test]
     fn lsh_keys_agree_for_close_vectors() {
         let a: Vec<f32> = (0..64).map(|i| ((i * 7) % 13) as f32 - 6.0).collect();
-        let near: Vec<f32> = a.iter().enumerate().map(|(i, x)| x + if i % 9 == 0 { 0.5 } else { 0.0 }).collect();
+        let near: Vec<f32> = a
+            .iter()
+            .enumerate()
+            .map(|(i, x)| x + if i % 9 == 0 { 0.5 } else { 0.0 })
+            .collect();
         let far: Vec<f32> = (0..64).map(|i| ((i * 5) % 11) as f32 - 5.0).collect();
-        let (qa, qn, qf) = (Vector::quantize(&a).unwrap(), Vector::quantize(&near).unwrap(), Vector::quantize(&far).unwrap());
-        let shared = |x: &Vector, y: &Vector| lsh_keys("m", x).iter().zip(lsh_keys("m", y)).filter(|(p, q)| **p == *q).count();
+        let (qa, qn, qf) = (
+            Vector::quantize(&a).unwrap(),
+            Vector::quantize(&near).unwrap(),
+            Vector::quantize(&far).unwrap(),
+        );
+        let shared = |x: &Vector, y: &Vector| {
+            lsh_keys("m", x)
+                .iter()
+                .zip(lsh_keys("m", y))
+                .filter(|(p, q)| **p == *q)
+                .count()
+        };
         assert_eq!(lsh_keys("m", &qa), lsh_keys("m", &qa), "deterministic");
         assert_eq!(lsh_keys("m", &qa).len(), LSH_BANDS);
-        assert!(shared(&qa, &qn) > shared(&qa, &qf), "close vectors share more buckets");
-        assert_ne!(lsh_keys("m", &qa), lsh_keys("other model", &qa), "keys are per model");
+        assert!(
+            shared(&qa, &qn) > shared(&qa, &qf),
+            "close vectors share more buckets"
+        );
+        assert_ne!(
+            lsh_keys("m", &qa),
+            lsh_keys("other model", &qa),
+            "keys are per model"
+        );
         let mut vs = Vectors::default();
         vs.use_model("m");
         vs.insert(H32([1; 32]), qn);
         vs.insert(H32([2; 32]), qf);
-        assert_eq!(vs.nearest(&qa, 5, 0.5).first().map(|x| x.0), Some(H32([1; 32])));
+        assert_eq!(
+            vs.nearest(&qa, 5, 0.5).first().map(|x| x.0),
+            Some(H32([1; 32]))
+        );
     }
 
     #[test]
@@ -532,7 +677,10 @@ mod tests {
 
     #[test]
     fn closeness_is_rescaled_from_the_baseline() {
-        let mut vs = Vectors { base: DEFAULT_BASE, ..Default::default() };
+        let mut vs = Vectors {
+            base: DEFAULT_BASE,
+            ..Default::default()
+        };
         vs.use_model("m");
         vs.insert(h(1), Vector::quantize(&[1.0, 0.0, 0.0]).unwrap());
         vs.insert(h(2), Vector::quantize(&[0.95, 0.31, 0.0]).unwrap()); // cos ≈ 0.95
@@ -542,11 +690,22 @@ mod tests {
         assert_eq!(vs.closeness(&h(1), &h(3)), Some(0.0));
         assert_eq!(vs.closeness(&h(1), &h(9)), None);
         // with the tree as fallback and floor
-        let c = Closeness { vectors: std::sync::Arc::new(RwLock::new(vs)), root_of: [(h(3), h(1))].into() };
+        let c = Closeness {
+            vectors: std::sync::Arc::new(RwLock::new(vs)),
+            root_of: [(h(3), h(1))].into(),
+        };
         use crate::rep::Closeness as _;
-        assert_eq!(c.closeness(&h(1), &h(3)), SAME_TREE, "same tree, different subject");
+        assert_eq!(
+            c.closeness(&h(1), &h(3)),
+            SAME_TREE,
+            "same tree, different subject"
+        );
         assert_eq!(c.closeness(&h(2), &h(3)), FLOOR);
-        assert_eq!(c.closeness(&h(1), &h(9)), crate::node::FAR, "no vector: the tree decides");
+        assert_eq!(
+            c.closeness(&h(1), &h(9)),
+            crate::node::FAR,
+            "no vector: the tree decides"
+        );
         assert_eq!(c.closeness(&h(9), &h(9)), 1.0);
     }
 
@@ -581,7 +740,11 @@ mod tests {
     #[test]
     fn text_is_title_and_body_cut_at_a_char_boundary() {
         let k = crate::event::Keys::generate();
-        let e = k.sign(crate::event::K_POST, vec![vec!["title".into(), "Q".into()]], "é".repeat(MAX_TEXT));
+        let e = k.sign(
+            crate::event::K_POST,
+            vec![vec!["title".into(), "Q".into()]],
+            "é".repeat(MAX_TEXT),
+        );
         let t = text_of(&e);
         assert!(t.starts_with("Q\n\n") && t.len() <= MAX_TEXT);
     }

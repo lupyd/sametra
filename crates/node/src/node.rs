@@ -6,16 +6,17 @@
 //! request-response, with Negentropy reconciliation.
 
 use crate::event::*;
+use crate::pb;
 use crate::rep::{self, Model, RepTable};
 use crate::store::{Ev, Insert, Store};
 use futures_util::{SinkExt, StreamExt};
+use parking_lot::Mutex;
 use sametra_transport::codec::{Msg, Wire, parse_frame};
 use sametra_transport::{Message, WebSocketStream};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use crate::pb;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
@@ -46,15 +47,24 @@ pub struct Config {
 impl Config {
     /// Is a request from `ip` as good as one from this machine?
     pub fn trusts(&self, ip: std::net::IpAddr) -> bool {
-        ip.is_loopback() || self.trusted.iter().any(|(net, bits)| in_net(ip, *net, *bits))
+        ip.is_loopback()
+            || self
+                .trusted
+                .iter()
+                .any(|(net, bits)| in_net(ip, *net, *bits))
     }
 }
 
 fn in_net(ip: std::net::IpAddr, net: std::net::IpAddr, bits: u8) -> bool {
     use std::net::IpAddr::*;
     match (ip, net) {
-        (V4(a), V4(n)) => bits == 0 || u32::from(a) >> (32 - bits as u32) == u32::from(n) >> (32 - bits as u32),
-        (V6(a), V6(n)) => bits == 0 || u128::from(a) >> (128 - bits as u32) == u128::from(n) >> (128 - bits as u32),
+        (V4(a), V4(n)) => {
+            bits == 0 || u32::from(a) >> (32 - bits as u32) == u32::from(n) >> (32 - bits as u32)
+        }
+        (V6(a), V6(n)) => {
+            bits == 0
+                || u128::from(a) >> (128 - bits as u32) == u128::from(n) >> (128 - bits as u32)
+        }
         _ => false,
     }
 }
@@ -64,7 +74,14 @@ pub fn parse_cidr(s: &str) -> Result<(std::net::IpAddr, u8), String> {
     let (a, b) = s.trim().split_once('/').unwrap_or((s.trim(), ""));
     let ip: std::net::IpAddr = a.parse().map_err(|_| format!("not an address: '{s}'"))?;
     let max = if ip.is_ipv4() { 32 } else { 128 };
-    let bits = if b.is_empty() { max } else { b.parse().ok().filter(|n| *n <= max).ok_or_else(|| format!("bad prefix length in '{s}'"))? };
+    let bits = if b.is_empty() {
+        max
+    } else {
+        b.parse()
+            .ok()
+            .filter(|n| *n <= max)
+            .ok_or_else(|| format!("bad prefix length in '{s}'"))?
+    };
     Ok((ip, bits))
 }
 
@@ -111,7 +128,11 @@ impl std::str::FromStr for Keep {
             "reputation" => Keep::Reputation,
             "popularity" => Keep::Popularity,
             "recent" => Keep::Recent,
-            _ => return Err(format!("--keep: '{s}' (use balanced, reputation, popularity or recent)")),
+            _ => {
+                return Err(format!(
+                    "--keep: '{s}' (use balanced, reputation, popularity or recent)"
+                ));
+            }
         })
     }
 }
@@ -155,7 +176,7 @@ pub struct Node {
     /// message scores and contextual standing, rebuilt when ratings change
     model_cache: Mutex<Option<(Arc<Model>, u64)>>,
     /// post embeddings, for closeness in meaning (see embed.rs)
-    pub vectors: Arc<std::sync::RwLock<crate::embed::Vectors>>,
+    pub vectors: Arc<parking_lot::RwLock<crate::embed::Vectors>>,
     /// the embeddings service, if configured
     #[cfg(feature = "embed")]
     pub embedder: std::sync::OnceLock<Arc<crate::embed::Embedder>>,
@@ -190,7 +211,16 @@ pub const ORIGIN_P2P: u64 = u64::MAX;
 pub const ORIGIN_SYNC: u64 = u64::MAX - 1;
 /// Relayed by every node, whatever it follows: small metadata, and capability
 /// jobs (so requests and results find their way through scoped nodes).
-pub(crate) const GLOBAL_KINDS: [u32; 8] = [K_PROFILE, K_RATING, K_DELETE, K_CAPABILITY, K_JOB, K_JOB_RESULT, K_JOB_FEEDBACK, K_FILE];
+pub(crate) const GLOBAL_KINDS: [u32; 8] = [
+    K_PROFILE,
+    K_RATING,
+    K_DELETE,
+    K_CAPABILITY,
+    K_JOB,
+    K_JOB_RESULT,
+    K_JOB_FEEDBACK,
+    K_FILE,
+];
 
 /// How much standing in one tree counts in another, when the posts have no
 /// embeddings to compare (see embed::Closeness).
@@ -200,20 +230,39 @@ impl Node {
     pub fn new(cfg: Config, keys: Keys) -> std::io::Result<Arc<Node>> {
         #[cfg(feature = "tls")]
         let tls = match (&cfg.tls_cert, &cfg.tls_key) {
-            (Some(c), Some(k)) => Some(sametra_transport::tls::acceptor(c, k).map_err(std::io::Error::other)?),
+            (Some(c), Some(k)) => {
+                Some(sametra_transport::tls::acceptor(c, k).map_err(std::io::Error::other)?)
+            }
             (None, None) => None,
-            _ => return Err(std::io::Error::other("TLS needs both a certificate and a key")),
+            _ => {
+                return Err(std::io::Error::other(
+                    "TLS needs both a certificate and a key",
+                ));
+            }
         };
         #[cfg(not(feature = "tls"))]
         if cfg.tls_cert.is_some() || cfg.tls_key.is_some() {
-            return Err(std::io::Error::other("this build has no TLS support (feature `tls`)"));
+            return Err(std::io::Error::other(
+                "this build has no TLS support (feature `tls`)",
+            ));
         }
         std::fs::create_dir_all(&cfg.data)?;
-        let state: pb::NodeState = std::fs::read(cfg.data.join("state.pb")).ok().and_then(|b| pb::decode(&b).ok()).unwrap_or_default();
-        let pins: HashSet<H32> = state.pins.iter().filter_map(|p| Some(H32(p.as_slice().try_into().ok()?))).collect();
+        let state: pb::NodeState = std::fs::read(cfg.data.join("state.pb"))
+            .ok()
+            .and_then(|b| pb::decode(&b).ok())
+            .unwrap_or_default();
+        let pins: HashSet<H32> = state
+            .pins
+            .iter()
+            .filter_map(|p| Some(H32(p.as_slice().try_into().ok()?)))
+            .collect();
         let mut store = Store::open(cfg.data.join("store"), pins)?;
         store.load_popularity(&state.popularity);
-        let mut following: BTreeSet<H32> = state.following.iter().filter_map(|b| Some(H32(b.as_slice().try_into().ok()?))).collect();
+        let mut following: BTreeSet<H32> = state
+            .following
+            .iter()
+            .filter_map(|b| Some(H32(b.as_slice().try_into().ok()?)))
+            .collect();
         following.extend(cfg.follow.iter().copied());
         let saved_peers = state.peers;
         let memory = std::fs::read(cfg.data.join("memory.pb"))
@@ -233,7 +282,9 @@ impl Node {
             p2p: std::sync::OnceLock::new(),
             seen: Mutex::new(HashMap::new()),
             model_cache: Mutex::new(None),
-            vectors: Arc::new(std::sync::RwLock::new(crate::embed::Vectors::load(&vectors_path))),
+            vectors: Arc::new(parking_lot::RwLock::new(crate::embed::Vectors::load(
+                &vectors_path,
+            ))),
             #[cfg(feature = "embed")]
             embedder: std::sync::OnceLock::new(),
             memory: Mutex::new(memory),
@@ -267,15 +318,15 @@ impl Node {
 
     /// Peer addresses saved by the last run.
     pub fn saved_peers(&self) -> Vec<String> {
-        self.saved_peers.lock().unwrap().clone()
+        self.saved_peers.lock().clone()
     }
     /// The addresses worth trying next time (saved with the node state).
     pub fn remember_peers(&self, addrs: Vec<String>) {
-        *self.saved_peers.lock().unwrap() = addrs;
+        *self.saved_peers.lock() = addrs;
     }
     /// Is this a search id we have not handled in the last minute? (loop guard)
     pub fn fresh_search(&self, sid: &str) -> bool {
-        let mut seen = self.searches.lock().unwrap();
+        let mut seen = self.searches.lock();
         let t = now();
         let fresh = seen.get(sid).is_none_or(|at| at + 60 < t);
         seen.insert(sid.to_string(), t);
@@ -285,12 +336,15 @@ impl Node {
     /// Persist followed posts, address book and pins (NodeState protobuf, atomic replace).
     pub fn save_state(&self) {
         let (pins, popularity) = {
-            let store = self.store.lock().unwrap();
-            (store.pinned.iter().map(|p| p.0.to_vec()).collect(), store.export_popularity(5000))
+            let store = self.store.lock();
+            (
+                store.pinned.iter().map(|p| p.0.to_vec()).collect(),
+                store.export_popularity(5000),
+            )
         };
         let st = pb::NodeState {
-            following: self.following.lock().unwrap().iter().map(|h| h.0.to_vec()).collect(),
-            peers: self.saved_peers.lock().unwrap().clone(),
+            following: self.following.lock().iter().map(|h| h.0.to_vec()).collect(),
+            peers: self.saved_peers.lock().clone(),
             pins,
             popularity,
             notifications_read: self.notifications_read.load(Ordering::Relaxed),
@@ -299,7 +353,15 @@ impl Node {
     }
     pub fn save_memory(&self) {
         let m = pb::MemoryResponse {
-            entries: self.memory.lock().unwrap().iter().map(|(k, v)| pb::MemoryEntry { key: k.clone(), value: v.clone() }).collect(),
+            entries: self
+                .memory
+                .lock()
+                .iter()
+                .map(|(k, v)| pb::MemoryEntry {
+                    key: k.clone(),
+                    value: v.clone(),
+                })
+                .collect(),
         };
         write_atomic(&self.cfg.data.join("memory.pb"), &pb::encode(&m));
     }
@@ -317,7 +379,7 @@ impl Node {
 
     /// Is the event a followed post, or under one?
     pub fn follows(&self, e: &Event) -> bool {
-        let f = self.following.lock().unwrap();
+        let f = self.following.lock();
         !f.is_empty() && (f.contains(&e.id) || e.ancestors().iter().any(|a| f.contains(a)))
     }
 
@@ -329,7 +391,7 @@ impl Node {
         }
         if e.is_ephemeral() {
             {
-                let mut seen = self.seen.lock().unwrap();
+                let mut seen = self.seen.lock();
                 if seen.contains_key(&e.id) {
                     return Ok((Arc::new(e), false));
                 }
@@ -340,11 +402,14 @@ impl Node {
                 if e.created_at + 900 < now() {
                     return Err("invalid: stale heartbeat".into());
                 }
-                self.store.lock().unwrap().touch(e.pubkey, e.created_at);
+                self.store.lock().touch(e.pubkey, e.created_at);
                 #[cfg(feature = "ipfs")]
                 if e.pubkey != self.keys.pubkey
                     && let Some(ipfs) = self.ipfs.get()
-                    && let Some(tag) = e.tags.iter().find(|t| t.first().is_some_and(|n| n == "ipfs"))
+                    && let Some(tag) = e
+                        .tags
+                        .iter()
+                        .find(|t| t.first().is_some_and(|n| n == "ipfs"))
                     && let Ok(rt) = tokio::runtime::Handle::try_current()
                 {
                     let (ipfs, tag) = (ipfs.clone(), tag.clone());
@@ -358,7 +423,7 @@ impl Node {
             let _ = self.tx.send((e.clone(), origin));
             return Ok((e, true));
         }
-        if let Some(x) = self.store.lock().unwrap().get(&e.id) {
+        if let Some(x) = self.store.lock().get(&e.id) {
             return Ok((x.clone(), false));
         }
         if !force && !self.interested(&e) {
@@ -367,16 +432,16 @@ impl Node {
         e.validate()?;
         let rating = e.kind == K_RATING;
         if matches!(e.kind, K_RATING | K_JOB_RESULT) {
-            *self.cap_cache.lock().unwrap() = None;
+            *self.cap_cache.lock() = None;
         }
         if e.kind == K_RATING && e.tag("aspect") == Some("human") {
-            *self.human_cache.lock().unwrap() = None;
+            *self.human_cache.lock() = None;
         }
-        let r = self.store.lock().unwrap().insert(e);
+        let r = self.store.lock().insert(e);
         match r {
             Insert::Stored(e) => {
                 if rating {
-                    *self.model_cache.lock().unwrap() = None;
+                    *self.model_cache.lock() = None;
                 }
                 #[cfg(feature = "embed")]
                 if e.kind == K_POST
@@ -413,23 +478,49 @@ impl Node {
     }
 
     /// Sign and publish a text event (markdown).
-    pub fn publish(&self, kind: u32, tags: Vec<Vec<String>>, content: String) -> Result<Ev, String> {
+    pub fn publish(
+        &self,
+        kind: u32,
+        tags: Vec<Vec<String>>,
+        content: String,
+    ) -> Result<Ev, String> {
         self.publish_data(kind, tags, content.into_bytes(), "")
     }
 
     /// Sign and publish an event with content of any media type.
-    pub fn publish_data(&self, kind: u32, tags: Vec<Vec<String>>, content: Vec<u8>, content_type: &str) -> Result<Ev, String> {
+    pub fn publish_data(
+        &self,
+        kind: u32,
+        tags: Vec<Vec<String>>,
+        content: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Ev, String> {
         let mut t = now();
         // A replacement must be strictly newer than what it replaces: same-second
         // ties are broken by lowest id, which would drop quick edits at random.
-        let probe = Event { id: H32([0; 32]), pubkey: self.keys.pubkey, created_at: t, kind, tags, content, content_type: content_type.to_string(), sig: H64([0; 64]) };
+        let probe = Event {
+            id: H32([0; 32]),
+            pubkey: self.keys.pubkey,
+            created_at: t,
+            kind,
+            tags,
+            content,
+            content_type: content_type.to_string(),
+            sig: H64([0; 64]),
+        };
         if probe.is_replaceable() || probe.is_param_replaceable() {
-            let d = if probe.is_replaceable() { "" } else { probe.d_tag() };
-            if let Some(old) = self.store.lock().unwrap().replaceable(&self.keys.pubkey, kind, d) {
+            let d = if probe.is_replaceable() {
+                ""
+            } else {
+                probe.d_tag()
+            };
+            if let Some(old) = self.store.lock().replaceable(&self.keys.pubkey, kind, d) {
                 t = t.max(old.created_at + 1);
             }
         }
-        let e = self.keys.sign_data(kind, probe.tags, probe.content, content_type, t);
+        let e = self
+            .keys
+            .sign_data(kind, probe.tags, probe.content, content_type, t);
         self.ingest(e, ORIGIN_LOCAL, true).map(|(e, _)| e)
     }
 
@@ -437,11 +528,17 @@ impl Node {
     /// first, so ranking needs no further locks; only when the cache is full or an
     /// age limit is set does it cost anything.
     pub fn ranking(&self) -> impl Fn(&Store, &Event) -> f64 + use<> {
-        let (full, keep) = (self.store.lock().unwrap().len() > self.cfg.max_events, self.cfg.keep);
-        let model = (full && matches!(keep, Keep::Balanced | Keep::Reputation)).then(|| self.model());
+        let (full, keep) = (self.store.lock().len() > self.cfg.max_events, self.cfg.keep);
+        let model =
+            (full && matches!(keep, Keep::Balanced | Keep::Reputation)).then(|| self.model());
         move |s: &Store, e: &Event| {
             // standing: the post's own score, plus its author's standing near it
-            let standing = || model.as_ref().map(|m| m.event(&e.id) + m.near(&e.pubkey, &e.id)).unwrap_or(0.0);
+            let standing = || {
+                model
+                    .as_ref()
+                    .map(|m| m.event(&e.id) + m.near(&e.pubkey, &e.id))
+                    .unwrap_or(0.0)
+            };
             match keep {
                 Keep::Balanced => 2.0 * standing() + s.usage_rank(e),
                 Keep::Reputation => 100.0 * standing() + 0.01 * s.usage_rank(e),
@@ -454,43 +551,63 @@ impl Node {
     /// Message scores and contextual standing (see rep::Model), rebuilt when a
     /// rating arrives, and at most once a minute as posts arrive.
     pub fn model(&self) -> Arc<Model> {
-        if let Some((m, at)) = self.model_cache.lock().unwrap().clone()
+        if let Some((m, at)) = self.model_cache.lock().clone()
             && at + 60 > now()
         {
             return m;
         }
         let (ratings, authors, roots) = {
-            let st = self.store.lock().unwrap();
-            let ratings = st.query(&Filter { kinds: Some(vec![K_RATING]), ..Default::default() }, usize::MAX);
+            let st = self.store.lock();
+            let ratings = st.query(
+                &Filter {
+                    kinds: Some(vec![K_RATING]),
+                    ..Default::default()
+                },
+                usize::MAX,
+            );
             let mut authors: HashMap<H32, H32> = HashMap::new();
             let mut roots: HashMap<H32, H32> = HashMap::new();
-            for e in st.query(&Filter { kinds: Some(vec![K_POST]), ..Default::default() }, usize::MAX) {
+            for e in st.query(
+                &Filter {
+                    kinds: Some(vec![K_POST]),
+                    ..Default::default()
+                },
+                usize::MAX,
+            ) {
                 authors.insert(e.id, e.pubkey);
                 roots.insert(e.id, e.root().unwrap_or(e.id));
             }
             (ratings, authors, roots)
         };
         let close: Arc<dyn rep::Closeness> = self.closeness(roots);
-        let m = Arc::new(rep::compute(&ratings, |id| authors.get(id).copied(), close, now()));
-        *self.model_cache.lock().unwrap() = Some((m.clone(), now()));
+        let m = Arc::new(rep::compute(
+            &ratings,
+            |id| authors.get(id).copied(),
+            close,
+            now(),
+        ));
+        *self.model_cache.lock() = Some((m.clone(), now()));
         m
     }
 
     /// How close two posts are: in meaning where both are embedded, else by
     /// the post tree.
     fn closeness(&self, roots: HashMap<H32, H32>) -> Arc<dyn rep::Closeness> {
-        Arc::new(crate::embed::Closeness { vectors: self.vectors.clone(), root_of: roots })
+        Arc::new(crate::embed::Closeness {
+            vectors: self.vectors.clone(),
+            root_of: roots,
+        })
     }
 
     /// Save post vectors (dropping those of forgotten posts) when they changed.
     pub fn save_vectors(&self) {
         let pb = {
-            let mut vs = self.vectors.write().unwrap();
+            let mut vs = self.vectors.write();
             if !vs.dirty {
                 return;
             }
             {
-                let st = self.store.lock().unwrap();
+                let st = self.store.lock();
                 vs.retain(|id| st.get(id).is_some());
             }
             vs.calibrate();
@@ -503,22 +620,34 @@ impl Node {
     /// Who the network vouches is human (see rep::humanity), cached until a new
     /// "human" rating arrives.
     pub fn humanity(&self) -> Arc<RepTable> {
-        if let Some(t) = self.human_cache.lock().unwrap().clone() {
+        if let Some(t) = self.human_cache.lock().clone() {
             return t;
         }
         let ratings: Vec<Ev> = {
-            let st = self.store.lock().unwrap();
-            st.query(&Filter { kinds: Some(vec![K_RATING]), ..Default::default() }, usize::MAX).into_iter().filter(|e| e.tag("aspect") == Some("human")).collect()
+            let st = self.store.lock();
+            st.query(
+                &Filter {
+                    kinds: Some(vec![K_RATING]),
+                    ..Default::default()
+                },
+                usize::MAX,
+            )
+            .into_iter()
+            .filter(|e| e.tag("aspect") == Some("human"))
+            .collect()
         };
         let t = Arc::new(rep::humanity(&ratings));
-        *self.human_cache.lock().unwrap() = Some(t.clone());
+        *self.human_cache.lock() = Some(t.clone());
         t
     }
 
     fn heartbeat_event(&self) -> Event {
         // a nonce: two heartbeats in one second are still two messages
         let mut nonce = [0u8; 8];
-        getrandom::getrandom(&mut nonce).unwrap();
+        // without OS randomness, the time still tells two heartbeats apart
+        if getrandom::getrandom(&mut nonce).is_err() {
+            nonce = crate::p2p::nanos().to_le_bytes();
+        }
         #[cfg_attr(not(feature = "ipfs"), allow(unused_mut))]
         let mut tags = vec![vec!["nonce".to_string(), hex::encode(nonce)]];
         // our IPFS daemon, so Sametra nodes connect theirs and swap files directly
@@ -533,21 +662,44 @@ impl Node {
     /// What we ask a peer for when it connects: what we may have missed.
     pub(crate) fn sync_filters(&self, since: u64) -> Vec<Filter> {
         if self.cfg.relay_all {
-            return vec![Filter { since: Some(since), limit: Some(5000), ..Default::default() }];
+            return vec![Filter {
+                since: Some(since),
+                limit: Some(5000),
+                ..Default::default()
+            }];
         }
-        let following: Vec<String> = self.following.lock().unwrap().iter().map(H32::hex).collect();
-        let mut f = vec![Filter { kinds: Some(GLOBAL_KINDS.to_vec()), since: Some(since), ..Default::default() }];
-        f.push(Filter { tags: vec![("p".into(), vec![self.keys.pubkey.hex()])], since: Some(since), ..Default::default() });
+        let following: Vec<String> = self.following.lock().iter().map(H32::hex).collect();
+        let mut f = vec![Filter {
+            kinds: Some(GLOBAL_KINDS.to_vec()),
+            since: Some(since),
+            ..Default::default()
+        }];
+        f.push(Filter {
+            tags: vec![("p".into(), vec![self.keys.pubkey.hex()])],
+            since: Some(since),
+            ..Default::default()
+        });
         // mentions of anyone: relayed by every node so they reach the people named
-        f.push(Filter { tags: vec![("l".into(), vec!["mention".into(), "addressed".into()])], since: Some(since), ..Default::default() });
+        f.push(Filter {
+            tags: vec![("l".into(), vec!["mention".into(), "addressed".into()])],
+            since: Some(since),
+            ..Default::default()
+        });
         // followed posts and everything under them (every post names its ancestors)
         if !following.is_empty() {
-            f.push(Filter { ids: Some(following.clone()), ..Default::default() });
-            f.push(Filter { tags: vec![("e".into(), following)], since: Some(since), limit: Some(5000), ..Default::default() });
+            f.push(Filter {
+                ids: Some(following.clone()),
+                ..Default::default()
+            });
+            f.push(Filter {
+                tags: vec![("e".into(), following)],
+                since: Some(since),
+                limit: Some(5000),
+                ..Default::default()
+            });
         }
         f
     }
-
 }
 
 /// Is the event addressed to people wherever they are: it @mentions someone
@@ -555,8 +707,14 @@ impl Node {
 /// outside the topics its author's node follows)? Such events travel through every
 /// node, labelled (`["l", ...]`) so scoped nodes can subscribe to them.
 pub fn is_mention(e: &Event) -> bool {
-    e.tags.iter().any(|t| t.len() >= 4 && t[0] == "p" && t[3] == "mention")
-        || (e.tags.iter().any(|t| t.len() >= 2 && t[0] == "l" && t[1] == "addressed") && e.tags_named("p").next().is_some())
+    e.tags
+        .iter()
+        .any(|t| t.len() >= 4 && t[0] == "p" && t[3] == "mention")
+        || (e
+            .tags
+            .iter()
+            .any(|t| t.len() >= 2 && t[0] == "l" && t[1] == "addressed")
+            && e.tags_named("p").next().is_some())
 }
 
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) {
@@ -586,7 +744,14 @@ where
     let (mut sink, mut stream) = ws.split();
     let (tx, mut rx) = mpsc::channel::<Out>(256);
     let own_tx = tx.clone();
-    node.clients.lock().unwrap().insert(id, Client { tx, addr: addr.clone(), since: now() });
+    node.clients.lock().insert(
+        id,
+        Client {
+            tx,
+            addr: addr.clone(),
+            since: now(),
+        },
+    );
     let mut brx = node.tx.subscribe();
     let mut subs: HashMap<String, Vec<Filter>> = HashMap::new();
     let mut ping = tokio::time::interval(Duration::from_secs(30));
@@ -637,7 +802,7 @@ where
                             continue;
                         }
                         let mut hits: Vec<Ev> = {
-                            let st = node.store.lock().unwrap();
+                            let st = node.store.lock();
                             filters.iter().flat_map(|f| st.query(f, if search { 200 } else { 20000 })).collect()
                         };
                         if search {
@@ -650,7 +815,7 @@ where
                         {
                             // popularity: found by a search, or fetched by id
                             let by_id = filters.iter().any(|f| f.ids.is_some());
-                            let mut st = node.store.lock().unwrap();
+                            let mut st = node.store.lock();
                             for e in hits.iter().take(200) {
                                 if search { st.bump(&e.id, 0.2) } else if by_id { st.bump(&e.id, 1.0) }
                             }
@@ -704,7 +869,7 @@ where
             _ = ping.tick() => { if sink.send(Message::Ping(Default::default())).await.is_err() { break; } }
         }
     }
-    node.clients.lock().unwrap().remove(&id);
+    node.clients.lock().remove(&id);
 }
 
 // ---- background tasks ------------------------------------------------------
@@ -728,13 +893,16 @@ pub fn spawn_background(node: Arc<Node>) {
         loop {
             tick.tick().await;
             i += 1;
-            n.store.lock().unwrap().flush();
+            n.store.lock().flush();
             if i.is_multiple_of(12) {
                 n.save_vectors();
                 let evicted = {
                     let rank = n.ranking();
-                    let r = crate::store::Retention { max_events: n.cfg.max_events, max_age: n.cfg.max_age };
-                    let mut st = n.store.lock().unwrap();
+                    let r = crate::store::Retention {
+                        max_events: n.cfg.max_events,
+                        max_age: n.cfg.max_age,
+                    };
+                    let mut st = n.store.lock();
                     let k = st.evict(&n.keys.pubkey, &r, |s, e| rank(s, e));
                     if let Err(e) = st.compact_if_needed(false) {
                         tracing::warn!(error = %e, "compacting the event log failed");
@@ -742,18 +910,17 @@ pub fn spawn_background(node: Arc<Node>) {
                     k
                 };
                 if evicted > 0 {
-                    *n.model_cache.lock().unwrap() = None;
-                    tracing::info!(evicted, cached = n.store.lock().unwrap().len(), "evicted events");
+                    *n.model_cache.lock() = None;
+                    tracing::info!(evicted, cached = n.store.lock().len(), "evicted events");
                 }
                 let cut = now().saturating_sub(1200);
-                n.seen.lock().unwrap().retain(|_, t| *t > cut);
-                n.searches.lock().unwrap().retain(|_, t| *t + 120 > now());
+                n.seen.lock().retain(|_, t| *t > cut);
+                n.searches.lock().retain(|_, t| *t + 120 > now());
                 n.save_state();
             }
         }
     });
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -761,12 +928,20 @@ mod tests {
 
     fn tmpdir(name: &str) -> PathBuf {
         static N: AtomicU64 = AtomicU64::new(0);
-        let d = std::env::temp_dir().join(format!("sametra-node-{name}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let d = std::env::temp_dir().join(format!(
+            "sametra-node-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
     fn node_with(name: &str, f: impl FnOnce(&mut Config)) -> Arc<Node> {
-        let mut cfg = Config { data: tmpdir(name), listen: "127.0.0.1:0".into(), ..Default::default() };
+        let mut cfg = Config {
+            data: tmpdir(name),
+            listen: "127.0.0.1:0".into(),
+            ..Default::default()
+        };
         f(&mut cfg);
         Node::new(cfg, Keys::generate()).unwrap()
     }
@@ -791,12 +966,19 @@ mod tests {
 
         let mut forged = k.sign(K_POST, c("m"), "y".into());
         forged.content = b"z".to_vec();
-        assert!(n.ingest(forged, 1, false).unwrap_err().starts_with("invalid"));
+        assert!(
+            n.ingest(forged, 1, false)
+                .unwrap_err()
+                .starts_with("invalid")
+        );
         let mut future = k.sign(K_POST, c("m"), "f".into());
         future.created_at = now() + 3600;
         assert!(n.ingest(future, 1, false).unwrap_err().contains("future"));
-        assert!(n.ingest(k.sign(K_POST, c("m"), "s".into()), 1, false).is_ok());
-        assert_eq!(n.store.lock().unwrap().len(), 2);
+        assert!(
+            n.ingest(k.sign(K_POST, c("m"), "s".into()), 1, false)
+                .is_ok()
+        );
+        assert_eq!(n.store.lock().len(), 2);
     }
 
     #[test]
@@ -807,25 +989,67 @@ mod tests {
             c.relay_all = false;
             c.follow = vec![topic.id];
         });
-        assert!(n.ingest(topic.clone(), 1, false).is_ok(), "the followed post");
+        assert!(
+            n.ingest(topic.clone(), 1, false).is_ok(),
+            "the followed post"
+        );
         let child = k.sign(K_POST, ancestry_tags(&topic.id, &[]), "under it".into());
-        let grandchild = k.sign(K_POST, ancestry_tags(&child.id, &[topic.id]), "deeper".into());
+        let grandchild = k.sign(
+            K_POST,
+            ancestry_tags(&child.id, &[topic.id]),
+            "deeper".into(),
+        );
         assert!(n.ingest(child, 1, false).is_ok());
-        assert!(n.ingest(grandchild, 1, false).is_ok(), "everything under it, at any depth");
-        assert!(n.ingest(k.sign(K_POST, vec![], "elsewhere".into()), 1, false).unwrap_err().contains("not following"));
-        assert!(n.ingest(k.sign(K_POST, vec![], "fetched".into()), 1, true).is_ok(), "explicit fetches are kept");
-        assert!(n.ingest(k.sign(K_PROFILE, vec![], "{}".into()), 1, false).is_ok(), "global metadata");
-        assert!(n.publish(K_POST, vec![], "mine".into()).is_ok(), "own events");
-        assert!(n.ingest(n.keys.sign(K_POST, vec![], "own".into()), 1, false).is_ok());
+        assert!(
+            n.ingest(grandchild, 1, false).is_ok(),
+            "everything under it, at any depth"
+        );
+        assert!(
+            n.ingest(k.sign(K_POST, vec![], "elsewhere".into()), 1, false)
+                .unwrap_err()
+                .contains("not following")
+        );
+        assert!(
+            n.ingest(k.sign(K_POST, vec![], "fetched".into()), 1, true)
+                .is_ok(),
+            "explicit fetches are kept"
+        );
+        assert!(
+            n.ingest(k.sign(K_PROFILE, vec![], "{}".into()), 1, false)
+                .is_ok(),
+            "global metadata"
+        );
+        assert!(
+            n.publish(K_POST, vec![], "mine".into()).is_ok(),
+            "own events"
+        );
+        assert!(
+            n.ingest(n.keys.sign(K_POST, vec![], "own".into()), 1, false)
+                .is_ok()
+        );
         let sf = n.sync_filters(5);
-        assert!(sf.iter().any(|f| f.tags == vec![("e".to_string(), vec![topic.id.hex()])] && f.since == Some(5)), "everything under it names it");
-        assert!(sf.iter().any(|f| f.ids == Some(vec![topic.id.hex()])), "and the post itself");
-        assert!(sf.iter().any(|f| f.kinds.as_ref().is_some_and(|k| k.contains(&K_RATING))));
+        assert!(
+            sf.iter()
+                .any(|f| f.tags == vec![("e".to_string(), vec![topic.id.hex()])]
+                    && f.since == Some(5)),
+            "everything under it names it"
+        );
+        assert!(
+            sf.iter().any(|f| f.ids == Some(vec![topic.id.hex()])),
+            "and the post itself"
+        );
+        assert!(
+            sf.iter()
+                .any(|f| f.kinds.as_ref().is_some_and(|k| k.contains(&K_RATING)))
+        );
         // it listens to the trees it follows or wrote in, and to metadata
         let mine = n.publish(K_POST, vec![], "my own topic".into()).unwrap();
         let t = n.wanted_topics();
         assert!(t.contains(crate::p2p::META) && !t.contains(crate::p2p::ALL));
-        assert!(t.contains(&crate::p2p::tree_topic(&topic.id)) && t.contains(&crate::p2p::tree_topic(&mine.id)));
+        assert!(
+            t.contains(&crate::p2p::tree_topic(&topic.id))
+                && t.contains(&crate::p2p::tree_topic(&mine.id))
+        );
     }
 
     #[test]
@@ -834,7 +1058,10 @@ mod tests {
         let sf = n.sync_filters(42);
         assert_eq!(sf.len(), 1);
         assert!(sf[0].kinds.is_none() && sf[0].tags.is_empty() && sf[0].since == Some(42));
-        assert_eq!(n.wanted_topics(), [crate::p2p::ALL.to_string(), crate::p2p::META.to_string()].into());
+        assert_eq!(
+            n.wanted_topics(),
+            [crate::p2p::ALL.to_string(), crate::p2p::META.to_string()].into()
+        );
     }
 
     #[test]
@@ -843,9 +1070,18 @@ mod tests {
         let k = Keys::generate();
         let e = k.sign(K_HEARTBEAT, vec![], String::new());
         assert!(n.ingest(e.clone(), 1, false).unwrap().1);
-        assert!(!n.ingest(e, 1, false).unwrap().1, "seen ephemeral ids are dropped");
-        assert!(n.store.lock().unwrap().last_seen.get(&k.pubkey).is_some_and(|t| *t + 5 >= now()));
-        assert_eq!(n.store.lock().unwrap().len(), 0, "heartbeats are not stored");
+        assert!(
+            !n.ingest(e, 1, false).unwrap().1,
+            "seen ephemeral ids are dropped"
+        );
+        assert!(
+            n.store
+                .lock()
+                .last_seen
+                .get(&k.pubkey)
+                .is_some_and(|t| *t + 5 >= now())
+        );
+        assert_eq!(n.store.lock().len(), 0, "heartbeats are not stored");
         let stale = k.sign_at(K_HEARTBEAT, vec![], String::new(), now() - 3600);
         assert!(n.ingest(stale, 1, false).unwrap_err().contains("stale"));
     }
@@ -858,9 +1094,19 @@ mod tests {
             let d = vec![vec!["d".into(), "x".into()]];
             n.publish(K_RATING, d, format!("r{i}")).unwrap();
         }
-        let st = n.store.lock().unwrap();
-        assert_eq!(st.replaceable(&n.keys.pubkey, K_PROFILE, "").unwrap().text(), "v4");
-        assert_eq!(st.replaceable(&n.keys.pubkey, K_RATING, "x").unwrap().text(), "r4");
+        let st = n.store.lock();
+        assert_eq!(
+            st.replaceable(&n.keys.pubkey, K_PROFILE, "")
+                .unwrap()
+                .text(),
+            "v4"
+        );
+        assert_eq!(
+            st.replaceable(&n.keys.pubkey, K_RATING, "x")
+                .unwrap()
+                .text(),
+            "r4"
+        );
         assert_eq!(st.len(), 2);
     }
 
@@ -869,20 +1115,30 @@ mod tests {
         let n = node_with("popular", |_| {});
         // popularity survives a restart through state.pb
         let e = n.publish(K_POST, c("bio"), "x".into()).unwrap();
-        n.store.lock().unwrap().bump(&e.id, 5.0);
+        n.store.lock().bump(&e.id, 5.0);
         n.save_state();
-        n.store.lock().unwrap().flush();
+        n.store.lock().flush();
         let data = n.cfg.data.clone();
         drop(n);
-        let again = Node::new(Config { data, ..Default::default() }, Keys::generate()).unwrap();
-        assert!(again.store.lock().unwrap().popularity(&e.id) > 4.9);
+        let again = Node::new(
+            Config {
+                data,
+                ..Default::default()
+            },
+            Keys::generate(),
+        )
+        .unwrap();
+        assert!(again.store.lock().popularity(&e.id) > 4.9);
     }
 
     #[tokio::test]
     async fn remote_search_without_peers_returns_immediately() {
         let n = node_with("nosearch", |_| {});
         let t = std::time::Instant::now();
-        let f = Filter { search: Some("x".into()), ..Default::default() };
+        let f = Filter {
+            search: Some("x".into()),
+            ..Default::default()
+        };
         assert!(n.remote_search(vec![f], 2).await.is_empty());
         assert!(t.elapsed() < Duration::from_millis(500));
     }
@@ -897,11 +1153,23 @@ mod tests {
         n.ingest(elsewhere.clone(), 1, false).unwrap();
         assert_eq!(n.model().near(&b.pubkey, &post.id), 0.0);
         let t = |k: &str, v: String| vec![k.to_string(), v];
-        let r = a.sign(K_RATING, vec![t("d", "x".into()), t("p", b.pubkey.hex()), t("e", post.id.hex()), t("score", "1".into())], String::new());
+        let r = a.sign(
+            K_RATING,
+            vec![
+                t("d", "x".into()),
+                t("p", b.pubkey.hex()),
+                t("e", post.id.hex()),
+                t("score", "1".into()),
+            ],
+            String::new(),
+        );
         n.ingest(r, 1, false).unwrap();
         let m = n.model();
         assert!(m.near(&b.pubkey, &post.id) > 0.0);
-        assert!(m.near(&b.pubkey, &elsewhere.id) < m.near(&b.pubkey, &post.id), "standing is strongest where it was earned");
+        assert!(
+            m.near(&b.pubkey, &elsewhere.id) < m.near(&b.pubkey, &post.id),
+            "standing is strongest where it was earned"
+        );
         assert!(Arc::ptr_eq(&m, &n.model()), "cached");
     }
 
@@ -910,23 +1178,30 @@ mod tests {
         let dir = tmpdir("persist");
         let keys = Keys::generate();
         let secret = keys.secret_hex();
-        let cfg = || Config { data: dir.clone(), ..Default::default() };
+        let cfg = || Config {
+            data: dir.clone(),
+            ..Default::default()
+        };
         let n = Node::new(cfg(), keys).unwrap();
         let e = n.publish(K_POST, c("m"), "x".into()).unwrap();
-        n.following.lock().unwrap().insert(e.id);
-        n.store.lock().unwrap().pin([e.id], true);
+        n.following.lock().insert(e.id);
+        n.store.lock().pin([e.id], true);
         n.remember_peers(vec!["/ip4/10.0.0.2/udp/42424/quic-v1".into()]);
-        n.memory.lock().unwrap().insert("k".into(), "v".into());
+        n.memory.lock().insert("k".into(), "v".into());
         n.save_state();
         n.save_memory();
-        n.store.lock().unwrap().flush();
+        n.store.lock().flush();
         drop(n);
         let n = Node::new(cfg(), Keys::parse(&secret).unwrap()).unwrap();
-        assert!(n.following.lock().unwrap().contains(&e.id));
-        assert!(n.store.lock().unwrap().pinned.contains(&e.id));
-        assert!(n.store.lock().unwrap().get(&e.id).is_some());
-        assert_eq!(n.saved_peers(), ["/ip4/10.0.0.2/udp/42424/quic-v1"], "saved peer addresses are tried on the next start");
-        assert_eq!(n.memory.lock().unwrap().get("k").map(String::as_str), Some("v"));
+        assert!(n.following.lock().contains(&e.id));
+        assert!(n.store.lock().pinned.contains(&e.id));
+        assert!(n.store.lock().get(&e.id).is_some());
+        assert_eq!(
+            n.saved_peers(),
+            ["/ip4/10.0.0.2/udp/42424/quic-v1"],
+            "saved peer addresses are tried on the next start"
+        );
+        assert_eq!(n.memory.lock().get("k").map(String::as_str), Some("v"));
         assert!(!dir.join("state.tmp").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -937,9 +1212,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("state.pb"), [0xff, 0xff, 0xff]).unwrap();
         std::fs::write(dir.join("memory.pb"), [0x0a, 0x50]).unwrap();
-        let n = Node::new(Config { data: dir.clone(), follow: vec![H32([7; 32])], ..Default::default() }, Keys::generate()).unwrap();
-        assert!(n.following.lock().unwrap().contains(&H32([7; 32])));
-        assert!(n.memory.lock().unwrap().is_empty());
+        let n = Node::new(
+            Config {
+                data: dir.clone(),
+                follow: vec![H32([7; 32])],
+                ..Default::default()
+            },
+            Keys::generate(),
+        )
+        .unwrap();
+        assert!(n.following.lock().contains(&H32([7; 32])));
+        assert!(n.memory.lock().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -947,7 +1230,11 @@ mod tests {
     async fn remote_fetch_without_peers_returns_immediately() {
         let n = node_with("nofetch", |_| {});
         let t = std::time::Instant::now();
-        assert!(n.remote_fetch(vec![Filter::default()], Duration::from_secs(5)).await.is_empty());
+        assert!(
+            n.remote_fetch(vec![Filter::default()], Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
         assert!(t.elapsed() < Duration::from_secs(1));
     }
 }

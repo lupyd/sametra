@@ -107,12 +107,21 @@ pub fn parse_rating(e: &Event) -> Option<Rating> {
     let event = e.tag("e").and_then(H32::from_hex);
     match aspect {
         // trust and relevance rate a message; capability ratings cite a delivered result
-        Aspect::Trust | Aspect::Relevance | Aspect::Capability(_) if event.is_none() => return None,
+        Aspect::Trust | Aspect::Relevance | Aspect::Capability(_) if event.is_none() => {
+            return None;
+        }
         // humanity is about the person, never a message
         Aspect::Human if event.is_some() => return None,
         _ => {}
     }
-    Some(Rating { rater: e.pubkey, target, event, score: score.clamp(-1.0, 1.0), aspect, at: e.created_at })
+    Some(Rating {
+        rater: e.pubkey,
+        target,
+        event,
+        score: score.clamp(-1.0, 1.0),
+        aspect,
+        at: e.created_at,
+    })
 }
 
 /// One vote on a message: (rater, score · decay).
@@ -132,39 +141,63 @@ pub struct Model {
 
 impl Default for Model {
     fn default() -> Model {
-        Model { event: HashMap::new(), relevance: HashMap::new(), by_author: HashMap::new(), raters: HashMap::new(), close: Arc::new(Everywhere) }
+        Model {
+            event: HashMap::new(),
+            relevance: HashMap::new(),
+            by_author: HashMap::new(),
+            raters: HashMap::new(),
+            close: Arc::new(Everywhere),
+        }
     }
 }
 
 impl std::fmt::Debug for Model {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.debug_struct("Model").field("messages", &self.event.len()).field("people", &self.by_author.len()).finish()
+        f.debug_struct("Model")
+            .field("messages", &self.event.len())
+            .field("people", &self.by_author.len())
+            .finish()
     }
 }
 
 impl Model {
     /// The message's trust score.
     pub fn event(&self, id: &H32) -> f64 {
-        self.event.get(id).map(|x| (x.0 / MSG_SCALE).tanh()).unwrap_or(0.0)
+        self.event
+            .get(id)
+            .map(|x| (x.0 / MSG_SCALE).tanh())
+            .unwrap_or(0.0)
     }
     pub fn event_raters(&self, id: &H32) -> usize {
         self.event.get(id).map(|x| x.1).unwrap_or(0)
     }
     pub fn relevance(&self, id: &H32) -> f64 {
-        self.relevance.get(id).map(|x| (x.0 / MSG_SCALE).tanh()).unwrap_or(0.0)
+        self.relevance
+            .get(id)
+            .map(|x| (x.0 / MSG_SCALE).tanh())
+            .unwrap_or(0.0)
     }
     pub fn relevance_raters(&self, id: &H32) -> usize {
         self.relevance.get(id).map(|x| x.1).unwrap_or(0)
     }
     /// A person's standing near message `at`.
     pub fn near(&self, pk: &H32, at: &H32) -> f64 {
-        let Some(ms) = self.by_author.get(pk) else { return 0.0 };
-        let sum: f64 = ms.iter().map(|(m, t)| self.close.closeness(at, m) * t).sum();
+        let Some(ms) = self.by_author.get(pk) else {
+            return 0.0;
+        };
+        let sum: f64 = ms
+            .iter()
+            .map(|(m, t)| self.close.closeness(at, m) * t)
+            .sum();
         (sum / PERSON_SCALE).tanh()
     }
     /// A person's standing over all their rated messages alike.
     pub fn overall(&self, pk: &H32) -> f64 {
-        let sum: f64 = self.by_author.get(pk).map(|ms| ms.iter().map(|x| x.1).sum()).unwrap_or(0.0);
+        let sum: f64 = self
+            .by_author
+            .get(pk)
+            .map(|ms| ms.iter().map(|x| x.1).sum())
+            .unwrap_or(0.0);
         (sum / PERSON_SCALE).tanh()
     }
     /// How many people rated this person's messages.
@@ -175,7 +208,11 @@ impl Model {
     pub fn best(&self, pk: &H32, n: usize) -> Vec<H32> {
         let mut ms = self.by_author.get(pk).cloned().unwrap_or_default();
         ms.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        ms.into_iter().filter(|x| x.1 > 0.0).take(n).map(|x| x.0).collect()
+        ms.into_iter()
+            .filter(|x| x.1 > 0.0)
+            .take(n)
+            .map(|x| x.0)
+            .collect()
     }
     /// Everyone with rated messages.
     pub fn people(&self) -> impl Iterator<Item = &H32> {
@@ -186,7 +223,12 @@ impl Model {
 /// Message scores and standing from `ratings`. `author_of` gives a message's
 /// author (ratings of messages this node does not hold, or naming the wrong
 /// author, are left out); `close` measures how close two messages are.
-pub fn compute(ratings: &[Ev], author_of: impl Fn(&H32) -> Option<H32>, close: Arc<dyn Closeness>, now: u64) -> Model {
+pub fn compute(
+    ratings: &[Ev],
+    author_of: impl Fn(&H32) -> Option<H32>,
+    close: Arc<dyn Closeness>,
+    now: u64,
+) -> Model {
     // one vote per (rater, message, aspect): the mean of their ratings, faded by age
     let mut trust: HashMap<H32, HashMap<H32, (f64, usize)>> = HashMap::new();
     let mut rel: HashMap<H32, HashMap<H32, (f64, usize)>> = HashMap::new();
@@ -199,19 +241,28 @@ pub fn compute(ratings: &[Ev], author_of: impl Fn(&H32) -> Option<H32>, close: A
             Aspect::Relevance => &mut rel,
             _ => continue,
         };
-        let m = r.event.unwrap();
-        let Some(a) = author_of(&m).filter(|a| *a == r.target) else { continue };
+        let Some(m) = r.event else { continue };
+        let Some(a) = author_of(&m).filter(|a| *a == r.target) else {
+            continue;
+        };
         author.insert(m, a);
         let l = last.entry(m).or_default();
         *l = (*l).max(r.at);
-        let v = into.entry(m).or_default().entry(r.rater).or_insert((0.0, 0));
+        let v = into
+            .entry(m)
+            .or_default()
+            .entry(r.rater)
+            .or_insert((0.0, 0));
         v.0 += r.score * decay(r.at, now);
         v.1 += 1;
     }
     let mean = |m: HashMap<H32, HashMap<H32, (f64, usize)>>| -> HashMap<H32, Vec<Vote>> {
         m.into_iter()
             .map(|(id, votes)| {
-                let mut v: Vec<Vote> = votes.into_iter().map(|(r, (s, n))| (r, s / n as f64)).collect();
+                let mut v: Vec<Vote> = votes
+                    .into_iter()
+                    .map(|(r, (s, n))| (r, s / n as f64))
+                    .collect();
                 v.sort_by_key(|x| x.0);
                 (id, v)
             })
@@ -231,11 +282,17 @@ pub fn compute(ratings: &[Ev], author_of: impl Fn(&H32) -> Option<H32>, close: A
     }
     // a rater's standing near `m`, leaving out what `exclude` gave them
     let standing0 = |rater: &H32, m: &H32, exclude: &H32| -> f64 {
-        let Some(ms) = by_author0.get(rater) else { return 0.0 };
+        let Some(ms) = by_author0.get(rater) else {
+            return 0.0;
+        };
         let sum: f64 = ms
             .iter()
             .map(|(m2, votes)| {
-                let t: f64 = votes.iter().filter(|(r, _)| r != exclude).map(|x| x.1).sum();
+                let t: f64 = votes
+                    .iter()
+                    .filter(|(r, _)| r != exclude)
+                    .map(|x| x.1)
+                    .sum();
                 close.closeness(m, m2) * t
             })
             .sum();
@@ -247,7 +304,10 @@ pub fn compute(ratings: &[Ev], author_of: impl Fn(&H32) -> Option<H32>, close: A
             .iter()
             .map(|(m, vs)| {
                 let a = author[m];
-                let t: f64 = vs.iter().map(|(r, s)| weight(standing0(r, m, &a)) * s).sum();
+                let t: f64 = vs
+                    .iter()
+                    .map(|(r, s)| weight(standing0(r, m, &a)) * s)
+                    .sum();
                 (*m, (t, vs.len()))
             })
             .collect()
@@ -259,14 +319,23 @@ pub fn compute(ratings: &[Ev], author_of: impl Fn(&H32) -> Option<H32>, close: A
     let mut raters: HashMap<H32, HashSet<H32>> = HashMap::new();
     for (m, (t, _)) in &event {
         by_author.entry(author[m]).or_default().push((*m, *t));
-        raters.entry(author[m]).or_default().extend(trust[m].iter().map(|v| v.0));
+        raters
+            .entry(author[m])
+            .or_default()
+            .extend(trust[m].iter().map(|v| v.0));
     }
     for ms in by_author.values_mut() {
         ms.sort_by_key(|x| (last[&x.0], x.0));
         let n = ms.len();
         ms.drain(..n.saturating_sub(MAX_PER_AUTHOR));
     }
-    Model { event, relevance, by_author, raters: raters.into_iter().map(|(k, v)| (k, v.len())).collect(), close }
+    Model {
+        event,
+        relevance,
+        by_author,
+        raters: raters.into_iter().map(|(k, v)| (k, v.len())).collect(),
+        close,
+    }
 }
 
 // ---- humanity ----------------------------------------------------------------
@@ -305,7 +374,10 @@ fn fixed_point(votes: &[(H32, H32, f64)]) -> HashMap<H32, f64> {
             next_contrib.insert((*rater, *target), c);
         }
         let next: HashMap<H32, f64> = next_sum.iter().map(|(k, v)| (*k, squash(*v))).collect();
-        let delta = next.iter().map(|(k, v)| (v - rep.get(k).copied().unwrap_or(0.0)).abs()).fold(0.0, f64::max);
+        let delta = next
+            .iter()
+            .map(|(k, v)| (v - rep.get(k).copied().unwrap_or(0.0)).abs())
+            .fold(0.0, f64::max);
         rep = next;
         sum = next_sum;
         contrib = next_contrib;
@@ -321,13 +393,23 @@ fn fixed_point(votes: &[(H32, H32, f64)]) -> HashMap<H32, f64> {
 /// to be bots with less.
 pub fn humanity(ratings: &[Ev]) -> RepTable {
     let mut v: HashMap<(H32, H32), (f64, usize)> = HashMap::new();
-    for r in ratings.iter().filter_map(|e| parse_rating(e)).filter(|r| r.aspect == Aspect::Human) {
+    for r in ratings
+        .iter()
+        .filter_map(|e| parse_rating(e))
+        .filter(|r| r.aspect == Aspect::Human)
+    {
         let e = v.entry((r.rater, r.target)).or_insert((0.0, 0));
         e.0 += r.score;
         e.1 += 1;
     }
-    let votes: Vec<(H32, H32, f64)> = v.into_iter().map(|((a, b), (s, n))| (a, b, s / n as f64)).collect();
-    let mut t = RepTable { user: fixed_point(&votes), ..Default::default() };
+    let votes: Vec<(H32, H32, f64)> = v
+        .into_iter()
+        .map(|((a, b), (s, n))| (a, b, s / n as f64))
+        .collect();
+    let mut t = RepTable {
+        user: fixed_point(&votes),
+        ..Default::default()
+    };
     for (_, target, _) in &votes {
         *t.raters.entry(*target).or_insert(0) += 1;
     }
@@ -337,15 +419,27 @@ pub fn humanity(ratings: &[Ev]) -> RepTable {
 /// Capability reputation: per (provider, capability id), from capability ratings
 /// that `valid` accepts (the caller checks each cites a result the provider
 /// delivered to the rater), each weighted by `weight_of(rating)`.
-pub fn capability_scores(ratings: &[Ev], valid: impl Fn(&Rating) -> bool, weight_of: impl Fn(&Rating) -> f64) -> HashMap<(H32, String), (f64, usize)> {
+pub fn capability_scores(
+    ratings: &[Ev],
+    valid: impl Fn(&Rating) -> bool,
+    weight_of: impl Fn(&Rating) -> f64,
+) -> HashMap<(H32, String), (f64, usize)> {
     let mut votes: HashMap<(H32, String, H32), (f64, usize, f64)> = HashMap::new();
-    for r in ratings.iter().filter_map(|e| parse_rating(e)).filter(|r| matches!(r.aspect, Aspect::Capability(_))) {
+    for r in ratings
+        .iter()
+        .filter_map(|e| parse_rating(e))
+        .filter(|r| matches!(r.aspect, Aspect::Capability(_)))
+    {
         if !valid(&r) {
             continue;
         }
-        let Aspect::Capability(c) = &r.aspect else { continue };
+        let Aspect::Capability(c) = &r.aspect else {
+            continue;
+        };
         let w = weight_of(&r);
-        let v = votes.entry((r.target, c.clone(), r.rater)).or_insert((0.0, 0, 0.0));
+        let v = votes
+            .entry((r.target, c.clone(), r.rater))
+            .or_insert((0.0, 0, 0.0));
         v.0 += r.score;
         v.1 += 1;
         v.2 = v.2.max(w);
@@ -356,7 +450,9 @@ pub fn capability_scores(ratings: &[Ev], valid: impl Fn(&Rating) -> bool, weight
         o.0 += w * sum / n as f64;
         o.1 += 1;
     }
-    out.into_iter().map(|(k, (s, n))| (k, ((s / CAP_SCALE).tanh(), n))).collect()
+    out.into_iter()
+        .map(|(k, (s, n))| (k, ((s / CAP_SCALE).tanh(), n)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -369,7 +465,11 @@ mod tests {
     struct Areas(HashMap<H32, u8>, f64);
     impl Closeness for Areas {
         fn closeness(&self, a: &H32, b: &H32) -> f64 {
-            if self.0.get(a) == self.0.get(b) { 1.0 } else { self.1 }
+            if self.0.get(a) == self.0.get(b) {
+                1.0
+            } else {
+                self.1
+            }
         }
     }
 
@@ -381,7 +481,12 @@ mod tests {
     }
     impl World {
         fn new() -> World {
-            World { authors: HashMap::new(), areas: HashMap::new(), ratings: vec![], n: 0 }
+            World {
+                authors: HashMap::new(),
+                areas: HashMap::new(),
+                ratings: vec![],
+                n: 0,
+            }
         }
         fn msg(&mut self, author: &Keys, area: u8) -> H32 {
             self.n += 1;
@@ -402,10 +507,16 @@ mod tests {
                 vec!["score".into(), score.to_string()],
                 vec!["aspect".into(), aspect.into()],
             ];
-            self.ratings.push(Arc::new(k.sign_at(K_RATING, tags, String::new(), at)));
+            self.ratings
+                .push(Arc::new(k.sign_at(K_RATING, tags, String::new(), at)));
         }
         fn model(&self, far: f64) -> Model {
-            compute(&self.ratings, |m| self.authors.get(m).copied(), Arc::new(Areas(self.areas.clone(), far)), NOW)
+            compute(
+                &self.ratings,
+                |m| self.authors.get(m).copied(),
+                Arc::new(Areas(self.areas.clone(), far)),
+                NOW,
+            )
         }
     }
 
@@ -423,12 +534,22 @@ mod tests {
             w.rate(&rater, x, -1.0);
         }
         let model = w.model(0.0);
-        assert!(model.near(&phys.pubkey, &p[0]) > 0.3, "{}", model.near(&phys.pubkey, &p[0]));
+        assert!(
+            model.near(&phys.pubkey, &p[0]) > 0.3,
+            "{}",
+            model.near(&phys.pubkey, &p[0])
+        );
         assert!(model.near(&phys.pubkey, &m[0]) < -0.3);
-        assert!(model.overall(&phys.pubkey).abs() < 1e-9, "overall they cancel out; in context they do not");
+        assert!(
+            model.overall(&phys.pubkey).abs() < 1e-9,
+            "overall they cancel out; in context they do not"
+        );
         assert_eq!(model.raters(&phys.pubkey), 1);
         assert_eq!(model.best(&phys.pubkey, 2).len(), 2);
-        assert!(model.best(&phys.pubkey, 10).iter().all(|b| p.contains(b)), "only well-rated messages are their best");
+        assert!(
+            model.best(&phys.pubkey, 10).iter().all(|b| p.contains(b)),
+            "only well-rated messages are their best"
+        );
     }
 
     #[test]
@@ -447,7 +568,12 @@ mod tests {
         w.rate(&expert, &good, 0.3);
         w.rate(&crank, &bad, 1.0);
         let model = w.model(0.0);
-        assert!(model.event(&good) > model.event(&bad), "{} vs {}", model.event(&good), model.event(&bad));
+        assert!(
+            model.event(&good) > model.event(&bad),
+            "{} vs {}",
+            model.event(&good),
+            model.event(&bad)
+        );
         // in another area the expert's word is an ordinary vote
         let other = w.msg(&author, 2);
         w.rate(&expert, &other, 0.3);
@@ -463,7 +589,11 @@ mod tests {
         w.rate(&a, &idea, 1.0);
         w.rate(&b, &idea, 1.0);
         let model = w.model(0.1);
-        assert!(model.event(&idea) > 0.4, "a good message stands on its own: {}", model.event(&idea));
+        assert!(
+            model.event(&idea) > 0.4,
+            "a good message stands on its own: {}",
+            model.event(&idea)
+        );
         assert!(model.near(&new.pubkey, &idea) > 0.0);
     }
 
@@ -501,7 +631,10 @@ mod tests {
         let m = w.model(1.0);
         let kept: HashSet<H32> = m.by_author[&a.pubkey].iter().map(|x| x.0).collect();
         assert_eq!(kept.len(), MAX_PER_AUTHOR);
-        assert!(kept.contains(&ids[0]) && !kept.contains(&ids[n - 1]), "the last rated stays, the first rated goes");
+        assert!(
+            kept.contains(&ids[0]) && !kept.contains(&ids[n - 1]),
+            "the last rated stays, the first rated goes"
+        );
     }
 
     #[test]
@@ -513,7 +646,10 @@ mod tests {
         w.rate_aged(&r, &old, 1.0, NOW - HALF_LIFE as u64, "trust");
         let m = w.model(1.0);
         let (f, o) = (m.event.get(&fresh).unwrap().0, m.event.get(&old).unwrap().0);
-        assert!((o / f - 0.5).abs() < 1e-6, "a half-life halves it: {o} vs {f}");
+        assert!(
+            (o / f - 0.5).abs() < 1e-6,
+            "a half-life halves it: {o} vs {f}"
+        );
     }
 
     #[test]
@@ -526,7 +662,11 @@ mod tests {
         assert!(model.relevance(&m) > 0.0);
         assert_eq!(model.relevance_raters(&m), 1);
         assert_eq!(model.event(&m), 0.0);
-        assert_eq!(model.overall(&a.pubkey), 0.0, "relevance never moves standing");
+        assert_eq!(
+            model.overall(&a.pubkey),
+            0.0,
+            "relevance never moves standing"
+        );
     }
 
     #[test]
@@ -535,13 +675,26 @@ mod tests {
         let (a, b, r) = (Keys::generate(), Keys::generate(), Keys::generate());
         let m = w.msg(&a, 1);
         // a rating that names the wrong author
-        let tags = vec![vec!["p".into(), b.pubkey.hex()], vec!["e".into(), m.hex()], vec!["score".into(), "1".into()]];
-        w.ratings.push(Arc::new(r.sign_at(K_RATING, tags, String::new(), NOW)));
+        let tags = vec![
+            vec!["p".into(), b.pubkey.hex()],
+            vec!["e".into(), m.hex()],
+            vec!["score".into(), "1".into()],
+        ];
+        w.ratings
+            .push(Arc::new(r.sign_at(K_RATING, tags, String::new(), NOW)));
         // one of a message this node does not hold
-        let tags = vec![vec!["p".into(), a.pubkey.hex()], vec!["e".into(), H32([99; 32]).hex()], vec!["score".into(), "1".into()]];
-        w.ratings.push(Arc::new(r.sign_at(K_RATING, tags, String::new(), NOW)));
+        let tags = vec![
+            vec!["p".into(), a.pubkey.hex()],
+            vec!["e".into(), H32([99; 32]).hex()],
+            vec!["score".into(), "1".into()],
+        ];
+        w.ratings
+            .push(Arc::new(r.sign_at(K_RATING, tags, String::new(), NOW)));
         let model = w.model(1.0);
-        assert_eq!((model.overall(&a.pubkey), model.overall(&b.pubkey)), (0.0, 0.0));
+        assert_eq!(
+            (model.overall(&a.pubkey), model.overall(&b.pubkey)),
+            (0.0, 0.0)
+        );
     }
 
     #[test]
@@ -573,10 +726,19 @@ mod tests {
         let m2 = w.model(0.5);
         for (k, m) in ks.iter().zip(&ms) {
             assert!((m1.near(&k.pubkey, m) - m2.near(&k.pubkey, m)).abs() < 1e-12);
-            assert!((-1.0..=1.0).contains(&m1.near(&k.pubkey, m)) && (-1.0..=1.0).contains(&m1.event(m)));
+            assert!(
+                (-1.0..=1.0).contains(&m1.near(&k.pubkey, m))
+                    && (-1.0..=1.0).contains(&m1.event(m))
+            );
         }
         let empty = compute(&[], |_| None, Arc::new(Everywhere), NOW);
-        assert_eq!((empty.event(&H32([1; 32])), empty.near(&H32([1; 32]), &H32([2; 32]))), (0.0, 0.0));
+        assert_eq!(
+            (
+                empty.event(&H32([1; 32])),
+                empty.near(&H32([1; 32]), &H32([2; 32]))
+            ),
+            (0.0, 0.0)
+        );
     }
 
     #[test]
@@ -587,7 +749,15 @@ mod tests {
     }
 
     fn raw(k: &Keys, tags: &[(&str, String)]) -> Ev {
-        Arc::new(k.sign(K_RATING, tags.iter().map(|(a, b)| vec![a.to_string(), b.clone()]).collect(), String::new()))
+        Arc::new(
+            k.sign(
+                K_RATING,
+                tags.iter()
+                    .map(|(a, b)| vec![a.to_string(), b.clone()])
+                    .collect(),
+                String::new(),
+            ),
+        )
     }
 
     #[test]
@@ -596,27 +766,82 @@ mod tests {
         let bp = b.pubkey.hex();
         let ev = "ab".repeat(32);
         let ok = |t: &[(&str, String)]| parse_rating(&raw(&a, t)).is_some();
-        assert!(ok(&[("p", bp.clone()), ("e", ev.clone()), ("score", "0.3".into())]));
-        assert!(!ok(&[("p", bp.clone()), ("score", "0.3".into())]), "trust rates a message");
-        assert!(!ok(&[("p", a.pubkey.hex()), ("e", ev.clone()), ("score", "0.3".into())]), "self-rating");
+        assert!(ok(&[
+            ("p", bp.clone()),
+            ("e", ev.clone()),
+            ("score", "0.3".into())
+        ]));
+        assert!(
+            !ok(&[("p", bp.clone()), ("score", "0.3".into())]),
+            "trust rates a message"
+        );
+        assert!(
+            !ok(&[
+                ("p", a.pubkey.hex()),
+                ("e", ev.clone()),
+                ("score", "0.3".into())
+            ]),
+            "self-rating"
+        );
         assert!(!ok(&[("p", bp.clone()), ("e", ev.clone())]), "no score");
-        assert!(!ok(&[("p", bp.clone()), ("e", ev.clone()), ("score", "NaN".into())]));
-        assert!(!ok(&[("p", bp.clone()), ("e", ev.clone()), ("score", "1".into()), ("aspect", "vibes".into())]));
-        assert!(!ok(&[("p", bp.clone()), ("e", ev.clone()), ("score", "1".into()), ("aspect", "capability".into())]), "capability needs an id");
-        assert!(!ok(&[("p", bp.clone()), ("e", ev.clone()), ("score", "1".into()), ("aspect", "human".into())]), "humanity rates a person");
-        assert!(ok(&[("p", bp.clone()), ("score", "1".into()), ("aspect", "human".into())]));
+        assert!(!ok(&[
+            ("p", bp.clone()),
+            ("e", ev.clone()),
+            ("score", "NaN".into())
+        ]));
+        assert!(!ok(&[
+            ("p", bp.clone()),
+            ("e", ev.clone()),
+            ("score", "1".into()),
+            ("aspect", "vibes".into())
+        ]));
+        assert!(
+            !ok(&[
+                ("p", bp.clone()),
+                ("e", ev.clone()),
+                ("score", "1".into()),
+                ("aspect", "capability".into())
+            ]),
+            "capability needs an id"
+        );
+        assert!(
+            !ok(&[
+                ("p", bp.clone()),
+                ("e", ev.clone()),
+                ("score", "1".into()),
+                ("aspect", "human".into())
+            ]),
+            "humanity rates a person"
+        );
+        assert!(ok(&[
+            ("p", bp.clone()),
+            ("score", "1".into()),
+            ("aspect", "human".into())
+        ]));
         let r = parse_rating(&raw(&a, &[("p", bp), ("e", ev), ("score", "9".into())])).unwrap();
         assert_eq!(r.score, 1.0, "clamped");
     }
 
     fn vouch(k: &Keys, t: &Keys, s: f64) -> Ev {
-        raw(k, &[("p", t.pubkey.hex()), ("score", s.to_string()), ("aspect", "human".into())])
+        raw(
+            k,
+            &[
+                ("p", t.pubkey.hex()),
+                ("score", s.to_string()),
+                ("aspect", "human".into()),
+            ],
+        )
     }
 
     #[test]
     fn humanity_is_vouched() {
         let verified: Vec<Keys> = (0..6).map(|_| Keys::generate()).collect();
-        let (anchor, person, bot, bot_friend) = (Keys::generate(), Keys::generate(), Keys::generate(), Keys::generate());
+        let (anchor, person, bot, bot_friend) = (
+            Keys::generate(),
+            Keys::generate(),
+            Keys::generate(),
+            Keys::generate(),
+        );
         let mut rs: Vec<Ev> = verified.iter().map(|k| vouch(k, &anchor, 1.0)).collect();
         rs.extend(verified.iter().take(4).map(|k| vouch(k, &bot, -1.0)));
         rs.push(vouch(&anchor, &person, 0.6));
@@ -624,22 +849,51 @@ mod tests {
         let t = humanity(&rs);
         assert!(t.user(&anchor.pubkey) > 0.5);
         assert!(t.user(&bot.pubkey) < -0.3);
-        assert!(t.user(&person.pubkey) > t.user(&bot_friend.pubkey), "a bot's vouch is worth little");
+        assert!(
+            t.user(&person.pubkey) > t.user(&bot_friend.pubkey),
+            "a bot's vouch is worth little"
+        );
         assert_eq!(t.raters[&anchor.pubkey], 6);
     }
 
     #[test]
     fn capability_scores_only_count_valid_weighted_votes() {
-        let (provider, alice, bob, mallory) = (Keys::generate(), Keys::generate(), Keys::generate(), Keys::generate());
+        let (provider, alice, bob, mallory) = (
+            Keys::generate(),
+            Keys::generate(),
+            Keys::generate(),
+            Keys::generate(),
+        );
         let res = H32([5; 32]).hex();
-        let cap = |k: &Keys, s: f64, c: &str| raw(k, &[("p", provider.pubkey.hex()), ("e", res.clone()), ("score", s.to_string()), ("aspect", "capability".into()), ("capability", c.into())]);
-        let rs = vec![cap(&alice, 0.9, "ms"), cap(&alice, 0.7, "ms"), cap(&bob, 0.6, "ms"), cap(&mallory, -1.0, "ms"), cap(&bob, 0.4, "other")];
+        let cap = |k: &Keys, s: f64, c: &str| {
+            raw(
+                k,
+                &[
+                    ("p", provider.pubkey.hex()),
+                    ("e", res.clone()),
+                    ("score", s.to_string()),
+                    ("aspect", "capability".into()),
+                    ("capability", c.into()),
+                ],
+            )
+        };
+        let rs = vec![
+            cap(&alice, 0.9, "ms"),
+            cap(&alice, 0.7, "ms"),
+            cap(&bob, 0.6, "ms"),
+            cap(&mallory, -1.0, "ms"),
+            cap(&bob, 0.4, "other"),
+        ];
         let t = capability_scores(&rs, |r| r.rater != mallory.pubkey, |_| 1.0);
         let (s, n) = t[&(provider.pubkey, "ms".to_string())];
         assert_eq!(n, 2);
         assert!((s - (1.4f64 / CAP_SCALE).tanh()).abs() < 1e-9, "{s}");
         assert_eq!(t[&(provider.pubkey, "other".to_string())].1, 1);
-        let heavy = capability_scores(&rs, |r| r.rater != mallory.pubkey, |r| if r.rater == bob.pubkey { 4.0 } else { 1.0 });
+        let heavy = capability_scores(
+            &rs,
+            |r| r.rater != mallory.pubkey,
+            |r| if r.rater == bob.pubkey { 4.0 } else { 1.0 },
+        );
         assert!(heavy[&(provider.pubkey, "ms".to_string())].0 > s);
     }
 }

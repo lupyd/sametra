@@ -1,21 +1,20 @@
 //! Generates quick-protobuf types from the workspace schema (proto/sametra.proto).
 use std::path::PathBuf;
 
-fn main() {
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let out = PathBuf::from(std::env::var("OUT_DIR")?);
     let dir = PathBuf::from("../../proto");
     println!("cargo:rerun-if-changed=../../proto/sametra.proto");
     let raw = out.join("sametra_raw.rs");
-    let cfg = pb_rs::ConfigBuilder::new(&[dir.join("sametra.proto")], Some(&raw), None, &[dir])
-        .unwrap()
+    let cfg = pb_rs::ConfigBuilder::new(&[dir.join("sametra.proto")], Some(&raw), None, &[dir])?
         .single_module(true)
         .dont_use_cow(true)
         .headers(false)
         .custom_struct_derive(vec!["serde::Serialize".into(), "serde::Deserialize".into()])
         .build();
-    pb_rs::types::FileDescriptor::run(&cfg).unwrap();
+    pb_rs::types::FileDescriptor::run(&cfg)?;
     // `include!` can't take inner attributes; the JSON bridge wants missing fields = defaults.
-    let src = std::fs::read_to_string(&raw).unwrap();
+    let src = std::fs::read_to_string(&raw)?;
     let mut fixed = String::new();
     for line in src.lines() {
         if line.trim_start().starts_with("#!") {
@@ -34,5 +33,6 @@ fn main() {
             fixed.push_str("#[serde(default)]\n");
         }
     }
-    std::fs::write(out.join("sametra.rs"), fixed).unwrap();
+    std::fs::write(out.join("sametra.rs"), fixed)?;
+    Ok(())
 }
