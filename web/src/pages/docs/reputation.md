@@ -46,7 +46,7 @@ decay(age)      = ½ ^ (age / 182 days)
 
 **Closeness** says how near two posts are, from 0 to 1. It comes from the post tree, or from meaning when the node has an embeddings service; see [below](#closeness-tree-or-meaning).
 
-Weights depend on standing, and standing depends on weighted ratings, so the node computes in **two passes**: first every rating at weight 1, giving everyone a first standing; then each rating weighted by its rater's first-pass standing near the post. Every node with the same ratings, posts and closeness computes the same numbers; ratings of posts a node does not hold are left out until it has them.
+Weights depend on standing, and standing depends on weighted ratings, so the node computes in **two passes**: first every rating at its rater's reach, giving everyone a first standing; then each rating weighted by its rater's first-pass standing near the post. Every node with the same ratings, posts and closeness computes the same numbers; ratings of posts a node does not hold are left out until it has them.
 
 At most 512 of a person's rated posts count. **Overall** standing (shown on profiles) is the same sum with every post at closeness 1. A profile also lists a person's best-rated posts, which show where they stand highest.
 
@@ -102,7 +102,7 @@ endorsement   = ln(1 + Σ score · decay)   per (rater, author), positive accura
 
 This is what stops a ring of fresh accounts. However many keys it makes and however much they praise each other, trust only enters the ring through endorsements from people trust already reaches. Without them its ratings weigh about nothing; with them, the ring as a whole is worth roughly what those few endorsements are worth. A newcomer with good work is not held back: one endorsement from someone your node trusts gives them reach, and every rating of their work by trusted people adds more.
 
-**Look-alike raters share one voice.** Raters who rate the same posts the same way, again and again, are counted as one. For each rating, `alike(r, m)` adds up how alike the rater is to each other rater who rated the post the same way, where two raters' likeness is their agreements minus disagreements over everything either has rated (0 for strangers, 1 for accounts in lockstep). A group of k accounts voting together ends up with about the weight of one; independent experts, who disagree often enough, keep their own.
+**Look-alike raters share one voice.** Raters who rate the same posts the same way, again and again, are counted as one. For each rating, `alike(r, m)` adds up how alike the rater is to each other rater who rated the post the same way, where two raters' likeness, once they have rated at least three posts in common, is their agreements minus disagreements over everything either has rated, with a small prior (0 for strangers and for people who agree now and then, near 1 for accounts in lockstep). Agreeing on one good post is what independent people do, and costs nothing. A group of k accounts voting together ends up with about the weight of one; independent experts, who disagree often enough, keep their own.
 
 **Before anything is endorsed.** A node whose seeds have endorsed nobody yet starts the flow from people verified as human. On a network so new that nobody has been endorsed at all, every rater counts fully, as before.
 

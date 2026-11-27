@@ -18,10 +18,19 @@
 //!
 //!   weight(r near m) = (rep(r near m) + 1)²       1 -> 4, 0 -> 1, -1 -> 0
 //!
-//! computed in two passes: first every vote at weight 1, then weighted by the
-//! raters' standing from the first pass. When a rater's standing is taken from
+//! computed in two passes: first every vote at the rater's reach, then weighted by
+//! the raters' standing from the first pass. When a rater's standing is taken from
 //! the first pass, votes the rated author gave the rater are left out, so two
-//! accounts praising each other gain nothing from it. Ratings fade with a
+//! accounts praising each other gain nothing from it.
+//!
+//! Whose judgement counts is each node's own reading (see [`View`]): trust flows
+//! from the node along endorsements (personalized PageRank), and a rater's votes
+//! count for as much as reaches them (`reach`, 0..1). Raters who vote in
+//! lockstep share one voice (`alike`). So the full weight is
+//!
+//!   weight(r near m) · reach(r) / (1 + alike(r, m))
+//!
+//! Nobody is kept out: anyone can post and rate; influence is what is earned. Ratings fade with a
 //! half-life of `HALF_LIFE`, so standing reflects recent work, not old history.
 //! Cost: one pass over the ratings, plus per vote a look at the rater's own rated
 //! messages (capped at `MAX_PER_AUTHOR`).
@@ -48,6 +57,8 @@ pub const HALF_LIFE: f64 = 182.0 * 86400.0;
 /// A person's most recent rated messages that count.
 pub const MAX_PER_AUTHOR: usize = 512;
 const ITERS: usize = 30;
+/// Raters of one message compared with each other for likeness, at most.
+const MAX_ALIKE: usize = 200;
 
 /// How close two messages are, 0..1 (1: the same subject). The node supplies it.
 pub trait Closeness: Send + Sync {
@@ -136,6 +147,8 @@ pub struct Model {
     pub(crate) by_author: HashMap<H32, Vec<(Id, f64)>>,
     /// author -> distinct people who rated their messages
     raters: HashMap<H32, usize>,
+    /// how far each rater's judgement reaches this node; None: everyone fully
+    reach: Option<HashMap<H32, f64>>,
     close: Arc<dyn Closeness>,
 }
 
@@ -146,6 +159,7 @@ impl Default for Model {
             relevance: HashMap::new(),
             by_author: HashMap::new(),
             raters: HashMap::new(),
+            reach: None,
             close: Arc::new(Everywhere),
         }
     }
@@ -214,6 +228,13 @@ impl Model {
             .map(|x| x.0)
             .collect()
     }
+    /// How far a person's judgement reaches this node, 0..1 (1 for everyone while
+    /// nobody has been endorsed).
+    pub fn reach(&self, pk: &H32) -> f64 {
+        self.reach
+            .as_ref()
+            .map_or(1.0, |r| r.get(pk).copied().unwrap_or(0.0))
+    }
     /// Everyone with rated messages.
     pub fn people(&self) -> impl Iterator<Item = &H32> {
         self.by_author.keys()
@@ -228,14 +249,25 @@ pub fn compute(
     author_of: impl Fn(&Id) -> Option<H32>,
     close: Arc<dyn Closeness>,
     now: u64,
+    view: &View,
 ) -> Model {
+    let parsed: Vec<Rating> = ratings.iter().filter_map(|e| parse_rating(e)).collect();
+    let reach_map = reach(
+        &endorsements(&parsed, &author_of, &view.citations, now),
+        view,
+    );
+    let reach_of = |p: &H32| {
+        reach_map
+            .as_ref()
+            .map_or(1.0, |r| r.get(p).copied().unwrap_or(0.0))
+    };
     // one vote per (rater, message, aspect): the mean of their ratings, faded by age
     let mut trust: HashMap<Id, HashMap<H32, (f64, usize)>> = HashMap::new();
     let mut rel: HashMap<Id, HashMap<H32, (f64, usize)>> = HashMap::new();
     let mut author: HashMap<Id, H32> = HashMap::new();
     // when each message was last rated: the cap keeps the most recent
     let mut last: HashMap<Id, u64> = HashMap::new();
-    for r in ratings.iter().filter_map(|e| parse_rating(e)) {
+    for r in parsed {
         let into = match r.aspect {
             Aspect::Trust => &mut trust,
             Aspect::Relevance => &mut rel,
@@ -291,22 +323,52 @@ pub fn compute(
                 let t: f64 = votes
                     .iter()
                     .filter(|(r, _)| r != exclude)
-                    .map(|x| x.1)
+                    .map(|x| reach_of(&x.0) * x.1)
                     .sum();
                 close.closeness(m, m2) * t
             })
             .sum();
         (sum / PERSON_SCALE).tanh()
     };
-    // pass 2: weighted by the raters' standing near what they rate
+    // who voted how on what: for telling look-alike raters apart
+    let mut by_rater: HashMap<H32, HashMap<Id, f64>> = HashMap::new();
+    for (m, vs) in trust.iter().chain(rel.iter()) {
+        for (r, s) in vs {
+            by_rater.entry(*r).or_default().insert(*m, *s);
+        }
+    }
+    let likeness: std::cell::RefCell<HashMap<(H32, H32), f64>> = Default::default();
+    let alike_pair = |a: &H32, b: &H32| -> f64 {
+        let key = if a < b { (*a, *b) } else { (*b, *a) };
+        if let Some(x) = likeness.borrow().get(&key) {
+            return *x;
+        }
+        let x = match (by_rater.get(a), by_rater.get(b)) {
+            (Some(va), Some(vb)) => alike(va, vb),
+            _ => 0.0,
+        };
+        likeness.borrow_mut().insert(key, x);
+        x
+    };
+    // pass 2: weighted by the raters' standing near what they rate, how far
+    // trust reaches them, and shared among raters voting in lockstep
     let weighted = |votes: &HashMap<Id, Vec<Vote>>| -> HashMap<Id, (f64, usize)> {
         votes
             .iter()
             .map(|(m, vs)| {
                 let a = author[m];
+                let crowd = |r: &H32, s: f64| -> f64 {
+                    vs.iter()
+                        .take(MAX_ALIKE)
+                        .filter(|(b, t)| b != r && (*t > 0.0) == (s > 0.0))
+                        .map(|(b, _)| alike_pair(r, b))
+                        .sum()
+                };
                 let t: f64 = vs
                     .iter()
-                    .map(|(r, s)| weight(standing0(r, m, &a)) * s)
+                    .map(|(r, s)| {
+                        weight(standing0(r, m, &a)) * reach_of(r) / (1.0 + crowd(r, *s)) * s
+                    })
                     .sum();
                 (*m, (t, vs.len()))
             })
@@ -334,8 +396,162 @@ pub fn compute(
         relevance,
         by_author,
         raters: raters.into_iter().map(|(k, v)| (k, v.len())).collect(),
+        reach: reach_map,
         close,
     }
+}
+
+// ---- whose judgement counts: trust flowing from this node -----------------------
+
+/// Where this node's trust starts, and endorsements beyond ratings. Each node has
+/// its own view: nobody is let in or kept out, but a rating counts for as much as
+/// trust reaches its rater from here.
+#[derive(Debug, Default, Clone)]
+pub struct View {
+    /// where trust starts: this node's own key, and the authors of posts it follows
+    pub seeds: Vec<H32>,
+    /// where it starts while the seeds endorse nobody yet: people verified as human
+    pub fallback: Vec<H32>,
+    /// citations, as (citing author, cited author), one per citation
+    pub citations: Vec<(H32, H32)>,
+}
+
+/// Damping of the trust walk: the share of trust passed on at each step.
+const FLOW: f64 = 0.85;
+const FLOW_ITERS: usize = 40;
+/// Endorsement weights: a citation, a vouch for being human (a positive trust
+/// rating counts its score).
+const CITE_EDGE: f64 = 0.5;
+const VOUCH_EDGE: f64 = 0.5;
+
+/// Who endorses whom, and how much: positive trust ratings of someone's messages,
+/// vouches for being human, citations. Repeated endorsement of the same person
+/// counts with diminishing returns.
+fn endorsements(
+    ratings: &[Rating],
+    author_of: &impl Fn(&Id) -> Option<H32>,
+    citations: &[(H32, H32)],
+    now: u64,
+) -> HashMap<H32, HashMap<H32, f64>> {
+    let mut raw: HashMap<H32, HashMap<H32, f64>> = HashMap::new();
+    let mut add = |from: H32, to: H32, w: f64| {
+        if from != to && w > 0.0 {
+            *raw.entry(from).or_default().entry(to).or_default() += w;
+        }
+    };
+    for r in ratings {
+        match &r.aspect {
+            Aspect::Trust if r.score > 0.0 => {
+                if r.event.and_then(|m| author_of(&m)) == Some(r.target) {
+                    add(r.rater, r.target, r.score * decay(r.at, now));
+                }
+            }
+            Aspect::Human if r.score > 0.0 => {
+                add(r.rater, r.target, VOUCH_EDGE * r.score * decay(r.at, now))
+            }
+            _ => {}
+        }
+    }
+    for (a, b) in citations {
+        add(*a, *b, CITE_EDGE);
+    }
+    for out in raw.values_mut() {
+        for w in out.values_mut() {
+            *w = (1.0 + *w).ln();
+        }
+    }
+    raw
+}
+
+/// Personalized PageRank from `seeds` over the endorsements: how much trust
+/// reaches each person, summing to 1. Trust that reaches someone who endorses
+/// nobody goes back to the seeds.
+fn trust_flow(edges: &HashMap<H32, HashMap<H32, f64>>, seeds: &[H32]) -> HashMap<H32, f64> {
+    let seed_share = 1.0 / seeds.len() as f64;
+    let out_sum: HashMap<&H32, f64> = edges.iter().map(|(k, v)| (k, v.values().sum())).collect();
+    let mut t: HashMap<H32, f64> = seeds.iter().map(|s| (*s, seed_share)).collect();
+    for _ in 0..FLOW_ITERS {
+        let mut next: HashMap<H32, f64> = HashMap::new();
+        let mut back = 1.0 - FLOW;
+        for (p, mass) in &t {
+            match (edges.get(p), out_sum.get(p)) {
+                (Some(out), Some(&sum)) if sum > 0.0 => {
+                    for (q, w) in out {
+                        *next.entry(*q).or_default() += FLOW * mass * w / sum;
+                    }
+                }
+                _ => back += FLOW * mass,
+            }
+        }
+        for s in seeds {
+            *next.entry(*s).or_default() += back * seed_share;
+        }
+        t = next;
+    }
+    t
+}
+
+/// How far each person's judgement reaches this node, 0..1: the trust that flows
+/// to them, against the median of everyone it reaches (so half of those reached
+/// count fully). None: no trust structure yet (the seeds endorse nobody), and
+/// every rater counts fully, as on a network that is just starting.
+fn reach(edges: &HashMap<H32, HashMap<H32, f64>>, view: &View) -> Option<HashMap<H32, f64>> {
+    let endorses = |s: &&H32| edges.get(*s).is_some_and(|o| !o.is_empty());
+    let mut seeds: Vec<H32> = view.seeds.clone();
+    if !seeds.iter().any(|s| endorses(&s)) {
+        seeds.extend(view.fallback.iter().copied());
+    }
+    seeds.sort();
+    seeds.dedup();
+    if !seeds.iter().any(|s| endorses(&s)) {
+        return None;
+    }
+    let t = trust_flow(edges, &seeds);
+    let mut others: Vec<f64> = t
+        .iter()
+        .filter(|(p, v)| **v > 0.0 && !seeds.contains(p))
+        .map(|(_, v)| *v)
+        .collect();
+    others.sort_by(f64::total_cmp);
+    let mid = others.get(others.len() / 2).copied().unwrap_or(1.0);
+    Some(
+        t.into_iter()
+            .map(|(p, v)| {
+                (
+                    p,
+                    if seeds.contains(&p) {
+                        1.0
+                    } else {
+                        (v / mid).min(1.0)
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Messages two raters must have rated in common before they can look alike:
+/// agreeing on one good post is what independent people do.
+const ALIKE_MIN: usize = 3;
+/// A prior on likeness, so it takes a run of shared votes to approach 1.
+const ALIKE_PRIOR: f64 = 2.0;
+
+/// How alike two raters' votes are, 0..1: agreements minus disagreements over
+/// everything either of them rated, once they share a few. Raters in lockstep
+/// score near 1; people who happen to agree now and then near 0.
+fn alike(a: &HashMap<Id, f64>, b: &HashMap<Id, f64>) -> f64 {
+    let (mut agree, mut common) = (0.0, 0usize);
+    for (m, s) in a {
+        if let Some(t) = b.get(m) {
+            common += 1;
+            agree += if (*s > 0.0) == (*t > 0.0) { 1.0 } else { -1.0 };
+        }
+    }
+    if common < ALIKE_MIN {
+        return 0.0;
+    }
+    let union = (a.len() + b.len() - common) as f64;
+    (agree / (union + ALIKE_PRIOR)).max(0.0)
 }
 
 // ---- humanity ----------------------------------------------------------------
@@ -510,12 +726,22 @@ mod tests {
             self.ratings
                 .push(Arc::new(k.sign_at(K_RATING, tags, String::new(), at)));
         }
+        fn seen_from(&self, view: &View) -> Model {
+            compute(
+                &self.ratings,
+                |m| self.authors.get(m).copied(),
+                Arc::new(Areas(self.areas.clone(), 1.0)),
+                NOW,
+                view,
+            )
+        }
         fn model(&self, far: f64) -> Model {
             compute(
                 &self.ratings,
                 |m| self.authors.get(m).copied(),
                 Arc::new(Areas(self.areas.clone(), far)),
                 NOW,
+                &View::default(),
             )
         }
     }
@@ -579,6 +805,150 @@ mod tests {
         w.rate(&expert, &other, 0.3);
         let model = w.model(0.0);
         assert!(model.event(&other) < model.event(&good));
+    }
+
+    #[test]
+    fn a_ring_of_fresh_keys_gains_nothing_without_trusted_endorsement() {
+        let mut w = World::new();
+        let (me, expert, fan) = (Keys::generate(), Keys::generate(), Keys::generate());
+        // this node trusts the expert's work, and so does someone it trusts
+        let work = w.msg(&expert, 1);
+        let fans = w.msg(&fan, 1);
+        w.rate(&me, &fans, 1.0);
+        w.rate(&fan, &work, 1.0);
+        // fifty fresh keys praise one of their own and pan the expert
+        let ring: Vec<Keys> = (0..50).map(|_| Keys::generate()).collect();
+        let theirs = w.msg(&ring[0], 1);
+        for k in &ring[1..] {
+            w.rate(k, &theirs, 1.0);
+            w.rate(k, &work, -1.0);
+        }
+        let view = View {
+            seeds: vec![me.pubkey],
+            ..Default::default()
+        };
+        let m = w.seen_from(&view);
+        assert!(m.reach(&ring[1].pubkey) < 1e-6, "no trust reaches the ring");
+        assert!(
+            m.event(&theirs).abs() < 0.01,
+            "their praise weighs nothing: {}",
+            m.event(&theirs)
+        );
+        assert!(
+            m.event(&work) > 0.2,
+            "nor can they sink trusted work: {}",
+            m.event(&work)
+        );
+        assert!(m.near(&expert.pubkey, &work) > 0.0);
+        // seen without any trust yet (a network just starting), the ring would win
+        let open = w.model(1.0);
+        assert!(open.event(&theirs) > 0.9 && open.event(&work) < 0.0);
+    }
+
+    #[test]
+    fn one_trusted_endorsement_gives_a_newcomer_reach() {
+        let mut w = World::new();
+        let (me, newcomer, author) = (Keys::generate(), Keys::generate(), Keys::generate());
+        let first = w.msg(&newcomer, 1);
+        let other = w.msg(&author, 1);
+        w.rate(&newcomer, &other, 1.0);
+        let view = View {
+            seeds: vec![me.pubkey],
+            ..Default::default()
+        };
+        // the seed endorses nobody yet: no structure, everyone counts fully
+        assert!((w.seen_from(&view).reach(&newcomer.pubkey) - 1.0).abs() < 1e-9);
+        // a third person, endorsed by this node, has reach; the newcomer has none
+        let friend = Keys::generate();
+        let fm = w.msg(&friend, 1);
+        w.rate(&me, &fm, 1.0);
+        let before = w.seen_from(&view);
+        assert!(before.reach(&friend.pubkey) > 0.9 && before.reach(&newcomer.pubkey) < 1e-6);
+        assert!(
+            before.event(&other).abs() < 1e-6,
+            "the newcomer's vote does not count yet"
+        );
+        // until someone trusted values their work
+        w.rate(&friend, &first, 1.0);
+        let after = w.seen_from(&view);
+        assert!(
+            after.reach(&newcomer.pubkey) > 0.3,
+            "{}",
+            after.reach(&newcomer.pubkey)
+        );
+        assert!(
+            after.event(&other) > 0.05,
+            "and their votes count: {}",
+            after.event(&other)
+        );
+    }
+
+    #[test]
+    fn citations_and_vouches_carry_trust_too() {
+        let mut w = World::new();
+        let (me, cited) = (Keys::generate(), Keys::generate());
+        w.msg(&cited, 1);
+        let y = w.msg(&me, 1);
+        w.rate(&cited, &y, 0.5);
+        let alone = View {
+            seeds: vec![me.pubkey],
+            citations: vec![],
+            ..Default::default()
+        };
+        assert!(
+            (w.seen_from(&alone).reach(&cited.pubkey) - 1.0).abs() < 1e-9,
+            "no endorsement from here yet: open"
+        );
+        let cites = View {
+            seeds: vec![me.pubkey],
+            citations: vec![(me.pubkey, cited.pubkey)],
+            ..Default::default()
+        };
+        assert!(
+            w.seen_from(&cites).reach(&cited.pubkey) > 0.9,
+            "a citation from here is an endorsement"
+        );
+    }
+
+    #[test]
+    fn raters_in_lockstep_share_one_voice() {
+        // ten accounts rating the same five posts the same way, against ten
+        // independent raters with their own histories
+        let mut w = World::new();
+        let target = Keys::generate();
+        let posts: Vec<Id> = (0..5).map(|_| w.msg(&target, 1)).collect();
+        let pack: Vec<Keys> = (0..10).map(|_| Keys::generate()).collect();
+        for k in &pack {
+            for p in &posts {
+                w.rate(k, p, 1.0);
+            }
+        }
+        let lockstep = w.model(1.0).event(&posts[0]);
+        let mut v = World::new();
+        let target = Keys::generate();
+        let post = v.msg(&target, 1);
+        for _ in 0..10 {
+            let k = Keys::generate();
+            let elsewhere = Keys::generate();
+            for _ in 0..4 {
+                let own = v.msg(&elsewhere, 1);
+                v.rate(&k, &own, 1.0);
+            }
+            v.rate(&k, &post, 1.0);
+        }
+        let independent = v.model(1.0).event(&post);
+        assert!(independent > 0.95, "{independent}");
+        assert!(
+            lockstep < 0.6,
+            "ten voices in lockstep weigh about one: {lockstep}"
+        );
+        // agreeing on one good post is not lockstep
+        let mut u = World::new();
+        let (a, b, c) = (Keys::generate(), Keys::generate(), Keys::generate());
+        let p = u.msg(&c, 1);
+        u.rate(&a, &p, 1.0);
+        u.rate(&b, &p, 1.0);
+        assert!((u.model(1.0).event(&p) - (2.0 / MSG_SCALE).tanh()).abs() < 1e-9);
     }
 
     #[test]
@@ -731,7 +1101,7 @@ mod tests {
                     && (-1.0..=1.0).contains(&m1.event(m))
             );
         }
-        let empty = compute(&[], |_| None, Arc::new(Everywhere), NOW);
+        let empty = compute(&[], |_| None, Arc::new(Everywhere), NOW, &View::default());
         assert_eq!(
             (
                 empty.event(&Id([1; 16])),

@@ -1183,8 +1183,15 @@ fn logs_are_structured_and_configurable() {
     let _ = p.wait();
     let mut err = String::new();
     std::io::Read::read_to_string(&mut p.stderr.take().unwrap(), &mut err).unwrap();
-    let events: Vec<Value> = err
-        .lines()
+    // the node was killed: its last line may be cut short, every other one is whole
+    let lines: Vec<&str> = err.lines().collect();
+    let whole = if err.ends_with('\n') {
+        lines.len()
+    } else {
+        lines.len().saturating_sub(1)
+    };
+    let events: Vec<Value> = lines[..whole]
+        .iter()
         .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("not JSON: {l}")))
         .collect();
     let started = events

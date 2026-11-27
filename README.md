@@ -94,8 +94,10 @@ Scores run from −1 to 1 and are **contextual**: nobody has one reputation. Rat
 T(m)             = Σ weight(rater near m) · score · ½^(age / 182 days)
 score(m)         = tanh( T(m) / 4 )
 standing(p, x)   = tanh( Σ_{m by p} closeness(x, m) · T(m) / 8 )
-weight(r near m) = (standing(r, m) + 1)²          1 → 4,  0 → 1,  −1 → 0
+weight(r near m) = (standing(r, m) + 1)² · reach(r) / (1 + alike(r, m))
 ```
+
+`(standing + 1)²` runs 1 → 4, 0 → 1, −1 → 0. **reach** is how far trust flows to the rater from this node: a personalized PageRank from the node's own key (and the authors of what it follows) along endorsements (positive accuracy ratings, vouches for being human, citations), against the median of everyone it reaches, capped at 1. Nobody is kept out, but a ring of fresh keys that nobody trusted endorses weighs about nothing, however large. **alike** shares one voice among raters who vote in lockstep (agreement over at least three posts in common). Until a node's seeds endorse anyone it starts from people verified as human; on a network where nobody has been endorsed, every rater counts fully. See [Reputation](web/src/pages/docs/reputation.md).
 
 Closeness comes from the post tree (same root: 1, otherwise 0.1), or, on a node with an embeddings service (`--embed-api URL --embed-model NAME`, any OpenAI-compatible `/v1/embeddings`: Ollama, llama.cpp, TEI, vLLM), from meaning: cosine similarity of locally computed, byte-quantized post embeddings, rescaled against the node's own baseline, at least 0.5 within a tree. Vectors never travel; each node computes its own (`DATA/vectors.pb`), and falls back to the tree while the service is down. Weights come from a first pass with every vote at weight 1, then one weighted pass; a rater's first-pass standing leaves out the votes the rated author gave them, so two accounts praising each other gain nothing from it. At most 512 rated posts per author count. A 0.2 from someone who stands well on the subject can outweigh a 1 from someone who does not, and an expert elsewhere is a newcomer here. Ratings have an aspect: **trust** (is it accurate? the default, moves the author's standing near it) or **relevance** (is it useful here? scores only that message). **Humanity** ratings (is this a human?) stay network-wide. Feeds rank by `10·(trust score + relevance + ½·author's standing near the post) + ln(1 + posts under it) + ½·ln(1 + citations) − age in days`. Content whose author stands below −0.3 near it, or whose score is below −0.3, is flagged `low_trust`, and the UI de-emphasises it. It is never hidden, because everything stays public. `profile` returns overall standing and a person's best-rated posts; `reputation` returns standing near any post.
 
@@ -181,7 +183,7 @@ sametra call ipfs_add '{"text":"x,y\n1,2","name":"data.csv"}'
 
 ## Known limitations
 
-- **Sybil resistance.** Keys are free, so a ring of fresh accounts can lift its members a little. Standing counts only near the subject it was earned on and vouches for being human count more from people others verified as human, which keeps such rings well below established members; stronger defences (attestations from institutions) are future work (see the reputation docs).
+- **Sybil resistance is each node's own.** A ring of fresh keys gets no weight on a node unless people it trusts endorse them, and keys voting in lockstep share one voice. A node that trusts no one yet (no ratings, follows or citations of its own, and nobody verified as human) counts every rater fully until it does.
 - **No NAT traversal.** Nodes behind NAT take full part by dialing out, but cannot be dialed, so two such nodes reach each other only through others.
 - **Network search is best effort.** A search reaches the peers that announced its words in the shared word directory, and connected peers a few hops out, within a few seconds. The directory knows words, not phrases, and a peer that is slow or gone is skipped. Full-text search on a node covers the events in memory, not those only in its disk cache.
 - **Capability requests are public.** Do not send private data through them; encrypted requests are future work.

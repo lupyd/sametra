@@ -56,7 +56,7 @@ Your key lives in `DATA/key` with mode 0600, or comes from `$SAMETRA_KEY`. Back 
 
 ## Known limitations
 
-- **Sybil resistance.** Keys are free, so a ring of fresh accounts can lift its members a little. Standing counts only near the subject it was earned on and vouches for being human count more from people others verified as human, which keeps such rings well below established members; stronger defences (attestations from institutions) are future work (see [Reputation](/docs/reputation#resisting-abuse)).
+- **Sybil resistance is each node's own.** A ring of fresh keys gets no weight on a node unless people it trusts endorse them, and keys voting in lockstep share one voice ([how](/docs/reputation#whose-judgement-counts)). A node that trusts no one yet (no ratings, follows or citations of its own, and nobody verified as human) counts every rater fully until it does.
 - **No NAT traversal.** Nodes behind NAT take full part by dialing out, but cannot be dialed, so two such nodes reach each other only through others.
 - **Network search is best effort.** A search reaches the peers that announced its words in the shared word directory, and connected peers a few hops out, within a few seconds. The directory knows words, not phrases, and a peer that is slow or gone is skipped. Full-text search on a node covers the events in memory, not those only in its disk cache.
 - **Capability requests are public.** Do not send private data through them; encrypted requests are future work.

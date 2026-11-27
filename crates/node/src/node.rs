@@ -568,7 +568,17 @@ impl Node {
         {
             return m;
         }
-        let (ratings, authors, roots) = {
+        // where this node's trust starts: itself and the authors of what it follows;
+        // until those endorse anyone, people verified as human
+        let fallback: Vec<H32> = self
+            .humanity()
+            .user
+            .iter()
+            .filter(|(_, h)| **h >= crate::api::HUMAN_VERIFIED)
+            .map(|(pk, _)| *pk)
+            .collect();
+        let followed: Vec<Id> = self.following.lock().iter().copied().collect();
+        let (ratings, authors, roots, cites) = {
             let st = self.store.lock();
             let ratings = st.query(
                 &Filter {
@@ -579,6 +589,7 @@ impl Node {
             );
             let mut authors: HashMap<Id, H32> = HashMap::new();
             let mut roots: HashMap<Id, Id> = HashMap::new();
+            let mut cites: Vec<(H32, Id)> = vec![];
             for e in st.query(
                 &Filter {
                     kinds: Some(vec![K_POST]),
@@ -588,8 +599,23 @@ impl Node {
             ) {
                 authors.insert(e.id, e.pubkey);
                 roots.insert(e.id, e.root().unwrap_or(e.id));
+                cites.extend(
+                    e.tags_named("q")
+                        .filter_map(Id::from_hex)
+                        .map(|q| (e.pubkey, q)),
+                );
             }
-            (ratings, authors, roots)
+            (ratings, authors, roots, cites)
+        };
+        let mut seeds = vec![self.keys.pubkey];
+        seeds.extend(followed.iter().filter_map(|f| authors.get(f).copied()));
+        let view = rep::View {
+            seeds,
+            fallback,
+            citations: cites
+                .into_iter()
+                .filter_map(|(a, q)| Some((a, *authors.get(&q)?)))
+                .collect(),
         };
         let close: Arc<dyn rep::Closeness> = self.closeness(roots);
         let m = Arc::new(rep::compute(
@@ -597,6 +623,7 @@ impl Node {
             |id| authors.get(id).copied(),
             close,
             now(),
+            &view,
         ));
         *self.model_cache.lock() = Some((m.clone(), now()));
         m
