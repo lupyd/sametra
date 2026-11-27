@@ -3,8 +3,6 @@
    comes into view, root to leaves, like a thread being worked. */
 body.land { overflow-x: clip; }
 
-.land header nav.top { margin-left: auto; }
-.land header .btn { font-size: 13px; padding: 5px 12px; }
 .land h2 { font-family: var(--serif); font-weight: 400; font-size: clamp(26px, 3.4vw, 34px); line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 14px; }
 .btn.big { font-size: 15px; padding: 10px 18px; }
 .btn:hover { color: var(--panel); filter: brightness(1.08); }
@@ -78,6 +76,9 @@ body.land { overflow-x: clip; }
 
 /* ---- join ---------------------------------------------------------------- */
 .join p { margin: 0 0 10px; }
+.join h3 { font-size: 15.5px; margin: 28px 0 4px; }
+.join .links { font-family: var(--sans); }
+.join .soon { font-family: var(--sans); font-size: 14px; color: var(--mute); }
 .join pre { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 16px; margin: 0 0 24px; overflow-x: auto; }
 .join pre code { background: none; color: var(--ink); padding: 0; font-size: 14px; }
 .join .links { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; margin-top: 32px; }
@@ -97,10 +98,4 @@ body.land { overflow-x: clip; }
   .why { padding-top: 56px; padding-bottom: 56px; }
   .why dl { grid-template-columns: 1fr; gap: 22px; }
   .thread li { margin-left: calc(var(--depth) * 14px); }
-  .land header { gap: 12px; padding: 10px 16px; }
-  .land header nav.top { gap: 12px; }
-  .land header nav.top a[href="/docs"] { display: inline; }
-}
-@media (max-width: 420px) {
-  .land header nav.top a[href^="https"] { display: none; }
 }

@@ -114,7 +114,7 @@ describe('shell', () => {
     expect(links[1].textContent).toBe('A followed topic');
     expect($('aside').textContent).toContain('Connected to 1 peer. 7 events kept on this node.');
     expect($('header button.theme')).not.toBeNull();
-    expect($$('header nav.top a').map((a) => a.getAttribute('href'))).toEqual(['/help', '/inbox', '/docs', '/about']);
+    expect($$('header nav.top a').map((a) => a.getAttribute('href'))).toEqual(['/help', '/inbox', '/about', '/docs']);
   });
 
   it('home lists the top-level topics', async () => {

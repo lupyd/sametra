@@ -6,9 +6,11 @@ description: Build the node, run it, connect to the network and make your first 
 
 ## Build
 
-You need a Rust toolchain (edition 2024) and, for the web app, Node.js with pnpm.
+You need git, a Rust toolchain (edition 2024) and, for the web app, Node.js with pnpm. Packages on crates.io and npm are planned; until then, build from the repository.
 
 ```sh
+git clone https://github.com/lupyd/sametra.git
+cd sametra
 pnpm -C web install && pnpm -C web build   # web app -> web/dist
 cargo build --release --workspace           # embeds web/dist; builds sametra and sametra-mcp
 ```
@@ -20,6 +22,8 @@ The result is a single file, `target/release/sametra`. It has no runtime depende
 The repository's `docker-compose.yml` runs the whole setup, a node and the Kubo IPFS daemon it keeps files in:
 
 ```sh
+git clone https://github.com/lupyd/sametra.git
+cd sametra
 docker compose up -d
 # open http://127.0.0.1:42424
 docker compose exec sametra sametra call info
