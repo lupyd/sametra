@@ -1,15 +1,12 @@
 // A fake node behind fetch(): decodes protobuf requests, answers with protobuf.
-import { PbfReader, PbfWriter } from 'pbf';
-import * as P from '../src/lib/proto.js';
+import * as P from '../src/lib/proto/sametra.ts';
 import { TOOLS } from '../src/lib/api.js';
 
 export function encode(type, obj) {
-  const w = new PbfWriter();
-  P['write' + type](obj, w);
-  return w.finish();
+  return P[type].encode(P[type].fromPartial(obj)).finish();
 }
 export function decode(type, bytes) {
-  return P['read' + type](new PbfReader(bytes));
+  return P[type].decode(bytes);
 }
 
 /** Install handlers { tool: (req) => resp | Error }. Returns the call log. */

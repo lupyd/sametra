@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import * as P from '../src/lib/proto.js';
+import * as P from '../src/lib/proto/sametra.ts';
 import { TOOLS, call } from '../src/lib/api.js';
 import { decode, encode, fakeNode } from './fake-node.js';
 
@@ -67,8 +67,8 @@ describe('TOOLS', () => {
 
   it('only names messages that exist in the generated codec', () => {
     for (const [rq, rs] of Object.values(TOOLS)) {
-      expect(typeof P['write' + rq]).toBe('function');
-      expect(typeof P['read' + rs]).toBe('function');
+      expect(typeof P[rq]?.encode).toBe('function');
+      expect(typeof P[rs]?.decode).toBe('function');
     }
   });
 });

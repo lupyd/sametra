@@ -1,0 +1,14 @@
+# TypeScript for the web app from proto/sametra.proto, with ts-proto.
+# `pnpm proto` (scripts/proto.mjs) runs this only when the schema or this file changed.
+version: v2
+plugins:
+  - local: node_modules/.bin/protoc-gen-ts_proto
+    out: src/lib/proto
+    opt:
+      - snakeToCamel=false        # field names as in the schema, like the Rust side and the API docs
+      - forceLong=number          # uint64/int64 as JS numbers (timestamps, counts)
+      - outputServices=false
+      - outputJsonMethods=false
+      - esModuleInterop=true
+      - env=browser
+      - importSuffix=.js

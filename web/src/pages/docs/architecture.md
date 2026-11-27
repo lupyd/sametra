@@ -176,7 +176,7 @@ On start the log is replayed without re-checking signatures, because the node on
 
 ## Formats
 
-Everything Sametra defines is **protobuf**, from one schema (`proto/sametra.proto`): the log on disk, the state files, gossip messages and lookups between nodes, relay frames for clients, and every API request and response. The Rust side is generated with `pb-rs` for `quick-protobuf`, and the web app is generated with `pbf` from the same file, so both always agree (the test suites check byte-for-byte equality).
+Everything Sametra defines is **protobuf**, from one schema (`proto/sametra.proto`): the log on disk, the state files, gossip messages and lookups between nodes, relay frames for clients, and every API request and response. The Rust side is generated with `pb-rs` for `quick-protobuf`, and the web app's TypeScript is generated with `ts-proto` from the same file, so both always agree (the test suites check byte-for-byte equality).
 
 Events are binary too: an event id is the hash of its canonical protobuf encoding, content is bytes with a media type, and Sametra's own payloads (profiles, capabilities, tool inputs) are protobuf messages ([protocol](/docs/protocol#events)). Text is for people to read: posts, names, descriptions. JSON exists only at the edges, where the CLI and MCP turn messages into JSON and back using protobuf's JSON mapping.
 

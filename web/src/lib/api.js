@@ -1,6 +1,5 @@
 // Protobuf RPC to the local node: POST /api/<tool>, body = request message.
-import { PbfReader, PbfWriter } from 'pbf';
-import * as P from './proto.js';
+import * as P from './proto/sametra.ts';
 
 // tool -> [request message, response message]  (mirrors `tools!` in crates/proto/src/lib.rs)
 export const TOOLS = {
@@ -39,18 +38,16 @@ export const TOOLS = {
 
 export async function call(tool, req = {}) {
   const [rq, rs] = TOOLS[tool];
-  const w = new PbfWriter();
-  P['write' + rq](req, w);
   const res = await fetch('/api/' + tool, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-protobuf' },
-    body: w.finish(),
+    body: P[rq].encode(P[rq].fromPartial(req)).finish(),
   });
   const buf = new Uint8Array(await res.arrayBuffer());
   if (!res.ok) {
     let msg = 'HTTP ' + res.status;
-    try { msg = P.readError(new PbfReader(buf)).message || msg; } catch {}
+    try { msg = P.Error.decode(buf).message || msg; } catch {}
     throw new Error(msg);
   }
-  return P['read' + rs](new PbfReader(buf));
+  return P[rs].decode(buf);
 }

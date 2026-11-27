@@ -2,4 +2,4 @@ target/
 web/node_modules/
 web/dist/
 web/.astro/
-web/src/lib/proto.js
+web/src/lib/proto/
