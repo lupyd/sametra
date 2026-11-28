@@ -23,6 +23,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// How an error starts when every gateway said the file does not exist.
+pub const NOT_FOUND: &str = "not found on IPFS";
+
 /// Public IPFS HTTP gateways (path gateways; redirects to subdomains are followed).
 pub const DEFAULT_GATEWAYS: &[&str] = &["https://ipfs.io", "https://dweb.link"];
 
@@ -262,16 +265,22 @@ impl Ipfs {
             return Err("not in this node's cache".into());
         }
         let mut errors = vec![];
+        let mut missing = 0;
         for gw in &self.cfg.gateways {
             match self.ask_gateway(gw, &full, format).await {
                 Ok(f) => return Ok(f),
-                Err(e) => errors.push(format!("{gw}: {e}")),
+                Err(e) => {
+                    missing += usize::from(e.starts_with("HTTP 404"));
+                    errors.push(format!("{gw}: {e}"));
+                }
             }
         }
         Err(if errors.is_empty() {
             "no IPFS gateway to read from (--ipfs-gateway)".into()
+        } else if missing == errors.len() {
+            format!("{NOT_FOUND}: {}", errors.join("; "))
         } else {
-            format!("not found on IPFS: {}", errors.join("; "))
+            format!("IPFS gateways did not answer: {}", errors.join("; "))
         })
     }
 

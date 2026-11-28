@@ -257,7 +257,11 @@ async fn ipfs_gateway<S: AsyncWrite + Unpin>(
     };
     let found = match ipfs.open(&r.path, false, format).await {
         Ok(f) => f,
-        Err(e) => return respond(sock, 404, "text/plain", e.as_bytes()).await,
+        Err(e) => {
+            // missing from IPFS, or the gateways failed (down, rate-limited)
+            let code = if e.starts_with(crate::ipfs::NOT_FOUND) { 404 } else { 502 };
+            return respond(sock, code, "text/plain", e.as_bytes()).await;
+        }
     };
     let cors = "Access-Control-Allow-Origin: *\r\n";
     let immutable = "Cache-Control: public, max-age=29030400, immutable\r\n";
@@ -494,6 +498,7 @@ async fn write_resp<S: AsyncWrite + Unpin>(
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
+        502 => "Bad Gateway",
         _ => "Error",
     };
     let head = format!(
