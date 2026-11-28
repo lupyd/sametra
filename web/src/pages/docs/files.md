@@ -77,7 +77,7 @@ So files have authors the way posts do. The metadata travels to every node like 
 </figure>
 
 - **From Sametra nodes.** Each node announces the files it holds in the DHT, under a key derived from the CID, and serves their blocks over the same libp2p connections that carry posts. A node fetching a file asks those that announced it, then the peers it is connected to.
-- **From IPFS.** Failing that, it asks public trustless gateways (`--ipfs-gateway`, default `https://trustless-gateway.link` and `https://ipfs.io`) for the file as a CAR, and checks each block.
+- **From IPFS.** Failing that, it asks public trustless gateways (`--ipfs-gateway`, default `https://trustless-gateway.link`, `https://ipfs.io` and `https://dweb.link`) for the file as a CAR, and checks each block.
 - **Files that posts link to are kept.** When a node stores a post or reply that links to `ipfs://CID`, it fetches the file in the background, if it is no larger than `--ipfs-max-file-mb` (default 32), and serves it from then on. These copies are cached: they go, least recently used first, when the file cache needs room.
 - **Pinning a post pins its files.** `pin` on a post (or a thread) pins the files it links to as well.
 
@@ -105,7 +105,7 @@ Files are other people's content served from your node's own address, so they ar
 | `--file-cache SIZE` | `4G` | the file cache's limit, e.g. `500M`, `20G` |
 | `--ipfs-upload URL` | `$SAMETRA_IPFS_UPLOAD` (comma-separated), none | an IPFS RPC API to upload files to; repeatable |
 | `--ipfs-upload-auth VALUE` | `$SAMETRA_IPFS_UPLOAD_AUTH` | `Authorization` header for it, e.g. `Bearer <token>` |
-| `--ipfs-gateway URL` | `$SAMETRA_IPFS_GATEWAYS`, or trustless-gateway.link and ipfs.io | where to fetch files no Sametra node has; repeatable, or `none` |
+| `--ipfs-gateway URL` | `$SAMETRA_IPFS_GATEWAYS`, or trustless-gateway.link, ipfs.io and dweb.link | where to fetch files no Sametra node has; repeatable, or `none` |
 | `--ipfs-max-file-mb N` | 32 | largest linked file to fetch and keep |
 | `--ipfs-open-gateway` | | fetch from the network for anyone over HTTP |
 | `--no-ipfs` | | no files |

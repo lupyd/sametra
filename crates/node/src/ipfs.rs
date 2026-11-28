@@ -34,7 +34,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Public gateways that answer with verifiable data (CAR, raw blocks).
-pub const DEFAULT_GATEWAYS: &[&str] = &["https://trustless-gateway.link", "https://ipfs.io"];
+pub const DEFAULT_GATEWAYS: &[&str] = &[
+    "https://trustless-gateway.link",
+    "https://ipfs.io",
+    "https://dweb.link",
+];
 pub const DEFAULT_CACHE: u64 = 4 << 30;
 
 #[derive(Debug, Clone)]
@@ -417,14 +421,40 @@ impl Ipfs {
             "{}/ipfs/{root}{path}?format=car&dag-scope=entity",
             gw.trim_end_matches('/')
         );
-        let req = hyper::Request::get(&url)
-            .header("Accept", "application/vnd.ipld.car; version=1")
-            .body(Full::new(Bytes::new()))
-            .map_err(err)?;
-        let resp = tokio::time::timeout(Duration::from_secs(30), self.http.request(req))
-            .await
-            .map_err(|_| "no answer in time".to_string())?
-            .map_err(err)?;
+        // gateways may redirect (to a subdomain gateway, say): follow a few hops
+        let mut url = url;
+        let mut hops = 0;
+        let resp = loop {
+            let req = hyper::Request::get(&url)
+                .header("Accept", "application/vnd.ipld.car; version=1")
+                .body(Full::new(Bytes::new()))
+                .map_err(err)?;
+            let resp = tokio::time::timeout(Duration::from_secs(30), self.http.request(req))
+                .await
+                .map_err(|_| "no answer in time".to_string())?
+                .map_err(err)?;
+            let location = resp
+                .headers()
+                .get(hyper::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .map(String::from);
+            match location {
+                Some(to) if resp.status().is_redirection() && hops < 3 => {
+                    hops += 1;
+                    url = if to.starts_with("http://") || to.starts_with("https://") {
+                        to
+                    } else {
+                        // relative: on the same host
+                        let host_end = url
+                            .find("://")
+                            .and_then(|i| url[i + 3..].find('/').map(|j| i + 3 + j))
+                            .unwrap_or(url.len());
+                        format!("{}{to}", url.get(..host_end).unwrap_or(""))
+                    };
+                }
+                _ => break resp,
+            }
+        };
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }

@@ -60,7 +60,8 @@ FILES (IPFS; no IPFS node needed: the node addresses, caches and serves files it
   --ipfs-upload-auth V   Authorization header for them, e.g. \"Bearer T\" [or $SAMETRA_IPFS_UPLOAD_AUTH]
   --ipfs-gateway URL     fetch files this node lacks from this trustless gateway; repeatable, or
                          'none' [or $SAMETRA_IPFS_GATEWAYS; default: https://trustless-gateway.link,
-                         https://ipfs.io]. Sametra peers that hold a file are asked first.
+                         https://ipfs.io, https://dweb.link]. Sametra peers that hold a file are
+                         asked first.
   --ipfs-max-file-mb N   largest file a post links to that the node fetches and keeps [default: 32]
   --ipfs-open-gateway    /ipfs/ fetches from the network for anyone (default: only for the
                          operator; others get what this node already has)
