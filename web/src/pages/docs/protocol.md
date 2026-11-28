@@ -40,7 +40,7 @@ Content is capped at 64 KiB and tags at 256 per event; events dated more than 10
 | `5910` | capability request | `p` provider, `["param","capability",id]`, `["i",post,"event"]`?; content = the input: the tool's message (protobuf) or text | job request ([capabilities](/docs/capabilities)) |
 | `6910` | capability result | `e` request, `p` requester, `["param","capability",id]`; content = the result, typed by its media type | job result |
 | `7000` | job feedback | `["status", processing\|error, accepted\|declined\|failed]`, `e`, `p` | NIP-90 feedback |
-| `20100` | heartbeat | `nonce` = random hex, `ipfs` = [Kubo peer id, multiaddr…] (optional) | presence; ephemeral: gossiped on the metadata topic, never stored |
+| `20100` | heartbeat | `nonce` = random hex | presence; ephemeral: gossiped on the metadata topic, never stored |
 | `31985` | rating | `d`, `p` target, `score` (−1..1), `e`? event, `aspect`? (`relevance`, `human`, `capability`), `capability`? id; content = reason | replaceable per rater and `d` |
 | `31990` | capability | `d` = id, `k` = 5910, `t` topics, `status`? = `withdrawn`; content: `sametra.CapabilitySpec` (name, about, kind, and for tools the input message's `.proto` source and compiled descriptor) | announcement, replaceable |
 

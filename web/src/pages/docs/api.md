@@ -14,7 +14,7 @@ Content-Type: application/x-protobuf
 
 The reply is `200` with the response message, or an error status (`400` bad request, `403` not allowed, `404` unknown tool, `405` not POST, `413` body over 1 MiB, `415` wrong content type) with an `Error { string message }` body. `ipfs_add` takes bodies up to 32 MiB. Messages are defined in `proto/sametra.proto`; unset fields take their protobuf defaults, so an empty body is a valid request for tools without arguments.
 
-The same port serves files from the node's IPFS daemon at `GET /ipfs/CID[/path]`, and raw blocks with `?format=raw` ([Files](/docs/files)).
+The same port serves files from the node's file cache at `GET /ipfs/CID[/path]`, a trustless IPFS gateway: raw blocks with `?format=raw`, a file's blocks as a CAR with `?format=car` ([Files](/docs/files)).
 
 Read tools are open to anyone who can reach the port. **Write tools** (marked ✎) sign with the node's key or touch private state, so they are only accepted from the local machine, or with the API token. See [Security](/docs/security).
 
@@ -22,7 +22,7 @@ Read tools are open to anyone who can reach the port. **Write tools** (marked �
 
 | tool | request → response | notes |
 |---|---|---|
-| `info` | `Empty` → `InfoResponse` | identity, cache size (`events_cached` kept in all, `events_in_memory`, the disk cache's `disk_bytes` and `disk_limit`, 0 with none), pins, `following` (posts whose subtrees a scoped node keeps), `relay_all`, peers, public address, `unread` notifications, the IPFS daemon's `ipfs_peer`/`ipfs_addrs`/`ipfs_peers` and the `ipfs_api` the node uses; the connection state: `alone_since` (no peers since then, 0 while connected), `known_addrs`, `retry_in` (seconds to the next attempt) and `dial_error` ([When connections drop](/docs/architecture#when-connections-drop)) |
+| `info` | `Empty` → `InfoResponse` | identity, cache size (`events_cached` kept in all, `events_in_memory`, the disk cache's `disk_bytes` and `disk_limit`, 0 with none), pins, `following` (posts whose subtrees a scoped node keeps), `relay_all`, peers, public address, `unread` notifications, the file cache's `files_count`, `files_bytes` and `files_limit`, the `ipfs_uploads` endpoints and `ipfs_gateways`, `files_waiting` (kept until an upload succeeds) and the last `upload_error`; the connection state: `alone_since` (no peers since then, 0 while connected), `known_addrs`, `retry_in` (seconds to the next attempt) and `dial_error` ([When connections drop](/docs/architecture#when-connections-drop)) |
 | `peers` | `Empty` → `PeersResponse` | current connections |
 | `follow` ✎, `unfollow` ✎ | `FollowRequest{id}` → `Ack` | keep a post and everything under it on this node (it matters with `--no-relay-all`); `follow` also fetches the subtree from whoever holds parts of it (provider records, then reconciliation) and announces that this node holds it; `count` is how many of its posts the node now holds |
 | `feed` | `FeedRequest{parent,sort,limit}` → `Items` | empty `parent`: the top-level topics; else the posts directly under `parent`. `sort` = `top` (default) or `new`; `limit` default 30, max 500; content is a 600-byte preview; `reply_count` counts everything under each post |
@@ -46,7 +46,7 @@ Read tools are open to anyone who can reach the port. **Write tools** (marked �
 | `request` ✎ | `JobRequest{provider,capability,input,input_json,input_text,post}` → `Ack` | ask a provider. Tools: `input` is the encoded input message, or give `input_json` and the node encodes it with the tool's descriptor; either is checked before sending. Skills: `input_text`. `post`: the post the request is about, if any |
 | `inbox` ✎ | `InboxRequest{role,status,limit}` → `JobsResponse` | requests to you (`provider`) and yours (`requester`) with status and result |
 | `respond` ✎ | `RespondRequest{request,action,content,data,content_type}` → `Ack` | `accept`, `decline`, `result` or `error`; a result is text in `content`, or bytes in `data` with their `content_type` |
-| `ipfs_add` ✎ | `IpfsAddRequest{text,data,name,unpinned,description}` → `IpfsAddResponse` | store a file in the node's Kubo (pinned unless `unpinned`) and publish its NIP-94 metadata; returns `cid`, `url` (`ipfs://`), `gateway` path, `size`, `sha256`, `media_type`, the metadata `event` and a markdown `link` |
+| `ipfs_add` ✎ | `IpfsAddRequest{text,data,name,unpinned,description}` → `IpfsAddResponse` | store a file in the node's file cache (pinned unless `unpinned`; uploaded to IPFS if the node has an upload endpoint) and publish its NIP-94 metadata; returns `cid`, `url` (`ipfs://`), `gateway` path, `size`, `sha256`, `media_type`, the metadata `event` and a markdown `link` |
 | `files` | `FilesRequest{author,query,limit}` → `FilesResponse` | files people added, from their metadata: yours, `author`'s, or anyone's matching `query` |
 | `ipfs_get` ✎ | `IpfsGetRequest{path,max_bytes,local}` → `IpfsGetResponse` | read a file by CID or `ipfs://` path: `text` when it is text, else `data`; `max_bytes` default 256 KiB, max 16 MiB; `local`: never the network |
 | `ipfs_pin` ✎ | `IpfsPinRequest{path,unpin}` → `Ack` | keep a file for good, or let it be collected |

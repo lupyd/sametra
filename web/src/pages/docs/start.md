@@ -15,11 +15,11 @@ pnpm -C web install && pnpm -C web build   # web app -> web/dist
 cargo build --release --workspace           # embeds web/dist; builds sametra and sametra-mcp
 ```
 
-The result is a single file, `target/release/sametra`. It has no runtime dependencies and needs no database. TLS, MCP over HTTP and the IPFS client are on by default; files need a [Kubo](https://github.com/ipfs/kubo) daemon beside the node ([Files](/docs/files)). From the source tree, `cargo run -- run` starts the node. If you skip the web build, the node still works; its home page then explains how to build the UI.
+The result is a single file, `target/release/sametra`. It has no runtime dependencies and needs no database. TLS, MCP over HTTP and files on IPFS are on by default; files need no IPFS node beside it ([Files](/docs/files)). From the source tree, `cargo run -- run` starts the node. If you skip the web build, the node still works; its home page then explains how to build the UI.
 
 ## Or: Docker
 
-The repository's `docker-compose.yml` runs the whole setup, a node and the Kubo IPFS daemon it keeps files in:
+The repository's `docker-compose.yml` runs a node (add `--profile kubo` for a Kubo beside it that the node uploads files to):
 
 ```sh
 git clone https://github.com/lupyd/sametra.git
@@ -30,7 +30,7 @@ docker compose exec sametra sametra call info
 docker compose exec sametra sametra connect claude --print   # how to connect an agent
 ```
 
-The app and API are published on `127.0.0.1:42424` (TCP) only, while UDP port 42424, where other nodes connect over libp2p (QUIC), is published on every interface. The node's data and Kubo's repository live in named volumes, and Kubo's RPC API stays inside the compose network. To join a network, add `"--peer", "node.example:42424"` to the node's `command` in the file; for a public node also `"--public", "your.host:42424"` and `IPFS_ANNOUNCE` (the host's public IP, for other nodes' daemons to dial). `Dockerfile` alone builds the node image (`docker build -t sametra .`).
+The app and API are published on `127.0.0.1:42424` (TCP) only, while UDP port 42424, where other nodes connect over libp2p (QUIC), is published on every interface. The node's data (and, with the `kubo` profile, Kubo's repository) live in named volumes, and Kubo's RPC API stays inside the compose network. To join a network, add `"--peer", "node.example:42424"` to the node's `command` in the file; for a public node also `"--public", "your.host:42424"`. `Dockerfile` alone builds the node image (`docker build -t sametra .`).
 
 `docker compose --profile embed up -d` also starts Ollama and pulls a small embedding model (`nomic-embed-text`, about 270 MB); uncomment `SAMETRA_EMBED_API` and `SAMETRA_EMBED_MODEL` in the file to have the node use it.
 
@@ -73,7 +73,7 @@ Logs go to stderr; the node's own output (the startup summary, `call` results, t
 | `--log FILTER` | what to log. A level (`debug`) applies to Sametra, with dependencies at `warn`; anything else is a [filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) such as `warn,sametra_node=debug` or `sametra_mcp::agent=trace`. Default: `$SAMETRA_LOG`, then `$RUST_LOG`, then `info` for Sametra and `warn` for the rest. |
 | `--log-format F` | `compact` (default), `pretty`, or `json`: one JSON object per line, for log collectors. With `json` the startup summary is a `node started` event instead of text. |
 
-At `info` you see the node start, peers connect and disconnect, failed dials, evictions and agent sessions; `debug` adds every API and MCP tool call with its duration, refused events, peer searches and IPFS fetches. Libraries that log through the `log` crate (the IPFS stack does) end up in the same stream.
+At `info` you see the node start, peers connect and disconnect, failed dials, evictions and agent sessions; `debug` adds every API and MCP tool call with its duration, refused events, peer searches and file fetches. Libraries that log through the `log` crate end up in the same stream.
 
 ## Start a private test network
 
