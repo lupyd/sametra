@@ -1,5 +1,5 @@
-# A Sametra node. It puts files on IPFS itself (content addressing, a file cache,
-# a gateway at /ipfs/), with no IPFS node needed.
+# A Sametra node. Files go on IPFS: the node proxies /ipfs/ to IPFS gateways and
+# uploads what you attach to an IPFS service, if you give it one (below).
 #
 #   docker compose up -d            # build and start it
 #   open http://127.0.0.1:42424
@@ -10,10 +10,11 @@
 # and for a public node also "--public", "your.host:42424".
 # Nodes talk to each other over libp2p (QUIC) on UDP 42424, published below.
 #
-# Optional: your own IPFS node, so files you add are uploaded to IPFS and stay
-# there (pinned) independently of this node's cache:
+# Optional: your own IPFS node to upload attached files to (pinned there); without
+# one, or a pinning service, the node reads files but cannot add them:
 #   docker compose --profile kubo up -d
-# then uncomment SAMETRA_IPFS_UPLOAD below. A pinning service with Kubo's RPC
+# then uncomment SAMETRA_IPFS_UPLOAD (and, to read through it first,
+# SAMETRA_IPFS_GATEWAYS) below. A pinning service with Kubo's RPC
 # API works the same way: put its URL there and its token in SAMETRA_IPFS_UPLOAD_AUTH.
 #
 # Optional: embeddings, so standing carries across posts on close subjects.
@@ -44,6 +45,7 @@ services:
     restart: unless-stopped
     environment:
       # SAMETRA_IPFS_UPLOAD: http://kubo:5001     # with --profile kubo
+      # SAMETRA_IPFS_GATEWAYS: http://kubo:8080,https://ipfs.io
       SAMETRA_LOG: info
       # requests from this host reach the container from the network's gateway:
       # treat it like localhost, so the web app can post (Host/Origin checks still apply)

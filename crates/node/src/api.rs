@@ -350,15 +350,13 @@ async fn ipfs_info(node: &Arc<Node>) -> InfoResponse {
     let Some(i) = node.ipfs.get() else {
         return InfoResponse::default();
     };
-    let (bytes, count, waiting) = i.files.usage();
+    let (bytes, count) = i.cache.as_ref().map_or((0, 0), |c| c.usage());
     InfoResponse {
         ipfs_uploads: i.cfg.uploads.clone(),
         ipfs_gateways: i.cfg.gateways.clone(),
         files_bytes: bytes,
-        files_limit: i.files.limit,
+        files_limit: i.cache.as_ref().map_or(0, |c| c.limit),
         files_count: count,
-        // without upload endpoints nothing waits: files simply stay here
-        files_waiting: if i.cfg.uploads.is_empty() { 0 } else { waiting },
         upload_error: i.upload_error.lock().clone().unwrap_or_default(),
         ..Default::default()
     }
@@ -400,8 +398,7 @@ async fn ipfs_add(node: &Arc<Node>, r: IpfsAddRequest) -> R<IpfsAddResponse> {
         .collect();
     let media_type = crate::files::content_type(&name, &data[..data.len().min(512)]).to_string();
     let sha = hex::encode(sha2::Sha256::digest(&data));
-    let cid = ipfs.add(&data, !r.unpinned)?.to_string();
-    node.announce_anchors();
+    let cid = ipfs.add(data, !r.unpinned).await?;
     // the file's metadata, signed: it is yours, findable, and anyone can check the bytes
     let fallback = node
         .cfg
@@ -443,8 +440,7 @@ async fn ipfs_get(node: &Arc<Node>, r: IpfsGetRequest) -> R<IpfsGetResponse> {
         (r.max_bytes as usize).min(16 << 20)
     };
     let (root, path) = crate::files::parse_path(&r.path)?;
-    let (cid, data, truncated) = ipfs.cat(node, &path, max, r.local).await?;
-    let pinned = ipfs.is_pinned(&cid);
+    let (data, truncated) = ipfs.cat(&path, max, r.local).await?;
     let cid = root;
     // a name from the path, else from the file's metadata
     let name = path
@@ -476,18 +472,16 @@ async fn ipfs_get(node: &Arc<Node>, r: IpfsGetRequest) -> R<IpfsGetResponse> {
         text,
         data,
         truncated,
-        pinned,
         cid,
     })
 }
 
 #[cfg(feature = "ipfs")]
 async fn ipfs_pin(node: &Arc<Node>, r: IpfsPinRequest) -> R<Ack> {
-    let cid = ipfs_node(node)?.pin(node, &r.path, !r.unpin).await?;
-    node.announce_anchors();
+    let cid = ipfs_node(node)?.pin(&r.path, !r.unpin).await?;
     Ok(Ack {
         ok: true,
-        cid: cid.to_string(),
+        cid,
         ..Default::default()
     })
 }
@@ -1560,9 +1554,9 @@ async fn pin_impl(node: &Arc<Node>, r: IdRequest, on: bool) -> R<Ack> {
         }
     }
     let n = ids.len() as u32;
-    // pinning a post keeps the files it links to as well
+    // pinning a post asks IPFS to pin the files it links to as well
     #[cfg(feature = "ipfs")]
-    if let Some(ipfs) = node.ipfs.get() {
+    if let Some(ipfs) = node.ipfs.get().filter(|i| !i.cfg.uploads.is_empty()) {
         let texts: Vec<String> = {
             let st = node.store.lock();
             ids.iter()
@@ -1575,10 +1569,10 @@ async fn pin_impl(node: &Arc<Node>, r: IdRequest, on: bool) -> R<Ack> {
             .flat_map(|t| crate::files::linked_cids(t))
             .collect();
         if !cids.is_empty() {
-            let (ipfs, node) = (ipfs.clone(), node.clone());
+            let ipfs = ipfs.clone();
             tokio::spawn(async move {
                 for cid in cids {
-                    if let Err(e) = ipfs.pin(&node, &cid, on).await {
+                    if let Err(e) = ipfs.pin(&cid, on).await {
                         tracing::debug!(%cid, error = %e, "pinning a linked file failed");
                     }
                 }

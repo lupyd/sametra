@@ -95,19 +95,12 @@ message PeerRequest {
   // a search: also search by meaning, if the peer has an embeddings service
   // (it embeds the query itself; vectors never travel)
   bool semantic = 5;
-  // a file's blocks (IPFS): the CID of a file this peer announced, and how many
-  // of its blocks the asker already has; the answer carries the next ones
-  bytes file = 6;
-  uint32 skip = 7;
 }
 message PeerResponse {
   repeated Event events = 1;
   string error = 2;
   bytes negentropy = 3;   // the answer to a reconciliation round
-  repeated FileBlock blocks = 4;  // a file's blocks, each checked against its CID by the asker
-  bool more = 5;              // more blocks follow: ask again with skip
 }
-message FileBlock { bytes cid = 1; bytes data = 2; }
 
 // Post embeddings this node computed (DATA/vectors.pb; never sent on the network).
 // q: the unit vector scaled by 127, one signed byte per dimension.
@@ -201,12 +194,11 @@ message InfoResponse {
   string public_addr = 9;
   uint32 unread = 10;              // notifications not yet seen
   repeated string ipfs_uploads = 11;  // IPFS RPC endpoints files are uploaded to
-  uint64 files_bytes = 12;         // the file cache: bytes kept
-  uint64 files_limit = 13;         // its size limit
-  uint32 files_waiting = 14;       // files kept until an upload succeeds
+  uint64 files_bytes = 12;         // the optional file cache: bytes kept
+  uint64 files_limit = 13;         // its size limit (0: no cache)
   uint32 files_count = 27;         // files in the cache
-  repeated string ipfs_gateways = 28;  // gateways files are fetched from
-  string upload_error = 29;        // the last upload failure, while uploads fail
+  repeated string ipfs_gateways = 28;  // IPFS gateways files are read from
+  string upload_error = 29;        // the last upload failure, if the last upload failed
   string embed_model = 15;         // the embedding model standing uses (empty: post tree only)
   string embed_api = 16;           // the embeddings service it calls
   uint32 vectors = 17;             // posts embedded and held
@@ -430,14 +422,13 @@ message NotificationsRequest { uint32 limit = 1; bool mark_read = 2; }
 message Notification { string reason = 1; Item item = 2; bool unread = 3; }
 message NotificationsResponse { repeated Notification notifications = 1; uint32 unread = 2; }
 
-// Files on IPFS. Posts link to them as ipfs://CID; every node serves them at
-// /ipfs/CID, and uploads them to IPFS services if its operator names some.
+// Files on IPFS. Posts link to them as ipfs://CID. A node uploads added files to
+// the IPFS services its operator names, and proxies /ipfs/CID to IPFS gateways.
 message IpfsAddRequest {
   string text = 1;      // the file as text, or
   bytes data = 2;       // as bytes
   string name = 3;      // file name: used for the link and the content type
-  bool unpinned = 4;    // default: pinned, i.e. kept on this node for good; unpinned:
-                        // kept until an IPFS service has taken it, then cached
+  bool unpinned = 4;    // default: the IPFS service pins it; unpinned: added only
   string description = 5;  // caption for the file's metadata event
 }
 message IpfsAddResponse {
@@ -466,7 +457,7 @@ message FilesResponse { repeated FileInfo files = 1; }
 message IpfsGetRequest {
   string path = 1;       // CID, ipfs://CID[/path] or /ipfs/CID[/path]
   uint32 max_bytes = 2;  // default 256 KiB, at most 16 MiB
-  bool local = 3;        // only what this node has; never the network
+  bool local = 3;        // only from this node's cache; never IPFS
 }
 message IpfsGetResponse {
   string cid = 1;
@@ -475,6 +466,5 @@ message IpfsGetResponse {
   bytes data = 4;        // otherwise
   uint64 size = 5;       // bytes returned
   bool truncated = 6;
-  bool pinned = 7;
 }
 message IpfsPinRequest { string path = 1; bool unpin = 2; }

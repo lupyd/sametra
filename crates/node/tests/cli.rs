@@ -1007,18 +1007,19 @@ fn http_get(port: u16, path: &str, host: &str) -> (u16, String, Vec<u8>) {
 }
 
 #[test]
-fn files_move_between_nodes_without_an_ipfs_node() {
+fn files_go_to_ipfs_and_come_back_through_any_node() {
     use common::upload::{Mode, Upload, cid_of};
-    let up = Upload::start(Mode::Honest);
+    // one IPFS: A uploads to its RPC API; B (and A) read through its gateway
+    let ipfs = Upload::start(Mode::Up);
     let (a, b) = (tempdir("ipfs-a"), tempdir("ipfs-b"));
     let (_na, pa) = run_node(
         &a.0,
         0,
         &[
             "--ipfs-gateway",
-            "none",
+            &ipfs.url(),
             "--ipfs-upload",
-            &up.url(),
+            &ipfs.url(),
             "--ipfs-upload-auth",
             "Bearer t0k",
         ],
@@ -1028,13 +1029,16 @@ fn files_move_between_nodes_without_an_ipfs_node() {
         0,
         &[
             "--ipfs-gateway",
-            "none",
+            &ipfs.url(),
+            "--file-cache",
+            "10M",
             "--peer",
             &format!("127.0.0.1:{pa}"),
         ],
     );
     let info = call(&a.0, pa, "info", json!({})).unwrap();
-    assert_eq!(info["ipfs_uploads"], json!([up.url()]));
+    assert_eq!(info["ipfs_uploads"], json!([ipfs.url()]));
+    assert_eq!(info["files_limit"], 0, "no cache unless asked for");
     let text = "# Lemma\n\nEvery group of prime order is cyclic.";
     let added = call(
         &a.0,
@@ -1044,34 +1048,19 @@ fn files_move_between_nodes_without_an_ipfs_node() {
     )
     .unwrap();
     let cid = added["cid"].as_str().unwrap().to_string();
-    assert_eq!(cid, cid_of(text.as_bytes()), "the CID IPFS gives the file");
+    assert_eq!(cid, cid_of(text.as_bytes()), "the CID IPFS gave the file");
     assert_eq!(added["link"], format!("[lemma.md](ipfs://{cid})"));
     assert_eq!(added["media_type"], "text/markdown; charset=utf-8");
-    // handed to the upload endpoint, the way `ipfs add --cid-version=1` adds it
-    assert!(wait(Duration::from_secs(10), || !up
-        .adds
-        .lock()
-        .unwrap()
-        .is_empty()));
-    let (target, auth, answered) = up.adds.lock().unwrap()[0].clone();
+    // uploaded at once, before ipfs_add answered
+    let (target, auth, answered) = ipfs.log.lock().unwrap().adds[0].clone();
     assert!(
-        target.contains("cid-version=1")
-            && target.contains("raw-leaves=true")
-            && target.contains("pin=true"),
+        target.contains("cid-version=1") && target.contains("pin=true"),
         "{target}"
     );
     assert_eq!(
         (auth.as_str(), answered.as_str()),
         ("Bearer t0k", cid.as_str())
     );
-    assert!(wait(Duration::from_secs(5), || call(
-        &a.0,
-        pa,
-        "info",
-        json!({})
-    )
-    .unwrap()["files_waiting"]
-        == 0));
     // the file is tied to A's identity by a signed NIP-94 event, which travels like any other
     let raw = raw_event(&call(&a.0, pa, "event", json!({"id": added["event"]})).unwrap());
     assert_eq!(raw.kind, 1063);
@@ -1093,39 +1082,42 @@ fn files_move_between_nodes_without_an_ipfs_node() {
     .unwrap()["files"]
         .as_array()
         .is_some_and(|f| f.len() == 1)));
-    // anyone else asking B only gets what B has
-    let (code, _, body) = http_get(pb, &format!("/ipfs/{cid}"), "example.org");
-    assert_eq!(code, 404);
-    assert!(String::from_utf8_lossy(&body).contains("not on this node"));
-    // B's operator gets it: B finds A holds it and fetches it over their own connection
-    let mut fetched = (0, String::new(), vec![]);
-    assert!(
-        wait(Duration::from_secs(20), || {
-            fetched = http_get(pb, &format!("/ipfs/{cid}"), &format!("127.0.0.1:{pb}"));
-            fetched.0 == 200
-        }),
-        "{}",
-        String::from_utf8_lossy(&fetched.2)
-    );
-    let (_, head, body) = fetched;
+    // anyone can read it through B: B asks the IPFS gateway and passes it on
+    let (code, head, body) = http_get(pb, &format!("/ipfs/{cid}"), "example.org");
+    assert_eq!(code, 200, "{head}");
     assert_eq!(body, text.as_bytes());
     assert!(head.contains("Content-Security-Policy: sandbox") && head.contains("immutable"));
     assert!(
         head.contains("Content-Type: text/markdown"),
         "a bare CID is typed by its metadata's name: {head}"
     );
-    // now B has it, for everyone; also as a raw block and as a CAR
-    assert_eq!(http_get(pb, &format!("/ipfs/{cid}"), "example.org").0, 200);
-    let (code, head, raw) = http_get(pb, &format!("/ipfs/{cid}?format=raw"), "example.org");
-    assert!(code == 200 && head.contains("application/vnd.ipld.raw"));
-    assert_eq!(raw, body);
-    let (code, head, car) = http_get(pb, &format!("/ipfs/{cid}?format=car"), "example.org");
-    assert!(code == 200 && head.contains("application/vnd.ipld.car"));
-    assert!(
-        car.ends_with(text.as_bytes()),
-        "the header, then the one block"
+    // B keeps a copy in its cache: the second read does not reach IPFS
+    let gets = ipfs.log.lock().unwrap().gets.len();
+    assert_eq!(http_get(pb, &format!("/ipfs/{cid}"), "example.org").2, text.as_bytes());
+    assert_eq!(ipfs.log.lock().unwrap().gets.len(), gets, "served from the cache");
+    assert_eq!(
+        call(&b.0, pb, "ipfs_get", json!({"path": cid, "local": true})).unwrap()["text"],
+        text
     );
-    // a post linking a file carries its metadata (NIP-92 imeta), and other nodes keep the file
+    let info_b = call(&b.0, pb, "info", json!({})).unwrap();
+    assert_eq!(info_b["files_count"], 1, "{info_b}");
+    // A has no cache: it reads through the gateway each time
+    let got = call(&a.0, pa, "ipfs_get", json!({"path": format!("ipfs://{cid}")})).unwrap();
+    assert_eq!(got["text"], text);
+    assert!(call(&a.0, pa, "ipfs_get", json!({"path": cid, "local": true})).is_err());
+    // verifiable formats pass through, for clients that check blocks themselves
+    let (code, _, _) = http_get(pb, &format!("/ipfs/{cid}?format=raw"), "example.org");
+    assert_eq!(code, 200);
+    assert!(
+        ipfs.log.lock().unwrap().gets.last().unwrap().ends_with("?format=raw"),
+        "asked the gateway for a raw block"
+    );
+    // a file IPFS does not have
+    let missing = cid_of(b"never added");
+    let (code, _, body) = http_get(pb, &format!("/ipfs/{missing}"), "example.org");
+    assert_eq!(code, 404);
+    assert!(String::from_utf8_lossy(&body).contains("not found on IPFS"));
+    // a post linking a file carries its metadata (NIP-92 imeta)
     let data = call(
         &a.0,
         pa,
@@ -1152,103 +1144,37 @@ fn files_move_between_nodes_without_an_ipfs_node() {
         .clone();
     assert_eq!(imeta[1], format!("url ipfs://{data}"));
     assert!(imeta.contains(&"alt d.csv".to_string()));
-    assert!(
-        wait(Duration::from_secs(20), || call(
-            &b.0,
-            pb,
-            "ipfs_get",
-            json!({"path": data, "local": true})
-        )
-        .is_ok()),
-        "B kept the linked file"
-    );
-    // pin and unpin through B
+    // pin and unpin: asked of IPFS
     assert_eq!(
-        call(&b.0, pb, "ipfs_pin", json!({"path": data})).unwrap()["ok"],
+        call(&a.0, pa, "ipfs_pin", json!({"path": data})).unwrap()["ok"],
         true
     );
-    let got = call(
-        &b.0,
-        pb,
-        "ipfs_get",
-        json!({"path": format!("ipfs://{data}"), "local": true}),
-    )
-    .unwrap();
-    assert_eq!(
-        (got["pinned"].as_bool(), got["text"].as_str()),
-        (Some(true), Some("x,y\n1,2"))
+    call(&a.0, pa, "ipfs_pin", json!({"path": data, "unpin": true})).unwrap();
+    let pins = ipfs.log.lock().unwrap().pins.clone();
+    assert!(
+        pins[0].starts_with(&format!("/api/v0/pin/add?arg=/ipfs/{data}"))
+            && pins[1].starts_with(&format!("/api/v0/pin/rm?arg=/ipfs/{data}")),
+        "{pins:?}"
     );
-    call(&b.0, pb, "ipfs_pin", json!({"path": data, "unpin": true})).unwrap();
-    assert_eq!(
-        call(&b.0, pb, "ipfs_get", json!({"path": data, "local": true})).unwrap()["pinned"],
-        false
-    );
+    // B has nowhere to upload or pin
+    let e = call(&b.0, pb, "ipfs_add", json!({"text": "x"})).unwrap_err();
+    assert!(e.contains("--ipfs-upload"), "{e}");
     assert!(call(&a.0, pa, "ipfs_get", json!({"path": "ipfs://nope"})).is_err());
 }
 
 #[test]
-fn files_come_from_gateways_and_wait_for_an_upload() {
+fn a_failing_upload_says_why() {
     use common::upload::{Mode, Upload};
-    let (a, c) = (tempdir("gw-a"), tempdir("gw-c"));
-    // A uploads to an endpoint that adds files its own way: the upload does not count
-    let odd = Upload::start(Mode::OtherCid);
-    let (_na, pa) = run_node(
-        &a.0,
-        0,
-        &["--ipfs-gateway", "none", "--ipfs-upload", &odd.url()],
-    );
-    // C knows no peers; A's /ipfs/ is its gateway
-    let (_nc, pc) = run_node(
-        &c.0,
-        0,
-        &["--ipfs-gateway", &format!("http://127.0.0.1:{pa}")],
-    );
-    // a file of several blocks (four 256 KiB chunks and a root)
-    let data: Vec<u8> = (0..1_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
-    let b64 = sametra_node::b64::encode(&data);
-    let added = call(
-        &a.0,
-        pa,
-        "ipfs_add",
-        json!({"data": b64, "name": "big.bin", "unpinned": true}),
-    )
-    .unwrap();
-    let cid = added["cid"].as_str().unwrap().to_string();
-    assert!(cid.starts_with("bafybei"), "a UnixFS root: {cid}");
-    let (code, head, body) = http_get(pc, &format!("/ipfs/{cid}"), &format!("127.0.0.1:{pc}"));
-    assert_eq!(code, 200, "{head}");
+    let a = tempdir("up-down");
+    let down = Upload::start(Mode::Down);
+    let (_na, pa) = run_node(&a.0, 0, &["--ipfs-upload", &down.url()]);
+    let e = call(&a.0, pa, "ipfs_add", json!({"text": "x", "name": "x.txt"})).unwrap_err();
+    assert!(e.contains("repo is locked"), "{e}");
+    let info = call(&a.0, pa, "info", json!({})).unwrap();
     assert!(
-        body == data,
-        "C fetched the CAR from A's gateway and checked every block"
-    );
-    assert_eq!(
-        call(
-            &c.0,
-            pc,
-            "ipfs_get",
-            json!({"path": cid, "local": true, "max_bytes": 10})
-        )
-        .unwrap()["truncated"],
-        true
-    );
-    // the endpoint answered with another CID: A keeps the file and says why
-    assert!(wait(Duration::from_secs(10), || !odd
-        .adds
-        .lock()
-        .unwrap()
-        .is_empty()));
-    let mut info = json!({});
-    assert!(wait(Duration::from_secs(10), || {
-        info = call(&a.0, pa, "info", json!({})).unwrap();
-        info["upload_error"].as_str().is_some_and(|e| !e.is_empty())
-    }));
-    assert_eq!(info["files_waiting"], 1, "{info}");
-    assert!(
-        info["upload_error"].as_str().unwrap().contains("not ipfs")
-            || info["upload_error"].as_str().unwrap().contains(&cid),
+        info["upload_error"].as_str().unwrap().contains("repo is locked"),
         "{info}"
     );
-    assert!(info["files_bytes"].as_u64().unwrap() > 1_000_000);
 }
 
 #[test]

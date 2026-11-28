@@ -132,11 +132,10 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(
         return Ok(());
     }
 
-    // --- files: a trustless IPFS gateway over the file cache
+    // --- files: a proxy to IPFS
     #[cfg(feature = "ipfs")]
     if r.path.starts_with("/ipfs/") {
-        let operator = authorize(&node, &r, &peer, secure).is_ok();
-        return ipfs_gateway(&node, &mut sock, &r, query, operator).await;
+        return ipfs_gateway(&node, &mut sock, &r, query).await;
     }
 
     let Some(tool) = r.path.strip_prefix("/api/") else {
@@ -224,135 +223,143 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(
     }
 }
 
-/// `GET /ipfs/CID[/path]`, a trustless gateway: the file, streamed; with
-/// `?format=raw` (or `Accept: application/vnd.ipld.raw`) one raw block, and with
-/// `?format=car` (or `Accept: application/vnd.ipld.car`) all of a file's blocks,
-/// which IPFS clients check themselves. The operator's requests may fetch from
-/// the network; others get what this node has, unless the gateway is open.
+/// `GET /ipfs/CID[/path]`: a proxy to IPFS. The file comes from the cache, if
+/// there is one and it holds it, else from an IPFS gateway, streamed as it
+/// arrives. `?format=raw` and `?format=car` (or those `Accept` types) pass a
+/// gateway's verifiable answer through for clients that check blocks themselves.
 #[cfg(feature = "ipfs")]
 async fn ipfs_gateway<S: AsyncWrite + Unpin>(
     node: &Arc<Node>,
     sock: &mut S,
     r: &Req,
     query: &str,
-    operator: bool,
 ) -> std::io::Result<()> {
-    use crate::blocks::{Cached, car_block, car_header, file_blocks};
+    use crate::ipfs::Body;
+    use http_body_util::BodyExt;
     if r.method != "GET" && r.method != "HEAD" {
         return respond(sock, 405, "text/plain", b"method not allowed").await;
     }
     let Some(ipfs) = node.ipfs.get() else {
         return respond(sock, 404, "text/plain", b"files are off on this node").await;
     };
-    let local = !(operator || ipfs.cfg.open_gateway);
-    let (root, rest) = match crate::ipfs::split(&r.path) {
+    let (cid, _) = match crate::files::parse_path(&r.path) {
         Ok(p) => p,
         Err(e) => return respond(sock, 400, "text/plain", e.as_bytes()).await,
     };
-    let missing = |e: String| {
-        if local && !e.starts_with("not on this node") {
-            format!("not on this node: {e}")
-        } else {
-            e
-        }
+    let accept = r.header("accept").unwrap_or("");
+    let has = |kv: &str| query.split('&').any(|x| x == kv);
+    let format = if has("format=raw") || accept.contains("application/vnd.ipld.raw") {
+        Some("raw")
+    } else if has("format=car") || accept.contains("application/vnd.ipld.car") {
+        Some("car")
+    } else {
+        None
+    };
+    let found = match ipfs.open(&r.path, false, format).await {
+        Ok(f) => f,
+        Err(e) => return respond(sock, 404, "text/plain", e.as_bytes()).await,
     };
     let cors = "Access-Control-Allow-Origin: *\r\n";
     let immutable = "Cache-Control: public, max-age=29030400, immutable\r\n";
-    let accept = r.header("accept").unwrap_or("");
-    let has = |kv: &str| query.split('&').any(|x| x == kv);
-    let raw = has("format=raw") || accept.contains("application/vnd.ipld.raw");
-    let car = has("format=car") || accept.contains("application/vnd.ipld.car");
-    if (raw || car) && !rest.is_empty() {
-        return respond(
-            sock,
-            400,
-            "text/plain",
-            b"raw blocks and CARs: ask for a bare CID",
-        )
-        .await;
-    }
-    if raw {
-        // any block this node has, or the root of a file it can fetch
-        let block = match ipfs.files.block(&root) {
-            Some(b) => Ok(b),
-            None => ipfs
-                .locate(node, &r.path, local)
-                .await
-                .and_then(|c| ipfs.files.block(&c).ok_or_else(|| "missing block".into())),
-        };
-        return match block {
-            Ok(b) => {
-                let head = format!(
-                    "{immutable}{cors}ETag: \"{root}.raw\"\r\nX-Ipfs-Path: {}\r\n",
-                    r.path
-                );
-                write_resp(sock, 200, "application/vnd.ipld.raw", &b, &head).await
+    // the first bytes, to type the file by
+    let (first, mut rest) = match found.body {
+        Body::Cached(d) => (d, None),
+        Body::Remote(mut b) => {
+            let mut first = vec![];
+            while first.len() < 512 {
+                match b.frame().await {
+                    Some(Ok(f)) => {
+                        if let Some(d) = f.data_ref() {
+                            first.extend_from_slice(d);
+                        }
+                    }
+                    Some(Err(e)) => {
+                        return respond(sock, 502, "text/plain", e.to_string().as_bytes()).await;
+                    }
+                    None => break,
+                }
             }
-            Err(e) => respond(sock, 404, "text/plain", missing(e).as_bytes()).await,
-        };
-    }
-    let cid = match ipfs.locate(node, &r.path, local).await {
-        Ok(c) => c,
-        Err(e) => return respond(sock, 404, "text/plain", missing(e).as_bytes()).await,
-    };
-    if car {
-        let order = match file_blocks(&Cached(&ipfs.files), cid) {
-            Ok((o, _)) => o,
-            Err(e) => return respond(sock, 404, "text/plain", e.as_bytes()).await,
-        };
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.ipld.car; version=1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n{immutable}{cors}ETag: \"{cid}.car\"\r\nX-Ipfs-Path: {}\r\n\r\n",
-            r.path
-        );
-        sock.write_all(head.as_bytes()).await?;
-        if r.method == "HEAD" {
-            return sock.shutdown().await;
+            (first, Some(b))
         }
-        write_chunk(sock, &car_header(&cid)).await?;
-        for c in order {
-            let Some(b) = ipfs.files.block(&c) else {
-                return sock.shutdown().await;
-            };
-            write_chunk(sock, &car_block(&c.to_bytes(), &b)).await?;
-        }
-        sock.write_all(b"0\r\n\r\n").await?;
-        return sock.shutdown().await;
-    }
-    let root_s = root.to_string();
-    let name = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("filename="))
-        .map(String::from)
-        .or_else(|| rest.last().cloned())
-        // a bare CID has no name: take it from the file's signed metadata, if known
-        .or_else(|| api::file_meta(node, &root_s).and_then(|e| e.tag("alt").map(String::from)))
-        .unwrap_or_default();
-    let mut reader = ipfs.reader(cid);
-    let first = match reader.next_chunk() {
-        Some(Ok(b)) => b,
-        Some(Err(e)) => return respond(sock, 404, "text/plain", missing(e).as_bytes()).await,
-        None => vec![],
     };
-    // other people's files, served from this origin: sandboxed, never run as a page
-    let csp = "Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'\r\n";
+    let (ctype, etag, csp) = match format {
+        Some(f) => (
+            found
+                .content_type
+                .clone()
+                .unwrap_or_else(|| format!("application/vnd.ipld.{f}")),
+            format!("{cid}.{f}"),
+            "",
+        ),
+        None => {
+            let name = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("filename="))
+                .map(String::from)
+                .or_else(|| {
+                    found
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .filter(|n| *n != cid)
+                        .map(String::from)
+                })
+                // a bare CID has no name: take it from the file's signed metadata, if known
+                .or_else(|| api::file_meta(node, &cid).and_then(|e| e.tag("alt").map(String::from)))
+                .unwrap_or_default();
+            (
+                crate::files::content_type(&name, &first).to_string(),
+                found.path.clone(),
+                // other people's files, served from this origin: sandboxed, never run as a page
+                "Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'\r\n",
+            )
+        }
+    };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n{immutable}{csp}{cors}ETag: \"{cid}\"\r\n\r\n",
-        crate::files::content_type(&name, &first)
+        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n{immutable}{csp}{cors}ETag: \"{etag}\"\r\nX-Ipfs-Path: {}\r\n\r\n",
+        found.path
     );
     sock.write_all(head.as_bytes()).await?;
     if r.method == "HEAD" {
         return sock.shutdown().await;
     }
-    let mut next = Some(Ok(first));
-    while let Some(c) = next {
-        // on an error mid-file, stop without the final chunk: the client sees it cut short
-        let Ok(c) = c else {
-            return sock.shutdown().await;
-        };
-        write_chunk(sock, &c).await?;
-        next = reader.next_chunk();
+    write_chunk(sock, &first).await?;
+    // keep what streams by for the cache, if it is small enough to be kept
+    let keep_max = ipfs
+        .cache
+        .as_ref()
+        .filter(|_| format.is_none() && rest.is_some())
+        .map_or(0, |c| (c.limit / 4) as usize);
+    let mut kept = (first.len() <= keep_max).then(|| first.clone());
+    let mut total = first.len() as u64;
+    if let Some(body) = rest.as_mut() {
+        loop {
+            let frame = match tokio::time::timeout(Duration::from_secs(60), body.frame()).await {
+                Ok(Some(Ok(f))) => f,
+                Ok(None) => break,
+                // a gateway error or stall mid-file: stop without the final chunk,
+                // so the client sees it cut short
+                _ => return sock.shutdown().await,
+            };
+            let Some(d) = frame.data_ref() else { continue };
+            total += d.len() as u64;
+            if total > ipfs.cfg.max_file {
+                return sock.shutdown().await;
+            }
+            if let Some(k) = kept.as_mut() {
+                if k.len() + d.len() > keep_max {
+                    kept = None;
+                } else {
+                    k.extend_from_slice(d);
+                }
+            }
+            write_chunk(sock, d).await?;
+        }
     }
     sock.write_all(b"0\r\n\r\n").await?;
+    if let (Some(k), Some(c)) = (kept, &ipfs.cache) {
+        c.put(&found.path, &k);
+    }
     sock.shutdown().await
 }
 

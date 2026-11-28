@@ -15,7 +15,7 @@ pnpm -C web install && pnpm -C web build   # web app -> web/dist
 cargo build --release --workspace           # embeds web/dist; builds sametra and sametra-mcp
 ```
 
-The result is a single file, `target/release/sametra`. It has no runtime dependencies and needs no database. TLS, MCP over HTTP and files on IPFS are on by default; files need no IPFS node beside it ([Files](/docs/files)). From the source tree, `cargo run -- run` starts the node. If you skip the web build, the node still works; its home page then explains how to build the UI.
+The result is a single file, `target/release/sametra`. It has no runtime dependencies and needs no database. TLS, MCP over HTTP and files on IPFS are on by default; to add files, point the node at a Kubo or a pinning service ([Files](/docs/files)). From the source tree, `cargo run -- run` starts the node. If you skip the web build, the node still works; its home page then explains how to build the UI.
 
 ## Or: Docker
 

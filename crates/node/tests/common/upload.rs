@@ -1,9 +1,11 @@
-//! A stand-in for an IPFS upload endpoint (Kubo's RPC `POST /api/v0/add`, as
-//! pinning services offer it). It answers with the CID Kubo gives small files
-//! with `cid-version=1`: one raw block, base32(0x01 0x55 0x12 0x20 || sha256).
+//! A stand-in for IPFS as a node sees it: Kubo's RPC API (`POST /api/v0/add`,
+//! `pin/add`, `pin/rm`, as pinning services offer it) and an HTTP gateway
+//! (`GET /ipfs/CID`) serving what was added. CIDs are those Kubo gives small
+//! files with `cid-version=1`: one raw block, base32(0x01 0x55 0x12 0x20 || sha256).
 #![allow(dead_code)]
 
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -29,26 +31,48 @@ pub fn cid_of(data: &[u8]) -> String {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
-    Honest,
-    /// adds files some other way: answers with another CID
-    OtherCid,
+    Up,
+    /// every RPC call fails
+    Down,
+}
+
+#[derive(Default)]
+pub struct Log {
+    /// (request target, Authorization header, CID answered) for every add
+    pub adds: Vec<(String, String, String)>,
+    /// pin/add and pin/rm request targets
+    pub pins: Vec<String>,
+    /// gateway request targets
+    pub gets: Vec<String>,
 }
 
 pub struct Upload {
     pub port: u16,
-    /// (request target, Authorization header, CID answered) for every add
-    pub adds: Arc<Mutex<Vec<(String, String, String)>>>,
+    pub log: Arc<Mutex<Log>>,
+    pub files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+}
+
+fn reply(s: &mut impl Write, status: &str, ctype: &str, body: &[u8]) {
+    let _ = s.write_all(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    let _ = s.write_all(body);
 }
 
 impl Upload {
     pub fn start(mode: Mode) -> Upload {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let adds: Arc<Mutex<Vec<(String, String, String)>>> = Default::default();
-        let log = adds.clone();
+        let log: Arc<Mutex<Log>> = Default::default();
+        let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Default::default();
+        let (lg, fs) = (log.clone(), files.clone());
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
-                let log = log.clone();
+                let (log, files) = (lg.clone(), fs.clone());
                 std::thread::spawn(move || {
                     let mut r = BufReader::new(s.try_clone().unwrap());
                     let mut first = String::new();
@@ -77,30 +101,50 @@ impl Upload {
                     r.read_exact(&mut body).unwrap();
                     let target = first.split(' ').nth(1).unwrap_or("").to_string();
                     let mut s = s;
+                    // the gateway
+                    if let Some(p) = target.strip_prefix("/ipfs/") {
+                        log.lock().unwrap().gets.push(target.clone());
+                        let cid = p.split(['/', '?']).next().unwrap_or("");
+                        match files.lock().unwrap().get(cid) {
+                            Some(d) => reply(&mut s, "200 OK", "application/octet-stream", d),
+                            None => reply(&mut s, "404 Not Found", "text/plain", b"not found"),
+                        }
+                        return;
+                    }
+                    if mode == Mode::Down && target.starts_with("/api/v0/") {
+                        reply(
+                            &mut s,
+                            "500 Internal Server Error",
+                            "application/json",
+                            b"{\"Message\":\"repo is locked\",\"Code\":0}",
+                        );
+                        return;
+                    }
+                    if target.starts_with("/api/v0/pin/") {
+                        log.lock().unwrap().pins.push(target);
+                        reply(&mut s, "200 OK", "application/json", b"{\"Pins\":[]}");
+                        return;
+                    }
                     if !target.starts_with("/api/v0/add?") {
-                        let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                        reply(&mut s, "404 Not Found", "text/plain", b"");
                         return;
                     }
                     // the file: between the part's headers and the closing boundary
                     let start = body.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
                     let end = body.len() - format!("\r\n--{boundary}--\r\n").len();
-                    let file = &body[start..end];
-                    let cid = match mode {
-                        Mode::Honest => cid_of(file),
-                        Mode::OtherCid => cid_of(&[file, b"!"].concat()),
-                    };
-                    log.lock().unwrap().push((target, auth, cid.clone()));
+                    let file = body[start..end].to_vec();
+                    let cid = cid_of(&file);
+                    log.lock().unwrap().adds.push((target, auth, cid.clone()));
                     let out = format!(
                         "{{\"Name\":\"file\",\"Hash\":\"{cid}\",\"Size\":\"{}\"}}\n",
                         file.len()
                     );
-                    let _ = s.write_all(
-                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len()).as_bytes(),
-                    );
+                    files.lock().unwrap().insert(cid, file);
+                    reply(&mut s, "200 OK", "application/json", out.as_bytes());
                 });
             }
         });
-        Upload { port, adds }
+        Upload { port, log, files }
     }
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)

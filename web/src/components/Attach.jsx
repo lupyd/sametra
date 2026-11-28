@@ -1,5 +1,5 @@
-// Attach a file: it goes onto this node's IPFS node and the post links to it as
-// ipfs://CID, so every node that carries the post can serve it.
+// Attach a file: the node uploads it to IPFS and the post links to it as
+// ipfs://CID, which any Sametra node (or any IPFS gateway) serves.
 import { useState } from 'preact/hooks';
 import { call } from '../lib/api.js';
 import { flash } from '../lib/state.js';

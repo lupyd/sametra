@@ -52,19 +52,15 @@ TLS (optional; the port then serves both plain and TLS connections):
   --tls-cert FILE        certificate chain (PEM) for HTTPS/WSS on --listen
   --tls-key FILE         private key (PEM)
 
-FILES (IPFS; no IPFS node needed: the node addresses, caches and serves files itself):
-  --file-cache SIZE      the file cache's limit, e.g. 500M or 20G   [default: 4G]
-  --ipfs-upload URL      upload added files to this IPFS RPC API (a Kubo, or a pinning service
-                         with the same API); repeatable [or $SAMETRA_IPFS_UPLOAD, comma-separated].
-                         Files stay in the cache until one has taken them. [default: none]
+FILES (IPFS, by proxy: the node runs no IPFS; it uploads to IPFS and reads from IPFS gateways):
+  --ipfs-upload URL      upload added files at once to this IPFS RPC API (a Kubo, or a pinning
+                         service with the same API); repeatable [or $SAMETRA_IPFS_UPLOAD,
+                         comma-separated]. Without one, files cannot be added. [default: none]
   --ipfs-upload-auth V   Authorization header for them, e.g. \"Bearer T\" [or $SAMETRA_IPFS_UPLOAD_AUTH]
-  --ipfs-gateway URL     fetch files this node lacks from this trustless gateway; repeatable, or
-                         'none' [or $SAMETRA_IPFS_GATEWAYS; default: https://trustless-gateway.link,
-                         https://ipfs.io, https://dweb.link]. Sametra peers that hold a file are
-                         asked first.
-  --ipfs-max-file-mb N   largest file a post links to that the node fetches and keeps [default: 32]
-  --ipfs-open-gateway    /ipfs/ fetches from the network for anyone (default: only for the
-                         operator; others get what this node already has)
+  --ipfs-gateway URL     read files from this IPFS HTTP gateway; repeatable, or 'none'
+                         [or $SAMETRA_IPFS_GATEWAYS; default: https://ipfs.io, https://dweb.link]
+  --file-cache SIZE      keep recently read files, up to SIZE, e.g. 500M  [default: no cache]
+  --ipfs-max-file-mb N   largest file /ipfs/ proxies [default: 64]
   --no-ipfs              no files
 
 EMBEDDINGS (optional; standing then carries across posts on close subjects, in any tree):
@@ -321,7 +317,7 @@ const NODE_FLAGS: &[&str] = &[
     "--embed-model",
     "--embed-key",
 ];
-const NODE_SWITCHES: &[&str] = &["--no-ipfs", "--ipfs-open-gateway", "--no-relay-all"];
+const NODE_SWITCHES: &[&str] = &["--no-ipfs", "--no-relay-all"];
 
 /// Node-only flags are not for the MCP server.
 fn strip_node_flags(args: &[String]) -> Vec<String> {
@@ -437,9 +433,8 @@ fn run(args: &[String]) {
                         ))
                     })
                 })
-                .unwrap_or(sametra_node::ipfs::DEFAULT_CACHE),
-            max_file: num(args, "--ipfs-max-file-mb", 32u64) << 20,
-            open_gateway: args.iter().any(|a| a == "--ipfs-open-gateway"),
+                .unwrap_or(0),
+            max_file: num(args, "--ipfs-max-file-mb", 64u64) << 20,
         }
     });
     #[cfg(feature = "embed")]
@@ -508,21 +503,22 @@ fn run(args: &[String]) {
         if let Some(c) = ipfs_cfg {
             let store = node.cfg.data.join("store");
             let ipfs = std::sync::Arc::new(sametra_node::ipfs::Ipfs::new(c, Some(&store)).unwrap_or_else(|e| die(&e)));
-            let (bytes, count, waiting) = ipfs.files.usage();
             let uploads = if ipfs.cfg.uploads.is_empty() {
                 "no uploads (--ipfs-upload)".to_string()
             } else {
                 format!("uploads to {}", ipfs.cfg.uploads.join(", "))
             };
+            let cache = match &ipfs.cache {
+                Some(c) => format!("cache {} MB", c.limit >> 20),
+                None => "no cache".into(),
+            };
             if !json_logs {
                 eprintln!(
-                    "  files     {count} ({} MB of {} MB, {waiting} waiting for upload); {uploads}",
-                    bytes >> 20,
-                    ipfs.files.limit >> 20
+                    "  files     {uploads}; reads via {}; {cache}",
+                    if ipfs.cfg.gateways.is_empty() { "no gateway".to_string() } else { ipfs.cfg.gateways.join(", ") }
                 );
             }
-            tracing::info!(files = count, bytes, limit = ipfs.files.limit, waiting, uploads = ?ipfs.cfg.uploads, gateways = ?ipfs.cfg.gateways, "files");
-            ipfs.spawn_uploader();
+            tracing::info!(uploads = ?ipfs.cfg.uploads, gateways = ?ipfs.cfg.gateways, cache = ipfs.cache.as_ref().map_or(0, |c| c.limit), "files");
             let _ = node.ipfs.set(ipfs);
         }
         #[cfg(feature = "embed")]

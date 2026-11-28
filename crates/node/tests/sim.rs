@@ -1,6 +1,6 @@
 //! Simulations of what a real network does to a node: many nodes in a sparse
 //! mesh, churn, a network split and healed, a newcomer with a long history to
-//! catch up on, a flood from one node, a full cache, files crossing several hops.
+//! catch up on, a flood from one node, and a full cache.
 //!
 //! Each prints what it measured (`--nocapture`). Sizes scale with
 //! `SAMETRA_SIM_SCALE` (default 1; try 5 with `--release`).
@@ -359,79 +359,5 @@ async fn a_full_cache_stays_bounded_and_keeps_what_matters() {
         "cache: {n} events into a cap of {cap} in {ingest:?}; memory holds {}, info says {} events",
         a.node.store.lock().len(),
         i.events_cached
-    );
-}
-
-#[cfg(feature = "ipfs")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_file_crosses_three_hops() {
-    use sametra_node::ipfs::{Config, Ipfs};
-    let with_files = |n: &TestNode| {
-        let ipfs = Ipfs::new(
-            Config {
-                uploads: vec![],
-                upload_auth: None,
-                gateways: vec![],
-                cache: 256 << 20,
-                max_file: 32 << 20,
-                open_gateway: false,
-            },
-            Some(&n.dir.0.join("store")),
-        )
-        .unwrap();
-        let _ = n.node.ipfs.set(std::sync::Arc::new(ipfs));
-    };
-    let nodes = [
-        node(|_| {}).await,
-        node(|_| {}).await,
-        node(|_| {}).await,
-        node(|_| {}).await,
-    ];
-    for n in &nodes {
-        with_files(n);
-    }
-    for i in 1..nodes.len() {
-        nodes[i].connect(&nodes[i - 1]).await;
-    }
-    let size = (3 * scale()) << 20;
-    let data: Vec<u8> = (0..size).map(|i| (i * 7 % 251) as u8).collect();
-    let t = Instant::now();
-    let added: pb::IpfsAddResponse = nodes[0]
-        .ok(
-            "ipfs_add",
-            &pb::IpfsAddRequest {
-                data: data.clone(),
-                name: "data.bin".into(),
-                ..Default::default()
-            },
-        )
-        .await;
-    let add = t.elapsed();
-    // a post links it: every node on the way keeps a copy
-    let t = Instant::now();
-    let _: pb::Ack = nodes[0]
-        .ok("post", &post("dataset", &format!("[data]({})", added.url)))
-        .await;
-    let cid = added.cid.clone();
-    let last = &nodes[nodes.len() - 1];
-    let has = |n: &TestNode| {
-        n.node
-            .ipfs
-            .get()
-            .unwrap()
-            .files
-            .has(&cid.parse().unwrap())
-    };
-    assert!(
-        eventually(Duration::from_secs(60), || has(last)).await,
-        "the file reached the far end"
-    );
-    let spread = t.elapsed();
-    let r = last.get(&format!("/ipfs/{cid}")).await;
-    assert_eq!(r.status, 200);
-    assert!(r.body == data, "the far end serves the same bytes");
-    eprintln!(
-        "files: {} MiB added in {add:?}, cached 3 hops away in {spread:?}",
-        size >> 20
     );
 }

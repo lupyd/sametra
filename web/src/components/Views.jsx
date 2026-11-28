@@ -327,9 +327,11 @@ function NodePanel() {
       <p class="small">Keeps {plural(i.events_cached, 'event', 'events')}, {i.pinned} pinned{i.disk_limit
         ? <>: {bytes(i.disk_bytes)} of its {bytes(i.disk_limit)} disk cache, {plural(i.events_in_memory, 'event', 'events')} in memory</>
         : <>, in memory only</>}. Relaying {i.relay_all ? 'everything' : 'only what it follows'}.{i.public_addr && <> Reachable at <code>{i.public_addr}</code>.</>}</p>
-      {i.files_limit > 0 && <p class="small">Files: {plural(i.files_count, 'file', 'files')}, {bytes(i.files_bytes)} of its {bytes(i.files_limit)} file cache. {i.ipfs_uploads.length
-        ? <>Uploads to {i.ipfs_uploads.join(', ')}{i.files_waiting ? <>; {plural(i.files_waiting, 'file', 'files')} waiting</> : null}.{i.upload_error && <> Last upload failed: {i.upload_error}</>}</>
-        : <>No IPFS upload endpoint: files stay on this node and the nodes that fetch them.</>}</p>}
+      {(i.ipfs_uploads.length > 0 || i.ipfs_gateways.length > 0) && <p class="small">Files: {i.ipfs_uploads.length
+        ? <>uploaded to IPFS through {i.ipfs_uploads.join(', ')}.{i.upload_error && <span class="neg"> The last upload failed: {i.upload_error}</span>}</>
+        : <>no IPFS upload endpoint, so files cannot be attached here (<code>--ipfs-upload</code>).</>} {i.ipfs_gateways.length
+        ? <>Read through {i.ipfs_gateways.join(', ')}{i.files_limit > 0 && <>, with {plural(i.files_count, 'file', 'files')} ({bytes(i.files_bytes)} of {bytes(i.files_limit)}) cached</>}.</>
+        : null}</p>}
       <p class="small">{i.embed_model
         ? <>Standing by meaning: {plural(i.vectors, 'post', 'posts')} embedded with <code>{i.embed_model}</code>{i.embed_pending > 0 && <>, {i.embed_pending} waiting</>}.{i.embed_error && <span class="neg"> The service is not answering ({i.embed_error}); the post tree stands in.</span>}</>
         : <span class="muted">Standing by the post tree. Give the node an embeddings service (<code>--embed-api</code>) to carry it across close subjects. <a href="/docs/reputation">How</a></span>}</p>

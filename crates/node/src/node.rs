@@ -207,9 +207,6 @@ pub struct Node {
     /// Files on IPFS (see `crate::ipfs`), unless turned off.
     #[cfg(feature = "ipfs")]
     pub ipfs: std::sync::OnceLock<Arc<crate::ipfs::Ipfs>>,
-    /// this node, for background work started from `&self`
-    #[cfg(feature = "ipfs")]
-    me: std::sync::OnceLock<std::sync::Weak<Node>>,
 }
 
 /// (provider, capability id) -> (reputation, raters)
@@ -314,11 +311,7 @@ impl Node {
             tls,
             #[cfg(feature = "ipfs")]
             ipfs: std::sync::OnceLock::new(),
-            #[cfg(feature = "ipfs")]
-            me: std::sync::OnceLock::new(),
         });
-        #[cfg(feature = "ipfs")]
-        let _ = node.me.set(Arc::downgrade(&node));
         node.save_state();
         Ok(node)
     }
@@ -455,18 +448,6 @@ impl Node {
                     && let Some(emb) = self.embedder.get()
                 {
                     emb.enqueue(e.id);
-                }
-                // keep the files posts link to, and help serve them
-                #[cfg(feature = "ipfs")]
-                if e.kind == K_POST
-                    && let Some(ipfs) = self.ipfs.get()
-                    && let Some(me) = self.me.get().and_then(std::sync::Weak::upgrade)
-                    && let Ok(rt) = tokio::runtime::Handle::try_current()
-                {
-                    for cid in crate::files::linked_cids(e.text()) {
-                        let (ipfs, me) = (ipfs.clone(), me.clone());
-                        rt.spawn(async move { ipfs.cache(&me, cid).await });
-                    }
                 }
                 // spread it, unless it came back from a lookup (old news to the
                 // network) or by gossip (the receiving side bridges topics)
