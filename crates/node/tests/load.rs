@@ -393,3 +393,34 @@ async fn gossip_and_sync_throughput() {
     );
     assert!(ok);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "benchmark"]
+async fn feed_parts() {
+    let a = spawn(|_| {}).await;
+    for e in history_par(20_000, 200) {
+        a.node.ingest(e, ORIGIN_P2P, false).unwrap();
+    }
+    let m = a.node.model();
+    let st = a.node.store.lock();
+    let tops = st.top_level(5000);
+    let t = Instant::now();
+    let x: f64 = tops.iter().map(|e| m.near(&e.pubkey, &e.id)).sum();
+    let near = t.elapsed();
+    let t = Instant::now();
+    let y: f64 = tops
+        .iter()
+        .map(|e| m.event(&e.id) + m.relevance(&e.id))
+        .sum();
+    let ev = t.elapsed();
+    let t = Instant::now();
+    let z: usize = tops.iter().map(|e| st.cited_by(&e.id)).sum();
+    let cited = t.elapsed();
+    let t = Instant::now();
+    let w: usize = tops.iter().map(|e| st.replies_under(&e.id)).sum();
+    let under = t.elapsed();
+    eprintln!(
+        "feed parts over {} topics: near {near:?}, event+relevance {ev:?}, cited_by {cited:?}, replies_under {under:?} ({x} {y} {z} {w})",
+        tops.len()
+    );
+}

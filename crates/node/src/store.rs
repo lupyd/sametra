@@ -49,6 +49,12 @@ pub struct Store {
     by_kind: HashMap<u32, BTreeSet<(u64, Id)>>,
     by_author: HashMap<H32, BTreeSet<(u64, Id)>>,
     by_p: HashMap<H32, BTreeSet<(u64, Id)>>,
+    /// posts held under each post, at any depth: every post names its ancestors
+    /// (the root, the parent and up to MAX_PATH between), so this is exact for
+    /// all but the middle of threads deeper than that
+    under: HashMap<Id, u32>,
+    /// events citing each event (`q` tags)
+    cites: HashMap<Id, u32>,
     /// top-level topics (posts without a parent), by time
     tops: BTreeSet<(u64, Id)>,
     refs: HashMap<Id, Vec<Id>>, // referenced id -> events with e/q tag to it
@@ -61,6 +67,14 @@ pub struct Store {
     pub index: Index,
     /// local usage counter per event: (score at `t`, t); halves every POP_HALF_LIFE
     pop: HashMap<Id, (f32, u64)>,
+}
+
+/// The events an event cites (`q`), each once.
+fn quoted(e: &Event) -> Vec<Id> {
+    let mut v: Vec<Id> = e.tags_named("q").filter_map(Id::from_hex).collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// The people an event tags (`p`).
@@ -114,6 +128,8 @@ impl Store {
             by_kind: HashMap::new(),
             by_author: HashMap::new(),
             by_p: HashMap::new(),
+            under: HashMap::new(),
+            cites: HashMap::new(),
             tops: BTreeSet::new(),
             refs: HashMap::new(),
             repl: HashMap::new(),
@@ -215,6 +231,11 @@ impl Store {
         v.dedup_by_key(|e| e.id);
         v
     }
+    /// How many posts are held under `id`, at any depth, without walking the
+    /// thread (see `under`).
+    pub fn replies_under(&self, id: &Id) -> usize {
+        self.under.get(id).copied().unwrap_or(0) as usize
+    }
     /// Everything under `id`, at any depth (posts name all their ancestors, up to
     /// MAX_PATH: deeper ones are found by walking down).
     pub fn descendant_count(&self, id: &Id, cap: usize) -> usize {
@@ -306,6 +327,14 @@ impl Store {
         for p in tagged(&e) {
             self.by_p.entry(p).or_default().insert(at);
         }
+        if e.kind == K_POST {
+            for a in e.ancestors() {
+                *self.under.entry(a).or_default() += 1;
+            }
+        }
+        for q in quoted(&e) {
+            *self.cites.entry(q).or_default() += 1;
+        }
         if e.kind == K_POST && e.parent().is_none() {
             self.tops.insert((e.created_at, e.id));
         }
@@ -348,6 +377,24 @@ impl Store {
         unindex(&mut self.by_author, e.pubkey, &at);
         for p in tagged(&e) {
             unindex(&mut self.by_p, p, &at);
+        }
+        if e.kind == K_POST {
+            for a in e.ancestors() {
+                if let Some(n) = self.under.get_mut(&a) {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        self.under.remove(&a);
+                    }
+                }
+            }
+        }
+        for q in quoted(&e) {
+            if let Some(n) = self.cites.get_mut(&q) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    self.cites.remove(&q);
+                }
+            }
         }
         for t in &e.tags {
             if t.len() >= 2
@@ -631,16 +678,7 @@ impl Store {
     }
     /// Events citing `id` with a `q` tag.
     pub fn cited_by(&self, id: &Id) -> usize {
-        let h = id.hex();
-        self.refs
-            .get(id)
-            .map(|v| {
-                v.iter()
-                    .filter_map(|i| self.ev.get(i))
-                    .filter(|e| e.tags_named("q").any(|q| q == h))
-                    .count()
-            })
-            .unwrap_or(0)
+        self.cites.get(id).copied().unwrap_or(0) as usize
     }
     /// ln(1 + use + 2·citations): what eviction weighs against age.
     pub fn keep_score(&self, id: &Id) -> f64 {
@@ -1001,6 +1039,7 @@ mod tests {
         assert_eq!(s.children(&r1.id)[0].id, r2.id);
         assert_eq!(s.descendant_count(&root.id, 100), 3);
         assert_eq!(s.descendant_count(&root.id, 2), 2, "capped");
+        assert_eq!(s.replies_under(&root.id), 3, "counted as posts arrive");
         assert_eq!(s.descendant_count(&r3.id, 100), 0);
         // ratings and deletions point at a message with `e` tags but are not replies
         let rating = at(

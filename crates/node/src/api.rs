@@ -618,25 +618,35 @@ async fn feed(node: &Arc<Node>, r: FeedRequest) -> R<Items> {
         Some(p) => st.children(&p),
         None => st.top_level(5000),
     };
-    let mut items: Vec<(f64, Item)> = posts
+    // rank everything cheaply, then build items only for what is returned
+    let new = r.sort == "new";
+    let mut ranked: Vec<(f64, usize, &Ev)> = posts
         .iter()
         .map(|e| {
-            let n = st.descendant_count(&e.id, 10_000);
-            let mut v = view(&st, &m, e, false, &cx);
-            v.reply_count = n as u32;
-            (
-                if r.sort == "new" {
-                    e.created_at as f64
-                } else {
-                    rank(&m, e, n, v.cited_by as usize)
-                },
-                v,
-            )
+            if new {
+                (e.created_at as f64, usize::MAX, e)
+            } else {
+                let n = st.replies_under(&e.id);
+                (rank(&m, e, n, st.cited_by(&e.id)), n, e)
+            }
         })
         .collect();
-    items.sort_by(|x, y| y.0.total_cmp(&x.0));
+    ranked.sort_by(|x, y| y.0.total_cmp(&x.0).then(y.2.id.cmp(&x.2.id)));
     Ok(Items {
-        items: items.into_iter().take(limit).map(|x| x.1).collect(),
+        items: ranked
+            .into_iter()
+            .take(limit)
+            .map(|(_, n, e)| {
+                let n = if n == usize::MAX {
+                    st.replies_under(&e.id)
+                } else {
+                    n
+                };
+                let mut v = view(&st, &m, e, false, &cx);
+                v.reply_count = n as u32;
+                v
+            })
+            .collect(),
     })
 }
 
