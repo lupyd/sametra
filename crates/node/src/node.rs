@@ -16,7 +16,7 @@ use sametra_transport::{Message, WebSocketStream};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
@@ -115,6 +115,10 @@ impl Default for Config {
     }
 }
 
+/// While ratings stream in from the network, the reputation model is rebuilt at
+/// most this often (seconds).
+const MODEL_REBUILD_SECS: u64 = 5;
+
 /// What a node forgets first when its cache is full: its own choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keep {
@@ -183,6 +187,10 @@ pub struct Node {
     seen: Mutex<HashMap<Id, u64>>, // recent ephemeral ids
     /// message scores and contextual standing, rebuilt when ratings change
     model_cache: Mutex<Option<(Arc<Model>, u64)>>,
+    /// ratings arrived from the network since the model was built
+    model_stale: AtomicBool,
+    /// held while the model is built, so callers wait for one build, not each their own
+    model_build: Mutex<()>,
     /// post embeddings, for closeness in meaning (see embed.rs)
     pub vectors: Arc<parking_lot::RwLock<crate::embed::Vectors>>,
     /// the embeddings service, if configured
@@ -294,6 +302,8 @@ impl Node {
             p2p: std::sync::OnceLock::new(),
             seen: Mutex::new(HashMap::new()),
             model_cache: Mutex::new(None),
+            model_stale: AtomicBool::new(false),
+            model_build: Mutex::new(()),
             vectors: Arc::new(parking_lot::RwLock::new(crate::embed::Vectors::load(
                 &vectors_path,
             ))),
@@ -441,7 +451,13 @@ impl Node {
         match r {
             Insert::Stored(e) => {
                 if rating {
-                    *self.model_cache.lock() = None;
+                    if origin == ORIGIN_P2P || origin == ORIGIN_SYNC {
+                        // a stream of ratings from the network: rebuild at most every few seconds
+                        self.model_stale.store(true, Ordering::Relaxed);
+                    } else {
+                        // a rating made here: its author sees it count at once
+                        *self.model_cache.lock() = None;
+                    }
                 }
                 #[cfg(feature = "embed")]
                 if e.kind == K_POST
@@ -538,13 +554,23 @@ impl Node {
     }
 
     /// Message scores and contextual standing (see rep::Model), rebuilt when a
-    /// rating arrives, and at most once a minute as posts arrive.
+    /// rating is made here, at most every few seconds while ratings arrive from
+    /// the network, and at most once a minute as posts arrive.
     pub fn model(&self) -> Arc<Model> {
-        if let Some((m, at)) = self.model_cache.lock().clone()
-            && at + 60 > now()
-        {
+        let fresh = |c: &Option<(Arc<Model>, u64)>| {
+            c.as_ref().and_then(|(m, at)| {
+                let stale = self.model_stale.load(Ordering::Relaxed);
+                (at + 60 > now() && (!stale || at + MODEL_REBUILD_SECS > now())).then(|| m.clone())
+            })
+        };
+        if let Some(m) = fresh(&self.model_cache.lock()) {
             return m;
         }
+        let _building = self.model_build.lock();
+        if let Some(m) = fresh(&self.model_cache.lock()) {
+            return m; // built while we waited
+        }
+        self.model_stale.store(false, Ordering::Relaxed);
         // where this node's trust starts: itself and the authors of what it follows;
         // until those endorse anyone, people verified as human
         let fallback: Vec<H32> = self

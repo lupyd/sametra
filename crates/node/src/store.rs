@@ -44,6 +44,11 @@ pub enum Insert {
 pub struct Store {
     ev: HashMap<Id, Ev>,
     by_time: BTreeSet<(u64, Id)>,
+    /// the same, per kind, per author, and per person tagged (`p`): queries
+    /// narrowed by any of these never scan everything
+    by_kind: HashMap<u32, BTreeSet<(u64, Id)>>,
+    by_author: HashMap<H32, BTreeSet<(u64, Id)>>,
+    by_p: HashMap<H32, BTreeSet<(u64, Id)>>,
     /// top-level topics (posts without a parent), by time
     tops: BTreeSet<(u64, Id)>,
     refs: HashMap<Id, Vec<Id>>, // referenced id -> events with e/q tag to it
@@ -56,6 +61,24 @@ pub struct Store {
     pub index: Index,
     /// local usage counter per event: (score at `t`, t); halves every POP_HALF_LIFE
     pop: HashMap<Id, (f32, u64)>,
+}
+
+/// The people an event tags (`p`).
+fn tagged(e: &Event) -> impl Iterator<Item = H32> + '_ {
+    e.tags_named("p").filter_map(H32::from_hex)
+}
+
+fn unindex<K: std::hash::Hash + Eq>(
+    m: &mut HashMap<K, BTreeSet<(u64, Id)>>,
+    k: K,
+    at: &(u64, Id),
+) {
+    if let Some(s) = m.get_mut(&k) {
+        s.remove(at);
+        if s.is_empty() {
+            m.remove(&k);
+        }
+    }
 }
 
 fn is_metadata(kind: u32) -> bool {
@@ -92,6 +115,9 @@ impl Store {
         let mut s = Store {
             ev: HashMap::new(),
             by_time: BTreeSet::new(),
+            by_kind: HashMap::new(),
+            by_author: HashMap::new(),
+            by_p: HashMap::new(),
             tops: BTreeSet::new(),
             refs: HashMap::new(),
             repl: HashMap::new(),
@@ -273,7 +299,13 @@ impl Store {
         let e = Arc::new(e);
         let ls = self.last_seen.entry(e.pubkey).or_insert(0);
         *ls = (*ls).max(e.created_at);
-        self.by_time.insert((e.created_at, e.id));
+        let at = (e.created_at, e.id);
+        self.by_time.insert(at);
+        self.by_kind.entry(e.kind).or_default().insert(at);
+        self.by_author.entry(e.pubkey).or_default().insert(at);
+        for p in tagged(&e) {
+            self.by_p.entry(p).or_default().insert(at);
+        }
         if e.kind == K_POST && e.parent().is_none() {
             self.tops.insert((e.created_at, e.id));
         }
@@ -309,8 +341,14 @@ impl Store {
         let e = self.ev.remove(id)?;
         self.index.remove(id);
         self.pop.remove(id);
-        self.by_time.remove(&(e.created_at, e.id));
-        self.tops.remove(&(e.created_at, e.id));
+        let at = (e.created_at, e.id);
+        self.by_time.remove(&at);
+        self.tops.remove(&at);
+        unindex(&mut self.by_kind, e.kind, &at);
+        unindex(&mut self.by_author, e.pubkey, &at);
+        for p in tagged(&e) {
+            unindex(&mut self.by_p, p, &at);
+        }
         for t in &e.tags {
             if t.len() >= 2
                 && (t[0] == "e" || t[0] == "q")
@@ -431,16 +469,49 @@ impl Store {
             out.truncate(limit);
             return out;
         }
-        for e in self
-            .by_time
-            .range(lo..=hi)
-            .rev()
-            .filter_map(|(_, id)| self.ev.get(id))
-        {
-            if f.matches(e) {
+        // the narrowest index the filter allows: its authors, the people it
+        // asks to be tagged, or its kinds; else everything, newest first
+        let keys = |v: &Vec<String>| -> Option<Vec<H32>> { v.iter().map(|h| H32::from_hex(h)).collect() };
+        let sets: Option<Vec<&BTreeSet<(u64, Id)>>> = if let Some(a) = f.authors.as_ref().and_then(keys) {
+            Some(a.iter().filter_map(|k| self.by_author.get(k)).collect())
+        } else if let Some(p) = tag("p").and_then(keys) {
+            Some(p.iter().filter_map(|k| self.by_p.get(k)).collect())
+        } else {
+            f.kinds
+                .as_ref()
+                .map(|ks| ks.iter().filter_map(|k| self.by_kind.get(k)).collect())
+        };
+        let mut take = |id: &Id| {
+            if let Some(e) = self.ev.get(id)
+                && f.matches(e)
+            {
                 out.push(e.clone());
-                if out.len() >= limit {
-                    break;
+            }
+            out.len() >= limit
+        };
+        match sets.as_deref() {
+            None => {
+                for (_, id) in self.by_time.range(lo..=hi).rev() {
+                    if take(id) {
+                        break;
+                    }
+                }
+            }
+            Some([one]) => {
+                for (_, id) in one.range(lo..=hi).rev() {
+                    if take(id) {
+                        break;
+                    }
+                }
+            }
+            Some(many) => {
+                let mut all: Vec<&(u64, Id)> = many.iter().flat_map(|s| s.range(lo..=hi)).collect();
+                all.sort_unstable_by(|a, b| b.cmp(a));
+                all.dedup();
+                for (_, id) in all {
+                    if take(id) {
+                        break;
+                    }
                 }
             }
         }
