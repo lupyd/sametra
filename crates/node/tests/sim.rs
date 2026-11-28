@@ -393,7 +393,7 @@ async fn a_file_crosses_three_hops() {
     for i in 1..nodes.len() {
         nodes[i].connect(&nodes[i - 1]).await;
     }
-    let size = 3 * scale() << 20;
+    let size = (3 * scale()) << 20;
     let data: Vec<u8> = (0..size).map(|i| (i * 7 % 251) as u8).collect();
     let t = Instant::now();
     let added: pb::IpfsAddResponse = nodes[0]
