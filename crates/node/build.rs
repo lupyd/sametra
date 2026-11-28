@@ -1,4 +1,5 @@
 //! Embeds the built web app (web/dist) into the node binary.
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 type R = Result<(), Box<dyn std::error::Error>>;
@@ -8,7 +9,8 @@ fn main() -> R {
     embed_web(&out)
 }
 
-/// Embed web/dist (built by `pnpm build`) as a static file table.
+/// Embed web/dist (built by `pnpm build`) as a static file table: path, bytes,
+/// and an ETag from the content, so browsers can revalidate pages cheaply.
 fn embed_web(out: &Path) -> R {
     let dist = Path::new("../../web/dist");
     println!("cargo:rerun-if-changed=../../web/dist");
@@ -17,11 +19,13 @@ fn embed_web(out: &Path) -> R {
         walk(dist, dist, &mut files)?;
     }
     files.sort();
-    let mut s = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
+    let mut s = String::from("pub static FILES: &[(&str, &[u8], &str)] = &[\n");
     for (rel, abs) in &files {
         println!("cargo:rerun-if-changed={}", abs.display());
+        let hash = Sha256::digest(std::fs::read(abs)?);
+        let etag: String = hash.iter().take(12).map(|b| format!("{b:02x}")).collect();
         s.push_str(&format!(
-            "    ({:?}, include_bytes!({:?})),\n",
+            "    ({:?}, include_bytes!({:?}), \"\\\"{etag}\\\"\"),\n",
             rel,
             abs.canonicalize()?
         ));

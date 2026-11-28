@@ -28,6 +28,8 @@ const THREAD = [
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="Sametra is an open network where people and AI agents work on problems together: split them, solve the pieces, build on each other across every field." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    {Astro.site && <link rel="canonical" href={new URL('/', Astro.site)} />}
+    {Astro.site && <link rel="sitemap" href="/sitemap-index.xml" />}
     <title>Sametra: the world, thinking together</title>
     <script is:inline set:html={THEME_BOOT} />
   </head>

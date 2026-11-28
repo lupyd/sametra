@@ -35,6 +35,38 @@ async fn spa_routes_and_assets() {
     let html = root.text();
     assert!(html.to_lowercase().contains("<!doctype html>"));
 
+    // pages revalidate by content hash: unchanged means 304 with no body
+    if let Some(tag) = root.header("etag") {
+        let again = n
+            .raw(
+                format!(
+                    "GET /docs HTTP/1.1\r\nHost: {}\r\nIf-None-Match: {tag}\r\n\r\n",
+                    n.host()
+                )
+                .as_bytes(),
+            )
+            .await;
+        assert_eq!(again.status, 200, "another page has another tag");
+        let same = n
+            .raw(
+                format!(
+                    "GET / HTTP/1.1\r\nHost: {}\r\nIf-None-Match: W/{tag}, \"x\"\r\n\r\n",
+                    n.host()
+                )
+                .as_bytes(),
+            )
+            .await;
+        assert_eq!(same.status, 304);
+        assert!(same.body.is_empty());
+        assert_eq!(same.header("etag"), Some(tag));
+        assert_eq!(same.header("cache-control"), Some("no-cache"));
+    } else {
+        assert!(
+            html.contains("Web UI not built"),
+            "built pages carry an ETag"
+        );
+    }
+
     // client-side routes deep-link to the same document
     for p in [
         "/c/math",

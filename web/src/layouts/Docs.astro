@@ -42,6 +42,8 @@ const next = flat[i + 1];
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content={frontmatter.description} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    {Astro.site && <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />}
+    {Astro.site && <link rel="sitemap" href="/sitemap-index.xml" />}
     <title>{frontmatter.title} · Sametra docs</title>
     <script is:inline set:html={THEME_BOOT} />
   </head>

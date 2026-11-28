@@ -342,17 +342,22 @@ async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::R
     if r.method != "GET" {
         return respond(sock, 405, "text/plain", b"method not allowed").await;
     }
-    let find = |p: &str| web::FILES.iter().find(|(n, _)| *n == p).map(|(_, b)| *b);
+    let find = |p: &str| {
+        web::FILES
+            .iter()
+            .find(|(n, _, _)| *n == p)
+            .map(|(_, b, e)| (*b, Some(*e)))
+    };
     // static pages (the docs) are built as `<dir>/index.html`
     let dir_index = format!("{}/index.html", r.path.trim_end_matches('/'));
-    let (path, body) = match find(&r.path) {
-        Some(b) => (r.path.as_str(), b),
+    let (path, (body, etag)) = match find(&r.path) {
+        Some(f) => (r.path.as_str(), f),
         None if r.path.rsplit('/').next().is_some_and(|l| l.contains('.')) => {
             return respond(sock, 404, "text/plain", b"not found").await;
         }
         None => match find(&dir_index) {
-            Some(b) => (dir_index.as_str(), b),
-            None => ("/index.html", find("/index.html").unwrap_or(NO_UI)),
+            Some(f) => (dir_index.as_str(), f),
+            None => ("/index.html", find("/index.html").unwrap_or((NO_UI, None))),
         },
     };
     let ct = match path.rsplit('.').next().unwrap_or("") {
@@ -364,17 +369,31 @@ async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::R
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
         "json" | "webmanifest" => "application/json",
-        "txt" => "text/plain",
+        "xml" => "application/xml",
+        "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     };
     // Astro fingerprints everything under /_astro/, so those can be cached forever.
+    // Everything else keeps its name across releases: revalidate it each time,
+    // which costs a 304 and no body while it is unchanged.
     let cache = if path.starts_with("/_astro/") {
         "Cache-Control: public, max-age=31536000, immutable\r\n"
     } else {
-        ""
+        "Cache-Control: no-cache\r\n"
     };
+    let tag = etag.map(|e| format!("ETag: {e}\r\n")).unwrap_or_default();
+    if let (Some(e), Some(want)) = (etag, r.header("if-none-match"))
+        && want.split(',').any(|w| {
+            let w = w.trim();
+            w == "*" || w.trim_start_matches("W/") == e
+        })
+    {
+        let head = format!("HTTP/1.1 304 Not Modified\r\n{cache}{tag}Connection: close\r\n\r\n");
+        sock.write_all(head.as_bytes()).await?;
+        return sock.shutdown().await;
+    }
     let csp = "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n";
-    write_resp(sock, 200, ct, body, &format!("{cache}{csp}")).await
+    write_resp(sock, 200, ct, body, &format!("{cache}{tag}{csp}")).await
 }
 
 /// Write tools sign with the node's identity: only the local operator (or a bearer
