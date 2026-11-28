@@ -39,6 +39,9 @@ pub const DEFAULT_GATEWAYS: &[&str] = &[
     "https://ipfs.io",
     "https://dweb.link",
 ];
+/// Seconds to wait before each attempt at fetching a file a post links to.
+const LINKED_RETRIES: &[u64] = &[0, 3, 10, 30, 90];
+
 pub const DEFAULT_CACHE: u64 = 4 << 30;
 
 #[derive(Debug, Clone)]
@@ -528,21 +531,32 @@ impl Ipfs {
         let Ok((root, _)) = split(&cid) else {
             return;
         };
-        if self.files.has(&root) {
-            return;
-        }
-        match self.fetch(node, root, &[], self.cfg.max_file).await {
-            Ok((target, size, found)) => {
-                let blocks: Vec<_> = found.into_iter().collect();
-                match self.files.put(&target, size, &blocks, Hold::Cached) {
-                    Ok(()) => {
-                        tracing::debug!(%cid, bytes = size, "kept a file a post links to");
-                        node.announce_anchors();
-                    }
-                    Err(e) => tracing::debug!(%cid, error = %e, "could not keep a linked file"),
-                }
+        // A post spreads faster than its file: nodes a hop or more from the author
+        // ask before their neighbours have a copy. Try again a little later, then
+        // later still; by then the nodes in between hold it.
+        let mut last = String::new();
+        for wait in LINKED_RETRIES {
+            tokio::time::sleep(Duration::from_secs(*wait)).await;
+            if self.files.has(&root) {
+                return;
             }
-            Err(e) => tracing::debug!(%cid, error = %e, "could not fetch a linked file"),
+            match self.fetch(node, root, &[], self.cfg.max_file).await {
+                Ok(got) => return self.keep_linked(node, &cid, got),
+                Err(e) => last = e,
+            }
+        }
+        tracing::debug!(%cid, error = %last, "could not fetch a linked file");
+    }
+
+    fn keep_linked(&self, node: &Arc<Node>, cid: &str, got: (Cid, u64, HashMap<Cid, Vec<u8>>)) {
+        let (target, size, found) = got;
+        let blocks: Vec<_> = found.into_iter().collect();
+        match self.files.put(&target, size, &blocks, Hold::Cached) {
+            Ok(()) => {
+                tracing::debug!(%cid, bytes = size, "kept a file a post links to");
+                node.announce_anchors();
+            }
+            Err(e) => tracing::debug!(%cid, error = %e, "could not keep a linked file"),
         }
     }
 

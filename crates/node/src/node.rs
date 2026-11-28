@@ -925,8 +925,10 @@ pub fn spawn_background(node: Arc<Node>) {
             tick.tick().await;
             i += 1;
             n.store.lock().flush();
-            if i.is_multiple_of(12) {
-                n.save_vectors();
+            // over the cap: evict now (a burst must not wait a minute); the age
+            // limit and the rest of the upkeep run every minute
+            let over = n.store.lock().len() > n.cfg.max_events;
+            if over || i.is_multiple_of(12) {
                 let evicted = {
                     let rank = n.ranking();
                     let r = crate::store::Retention {
@@ -940,6 +942,9 @@ pub fn spawn_background(node: Arc<Node>) {
                     *n.model_cache.lock() = None;
                     tracing::info!(evicted, cached = n.store.lock().len(), "evicted events");
                 }
+            }
+            if i.is_multiple_of(12) {
+                n.save_vectors();
                 let cut = now().saturating_sub(1200);
                 n.seen.lock().retain(|_, t| *t > cut);
                 n.searches.lock().retain(|_, t| *t + 120 > now());

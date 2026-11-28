@@ -263,15 +263,39 @@ pub fn parse_resp(buf: &[u8]) -> Resp {
         .unwrap()
         .parse()
         .unwrap();
-    let headers = lines
+    let headers: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
+    let mut body = buf[split + 4..].to_vec();
+    let chunked = headers.iter().any(|(k, v): &(String, String)| {
+        k.eq_ignore_ascii_case("transfer-encoding") && v.eq_ignore_ascii_case("chunked")
+    });
+    if chunked {
+        body = dechunk(&body);
+    }
     Resp {
         status,
         headers,
-        body: buf[split + 4..].to_vec(),
+        body,
     }
+}
+
+/// The body of a `Transfer-Encoding: chunked` response.
+fn dechunk(mut b: &[u8]) -> Vec<u8> {
+    let mut out = vec![];
+    while let Some(eol) = b.windows(2).position(|w| w == b"\r\n") {
+        let size = std::str::from_utf8(&b[..eol])
+            .ok()
+            .and_then(|s| usize::from_str_radix(s.split(';').next()?.trim(), 16).ok())
+            .expect("chunk size");
+        if size == 0 {
+            break;
+        }
+        out.extend_from_slice(&b[eol + 2..eol + 2 + size]);
+        b = &b[eol + 2 + size + 2..];
+    }
+    out
 }
 
 /// Poll `f` every 25 ms until true or timeout.
@@ -361,4 +385,12 @@ pub fn tags(v: &[&[&str]]) -> Vec<Vec<String>> {
     v.iter()
         .map(|t| t.iter().map(|s| s.to_string()).collect())
         .collect()
+}
+
+impl TestNode {
+    /// Stop serving and hand back the data directory (kept on disk), to start
+    /// the node again from it.
+    pub fn shut_down(mut self) -> TempDir {
+        std::mem::replace(&mut self.dir, TempDir(PathBuf::new()))
+    }
 }

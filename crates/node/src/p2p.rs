@@ -863,6 +863,17 @@ async fn run(
                     let _ = swarm.behaviour_mut().kad.bootstrap();
                 }
                 n.remember_peers(book.iter().filter(|(_, e)| e.fails < 8).map(|(a, _)| a.to_string()).collect());
+                // anti-entropy: every 20 s reconcile with one peer, taking turns, so
+                // what a peer fetched by catching up (old news to gossip) still reaches
+                // everyone, e.g. both sides' history after a split network heals
+                if ticks % 4 == 3 {
+                    let mut peers: Vec<PeerId> = p2p.state.lock().peers.keys().copied().collect();
+                    peers.sort();
+                    if let Some(peer) = peers.get((ticks / 4) as usize % peers.len().max(1)).copied() {
+                        let (n, p) = (n.clone(), p2p.clone());
+                        tokio::spawn(async move { catch_up(&n, &p, peer).await });
+                    }
+                }
                 // every minute (and soon after start): announce the anchors we hold posts under
                 if ticks % 12 == 1 {
                     let (n, p) = (n.clone(), p2p.clone());
