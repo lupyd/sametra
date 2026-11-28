@@ -204,9 +204,12 @@ pub struct Node {
     /// Present when the node serves TLS (`tls_cert` + `tls_key`).
     #[cfg(feature = "tls")]
     pub tls: Option<sametra_transport::tls::TlsAcceptor>,
-    /// The IPFS daemon (Kubo) this node uses, if configured.
+    /// Files on IPFS (see `crate::ipfs`), unless turned off.
     #[cfg(feature = "ipfs")]
     pub ipfs: std::sync::OnceLock<Arc<crate::ipfs::Ipfs>>,
+    /// this node, for background work started from `&self`
+    #[cfg(feature = "ipfs")]
+    me: std::sync::OnceLock<std::sync::Weak<Node>>,
 }
 
 /// (provider, capability id) -> (reputation, raters)
@@ -311,7 +314,11 @@ impl Node {
             tls,
             #[cfg(feature = "ipfs")]
             ipfs: std::sync::OnceLock::new(),
+            #[cfg(feature = "ipfs")]
+            me: std::sync::OnceLock::new(),
         });
+        #[cfg(feature = "ipfs")]
+        let _ = node.me.set(Arc::downgrade(&node));
         node.save_state();
         Ok(node)
     }
@@ -415,18 +422,6 @@ impl Node {
                     return Err("invalid: stale heartbeat".into());
                 }
                 self.store.lock().touch(e.pubkey, e.created_at);
-                #[cfg(feature = "ipfs")]
-                if e.pubkey != self.keys.pubkey
-                    && let Some(ipfs) = self.ipfs.get()
-                    && let Some(tag) = e
-                        .tags
-                        .iter()
-                        .find(|t| t.first().is_some_and(|n| n == "ipfs"))
-                    && let Ok(rt) = tokio::runtime::Handle::try_current()
-                {
-                    let (ipfs, tag) = (ipfs.clone(), tag.clone());
-                    rt.spawn(async move { ipfs.learn(&tag).await });
-                }
             }
             if origin != ORIGIN_SYNC && origin != ORIGIN_P2P {
                 self.gossip(&e, None);
@@ -465,11 +460,12 @@ impl Node {
                 #[cfg(feature = "ipfs")]
                 if e.kind == K_POST
                     && let Some(ipfs) = self.ipfs.get()
+                    && let Some(me) = self.me.get().and_then(std::sync::Weak::upgrade)
                     && let Ok(rt) = tokio::runtime::Handle::try_current()
                 {
                     for cid in crate::files::linked_cids(e.text()) {
-                        let ipfs = ipfs.clone();
-                        rt.spawn(async move { ipfs.cache(cid).await });
+                        let (ipfs, me) = (ipfs.clone(), me.clone());
+                        rt.spawn(async move { ipfs.cache(&me, cid).await });
                     }
                 }
                 // spread it, unless it came back from a lookup (old news to the
@@ -687,11 +683,7 @@ impl Node {
         if getrandom::getrandom(&mut nonce).is_err() {
             nonce = crate::p2p::nanos().to_le_bytes();
         }
-        #[cfg_attr(not(feature = "ipfs"), allow(unused_mut))]
-        let mut tags = vec![vec!["nonce".to_string(), hex::encode(nonce)]];
-        // our IPFS daemon, so Sametra nodes connect theirs and swap files directly
-        #[cfg(feature = "ipfs")]
-        tags.extend(self.ipfs.get().and_then(|i| i.heartbeat_tag()));
+        let tags = vec![vec!["nonce".to_string(), hex::encode(nonce)]];
         self.keys.sign(K_HEARTBEAT, tags, String::new())
     }
     pub fn heartbeat(&self) {

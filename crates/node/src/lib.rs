@@ -8,6 +8,8 @@ pub use sametra_proto::{b64, event, pb};
 pub use sametra_transport as transport;
 
 pub mod api;
+#[cfg(feature = "ipfs")]
+pub mod blocks;
 pub mod body;
 pub mod disk;
 pub mod embed;

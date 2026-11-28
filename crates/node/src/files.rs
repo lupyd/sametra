@@ -1,6 +1,6 @@
 //! Files: links to IPFS content in posts, and NIP-94 file metadata events
 //! (kind 1063) that tie each file to the identity that added it. Always built;
-//! talking to an IPFS daemon is `crate::ipfs` (feature `ipfs`).
+//! the file cache and IPFS are `crate::ipfs` (feature `ipfs`).
 
 use crate::event::{Event, K_FILE};
 

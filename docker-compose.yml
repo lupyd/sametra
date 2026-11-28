@@ -1,13 +1,20 @@
-# The full setup: a Sametra node and the Kubo IPFS daemon it keeps files in.
+# A Sametra node. It puts files on IPFS itself (content addressing, a file cache,
+# a gateway at /ipfs/), with no IPFS node needed.
 #
-#   docker compose up -d            # build and start both
+#   docker compose up -d            # build and start it
 #   open http://127.0.0.1:42424
 #   docker compose exec sametra sametra call info
 #
 # To join a network, add peers to the node's command, e.g.
 #   command: ["run", "--listen", "0.0.0.0:42424", "--peer", "node.example:42424"]
-# and for a public node also "--public", "your.host:42424" and IPFS_ANNOUNCE below.
+# and for a public node also "--public", "your.host:42424".
 # Nodes talk to each other over libp2p (QUIC) on UDP 42424, published below.
+#
+# Optional: your own IPFS node, so files you add are uploaded to IPFS and stay
+# there (pinned) independently of this node's cache:
+#   docker compose --profile kubo up -d
+# then uncomment SAMETRA_IPFS_UPLOAD below. A pinning service with Kubo's RPC
+# API works the same way: put its URL there and its token in SAMETRA_IPFS_UPLOAD_AUTH.
 #
 # Optional: embeddings, so standing carries across posts on close subjects.
 #   docker compose --profile embed up -d
@@ -16,34 +23,27 @@
 
 services:
   kubo:
+    profiles: [kubo]
     image: ipfs/kubo:v0.43.1
     restart: unless-stopped
     environment:
-      # IPFS_ANNOUNCE: 203.0.113.7     # this host's public IP, for other nodes to dial
+      # IPFS_ANNOUNCE: 203.0.113.7     # this host's public IP, for other IPFS nodes to dial
       SAMETRA_IPFS_STORAGE: 20GB
     volumes:
       - kubo:/data/ipfs
       - ./docker/kubo-init.sh:/container-init.d/010-sametra.sh:ro
     ports:
-      # libp2p: Bitswap with other nodes and the public IPFS network.
+      # libp2p: Bitswap with the public IPFS network.
       # The RPC API (5001) is deliberately not published.
       - "4001:4001/tcp"
       - "4001:4001/udp"
-    healthcheck:
-      test: ["CMD", "ipfs", "id"]
-      interval: 15s
-      timeout: 5s
-      start_period: 20s
 
   sametra:
     build: .
     image: sametra:latest
     restart: unless-stopped
-    depends_on:
-      kubo:
-        condition: service_healthy
     environment:
-      SAMETRA_IPFS_API: http://kubo:5001
+      # SAMETRA_IPFS_UPLOAD: http://kubo:5001     # with --profile kubo
       SAMETRA_LOG: info
       # requests from this host reach the container from the network's gateway:
       # treat it like localhost, so the web app can post (Host/Origin checks still apply)

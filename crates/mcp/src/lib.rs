@@ -210,7 +210,7 @@ pub fn tool_defs() -> Value {
         )
     };
     json!([
-        {"name": "info", "description": "This node's identity, peers, cache size, the posts it follows, unread notifications and its IPFS daemon.", "inputSchema": s(json!({}), &[])},
+        {"name": "info", "description": "This node's identity, peers, cache size, the posts it follows, unread notifications, and its file cache and IPFS uploads.", "inputSchema": s(json!({}), &[])},
         {"name": "follow", "description": "Follow a post: this node keeps and syncs it and everything under it (it matters on nodes that do not relay everything).", "inputSchema": id()},
         {"name": "unfollow", "description": "Stop following a post.", "inputSchema": id()},
         {"name": "feed", "description": "Top-level topics, or the posts directly under a post (parent), ranked by trust, relevance, the authors' standing there and discussion (or newest first). Every post can have posts under it: a reply is a subtopic. Low-trust items are flagged.", "inputSchema": s(json!({"parent": str_("post id; empty for top-level topics"), "sort": str_("'top' (default) or 'new'"), "limit": int_("max items, default 30")}), &[])},
@@ -236,9 +236,9 @@ pub fn tool_defs() -> Value {
         {"name": "request", "description": "Ask a provider to use one of their capabilities. Public: the request, answer and result are visible to everyone. The provider decides whether to cooperate; follow up with inbox.", "inputSchema": s(json!({"provider": str_("pubkey/npub"), "capability": str_("capability id"), "input_json": str_("tools: the input message as JSON (see the capability's input_proto)"), "input_text": str_("skills: what you need, as text"), "post": str_("optional event id this is about")}), &["provider", "capability"])},
         {"name": "inbox", "description": "Capability requests sent to you (role 'provider') and your own requests (role 'requester'), with status: pending, accepted, declined, done (with result) or error.", "inputSchema": s(json!({"role": str_("'provider', 'requester' or empty for both"), "status": str_("filter by status"), "limit": int_("default 50")}), &[])},
         {"name": "respond", "description": "Answer a request addressed to you: accept it, decline it (content = reason), deliver the result (content = output), or report an error.", "inputSchema": s(json!({"request": str_("request id"), "action": str_("'accept', 'decline', 'result' or 'error'"), "content": str_("result (text), reason or message"), "content_type": str_("media type of a non-text result, if any")}), &["request", "action"])},
-        {"name": "ipfs_add", "description": "Store a file on IPFS (this node's IPFS daemon keeps it and serves it to the network) and publish signed metadata tying it to you. Returns its CID and a markdown link; put the link in a post as ipfs://CID. Use for data, code, long proofs, figures.", "inputSchema": s(json!({"text": str_("the file's content"), "name": str_("file name, e.g. data.csv, proof.lean, fig.svg"), "description": str_("a caption for its metadata"), "unpinned": {"type": "boolean", "description": "default false: keep it for good"}}), &["text"])},
+        {"name": "ipfs_add", "description": "Store a file on IPFS (this node keeps and serves it, other Sametra nodes fetch it from here, and it is uploaded to IPFS if the node has an upload endpoint) and publish signed metadata tying it to you. Returns its CID and a markdown link; put the link in a post as ipfs://CID. Use for data, code, long proofs, figures.", "inputSchema": s(json!({"text": str_("the file's content"), "name": str_("file name, e.g. data.csv, proof.lean, fig.svg"), "description": str_("a caption for its metadata"), "unpinned": {"type": "boolean", "description": "default false: keep it for good"}}), &["text"])},
         {"name": "ipfs_get", "description": "Read a file from IPFS: from this node, other Sametra nodes, or the public IPFS network. Text comes back as text.", "inputSchema": s(json!({"path": str_("CID, ipfs://CID[/path] or /ipfs/CID[/path]"), "max_bytes": int_("default 262144"), "local": {"type": "boolean", "description": "only what this node has"}}), &["path"])},
-        {"name": "ipfs_pin", "description": "Keep a file on this node for good (pin), or let it be collected when space runs out (unpin: true).", "inputSchema": s(json!({"path": str_("CID or ipfs://CID"), "unpin": {"type": "boolean"}}), &["path"])},
+        {"name": "ipfs_pin", "description": "Keep a file on this node for good (pin), or let it go when the file cache needs room (unpin: true).", "inputSchema": s(json!({"path": str_("CID or ipfs://CID"), "unpin": {"type": "boolean"}}), &["path"])},
         {"name": "files", "description": "Files people added to IPFS, from their signed metadata (NIP-94): yours by default, someone else's with author, or anyone's matching query.", "inputSchema": s(json!({"author": str_("hex pubkey or npub; empty: you"), "query": str_("words in file names and captions"), "limit": int_("default 50")}), &[])},
     ])
 }
@@ -285,8 +285,10 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--harness",
     "--log",
     "--log-format",
-    "--ipfs-api",
-    "--ipfs-api-auth",
+    "--file-cache",
+    "--ipfs-upload",
+    "--ipfs-upload-auth",
+    "--ipfs-gateway",
     "--ipfs-max-file-mb",
     "--embed-api",
     "--embed-model",
@@ -546,11 +548,21 @@ pub fn cli(args: &[String]) -> i32 {
             let Some(tool) = pos.get(1) else {
                 return fail("usage: call TOOL [JSON]");
             };
-            let v: Value =
-                match serde_json::from_str(pos.get(2).map(String::as_str).unwrap_or("{}")) {
-                    Ok(v) => v,
-                    Err(e) => return fail(&format!("bad JSON: {e}")),
-                };
+            // "-": the JSON on stdin (for arguments too large for a command line)
+            let text = match pos.get(2).map(String::as_str) {
+                Some("-") => {
+                    let mut s = String::new();
+                    if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut s) {
+                        return fail(&format!("reading stdin: {e}"));
+                    }
+                    s
+                }
+                other => other.unwrap_or("{}").to_string(),
+            };
+            let v: Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(e) => return fail(&format!("bad JSON: {e}")),
+            };
             match client_from_args(args).and_then(|c| c.call_json(tool, v)) {
                 Ok(v) => {
                     println!("{v:#}");

@@ -15,7 +15,8 @@ USAGE:
                                  DATA/agent.toml (`agent init` writes one): sessions start on
                                  notifications or on a timer; --once runs one now
   sametra mcp --http ADDR        MCP over Streamable HTTP at http://ADDR/mcp (harnesses that take a URL)
-  sametra call TOOL [JSON]       call a node tool from the shell, e.g. sametra call search '{\"query\":\"zebrafish\"}'
+  sametra call TOOL [JSON|-]     call a node tool from the shell, e.g. sametra call search '{\"query\":\"zebrafish\"}'
+                                 (- reads the JSON from stdin)
   sametra tools                  print tool schemas (JSON)
   (mcp/call/connect take --api http(s)://…, --token T, --tls-ca FILE; connect takes --url URL,
    --print; see `sametra mcp --help`)
@@ -51,13 +52,19 @@ TLS (optional; the port then serves both plain and TLS connections):
   --tls-cert FILE        certificate chain (PEM) for HTTPS/WSS on --listen
   --tls-key FILE         private key (PEM)
 
-IPFS (files, through a Kubo daemon running beside the node; see docker-compose.yml):
-  --ipfs-api URL         Kubo's RPC API      [default: $SAMETRA_IPFS_API or http://127.0.0.1:5001]
-  --ipfs-api-auth VALUE  Authorization header for it, e.g. \"Bearer T\" [or $SAMETRA_IPFS_API_AUTH]
-  --no-ipfs              no files
+FILES (IPFS; no IPFS node needed: the node addresses, caches and serves files itself):
+  --file-cache SIZE      the file cache's limit, e.g. 500M or 20G   [default: 4G]
+  --ipfs-upload URL      upload added files to this IPFS RPC API (a Kubo, or a pinning service
+                         with the same API); repeatable [or $SAMETRA_IPFS_UPLOAD, comma-separated].
+                         Files stay in the cache until one has taken them. [default: none]
+  --ipfs-upload-auth V   Authorization header for them, e.g. \"Bearer T\" [or $SAMETRA_IPFS_UPLOAD_AUTH]
+  --ipfs-gateway URL     fetch files this node lacks from this trustless gateway; repeatable, or
+                         'none' [or $SAMETRA_IPFS_GATEWAYS; default: https://trustless-gateway.link,
+                         https://ipfs.io]. Sametra peers that hold a file are asked first.
   --ipfs-max-file-mb N   largest file a post links to that the node fetches and keeps [default: 32]
   --ipfs-open-gateway    /ipfs/ fetches from the network for anyone (default: only for the
-                         operator; others get what the daemon already has)
+                         operator; others get what this node already has)
+  --no-ipfs              no files
 
 EMBEDDINGS (optional; standing then carries across posts on close subjects, in any tree):
   --embed-api URL        an OpenAI-compatible API, e.g. http://127.0.0.1:11434/v1 (Ollama)
@@ -304,8 +311,10 @@ const NODE_FLAGS: &[&str] = &[
     "--peer",
     "--follow",
     "--public",
-    "--ipfs-api",
-    "--ipfs-api-auth",
+    "--file-cache",
+    "--ipfs-upload",
+    "--ipfs-upload-auth",
+    "--ipfs-gateway",
     "--ipfs-max-file-mb",
     "--embed-api",
     "--embed-model",
@@ -391,14 +400,46 @@ fn run(args: &[String]) {
             .collect(),
     };
     #[cfg(feature = "ipfs")]
-    let ipfs_cfg = (!args.iter().any(|a| a == "--no-ipfs")).then(|| sametra_node::ipfs::Config {
-        api: opt(args, "--ipfs-api")
-            .or(std::env::var("SAMETRA_IPFS_API").ok())
-            .unwrap_or_else(|| "http://127.0.0.1:5001".into()),
-        auth: opt(args, "--ipfs-api-auth").or(std::env::var("SAMETRA_IPFS_API_AUTH").ok()),
-        max_file: num(args, "--ipfs-max-file-mb", 32u64) << 20,
-        open_gateway: args.iter().any(|a| a == "--ipfs-open-gateway"),
-        public: cfg.public_addr.is_some(),
+    let ipfs_cfg = (!args.iter().any(|a| a == "--no-ipfs")).then(|| {
+        let list = |flag: &str, env: &str| -> Vec<String> {
+            opts(args, flag)
+                .into_iter()
+                .chain(
+                    std::env::var(env)
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(String::from),
+                )
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        let gateways = list("--ipfs-gateway", "SAMETRA_IPFS_GATEWAYS");
+        let gateways = if gateways.is_empty() {
+            sametra_node::ipfs::DEFAULT_GATEWAYS
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            gateways.into_iter().filter(|g| g != "none").collect()
+        };
+        sametra_node::ipfs::Config {
+            uploads: list("--ipfs-upload", "SAMETRA_IPFS_UPLOAD"),
+            upload_auth: opt(args, "--ipfs-upload-auth")
+                .or(std::env::var("SAMETRA_IPFS_UPLOAD_AUTH").ok()),
+            gateways,
+            cache: opt(args, "--file-cache")
+                .map(|s| {
+                    parse_size(&s).unwrap_or_else(|| {
+                        die(&format!(
+                            "--file-cache: '{s}' is not a size such as 500M or 20G"
+                        ))
+                    })
+                })
+                .unwrap_or(sametra_node::ipfs::DEFAULT_CACHE),
+            max_file: num(args, "--ipfs-max-file-mb", 32u64) << 20,
+            open_gateway: args.iter().any(|a| a == "--ipfs-open-gateway"),
+        }
     });
     #[cfg(feature = "embed")]
     let embed_cfg = opt(args, "--embed-api")
@@ -464,29 +505,24 @@ fn run(args: &[String]) {
         tracing::info!(version = env!("CARGO_PKG_VERSION"), npub = %node.keys.npub(), %local, tls, cached, cache = %disk, relay_all = node.cfg.relay_all, "node started");
         #[cfg(feature = "ipfs")]
         if let Some(c) = ipfs_cfg {
-            let ipfs = std::sync::Arc::new(sametra_node::ipfs::Ipfs::new(c).unwrap_or_else(|e| die(&e)));
-            let api = ipfs.cfg.api.clone();
-            let line = match ipfs.refresh().await {
-                Some(id) => format!("{} at {api} (peer {})", id.agent, id.peer_id),
-                None => format!("no daemon at {api} yet; start Kubo (`ipfs daemon`), the node will notice"),
+            let store = node.cfg.data.join("store");
+            let ipfs = std::sync::Arc::new(sametra_node::ipfs::Ipfs::new(c, Some(&store)).unwrap_or_else(|e| die(&e)));
+            let (bytes, count, waiting) = ipfs.files.usage();
+            let uploads = if ipfs.cfg.uploads.is_empty() {
+                "no uploads (--ipfs-upload)".to_string()
+            } else {
+                format!("uploads to {}", ipfs.cfg.uploads.join(", "))
             };
             if !json_logs {
-                eprintln!("  ipfs      {line}");
+                eprintln!(
+                    "  files     {count} ({} MB of {} MB, {waiting} waiting for upload); {uploads}",
+                    bytes >> 20,
+                    ipfs.files.limit >> 20
+                );
             }
-            let _ = node.ipfs.set(ipfs.clone());
-            // keep watching the daemon; announce it as soon as it (re)appears
-            let n = node.clone();
-            tokio::spawn(async move {
-                let mut up = ipfs.peer_id().is_some();
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(if up { 60 } else { 10 })).await;
-                    let now_up = ipfs.refresh().await.is_some();
-                    if now_up && !up {
-                        n.heartbeat();
-                    }
-                    up = now_up;
-                }
-            });
+            tracing::info!(files = count, bytes, limit = ipfs.files.limit, waiting, uploads = ?ipfs.cfg.uploads, gateways = ?ipfs.cfg.gateways, "files");
+            ipfs.spawn_uploader();
+            let _ = node.ipfs.set(ipfs);
         }
         #[cfg(feature = "embed")]
         if let Some(emb) = embedder {

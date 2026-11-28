@@ -350,19 +350,17 @@ async fn ipfs_info(node: &Arc<Node>) -> InfoResponse {
     let Some(i) = node.ipfs.get() else {
         return InfoResponse::default();
     };
-    let id = i.identity.lock().clone();
-    match id {
-        Some(id) => InfoResponse {
-            ipfs_peer: id.peer_id,
-            ipfs_addrs: id.addrs,
-            ipfs_peers: i.connected().await as u32,
-            ipfs_api: i.cfg.api.clone(),
-            ..Default::default()
-        },
-        None => InfoResponse {
-            ipfs_api: i.cfg.api.clone(),
-            ..Default::default()
-        },
+    let (bytes, count, waiting) = i.files.usage();
+    InfoResponse {
+        ipfs_uploads: i.cfg.uploads.clone(),
+        ipfs_gateways: i.cfg.gateways.clone(),
+        files_bytes: bytes,
+        files_limit: i.files.limit,
+        files_count: count,
+        // without upload endpoints nothing waits: files simply stay here
+        files_waiting: if i.cfg.uploads.is_empty() { 0 } else { waiting },
+        upload_error: i.upload_error.lock().clone().unwrap_or_default(),
+        ..Default::default()
     }
 }
 #[cfg(not(feature = "ipfs"))]
@@ -370,14 +368,14 @@ async fn ipfs_info(_: &Arc<Node>) -> InfoResponse {
     InfoResponse::default()
 }
 
-// ---- files (IPFS through Kubo; NIP-94 metadata) --------------------------------
+// ---- files (IPFS, see crate::ipfs; NIP-94 metadata) -----------------------------
 
 #[cfg(feature = "ipfs")]
 fn ipfs_node(node: &Arc<Node>) -> R<Arc<crate::ipfs::Ipfs>> {
     node.ipfs
         .get()
         .cloned()
-        .ok_or_else(|| "IPFS is off on this node (started with --no-ipfs)".into())
+        .ok_or_else(|| "files are off on this node (started with --no-ipfs)".into())
 }
 
 #[cfg(feature = "ipfs")]
@@ -402,7 +400,8 @@ async fn ipfs_add(node: &Arc<Node>, r: IpfsAddRequest) -> R<IpfsAddResponse> {
         .collect();
     let media_type = crate::files::content_type(&name, &data[..data.len().min(512)]).to_string();
     let sha = hex::encode(sha2::Sha256::digest(&data));
-    let cid = ipfs.add(data, &name, !r.unpinned).await?;
+    let cid = ipfs.add(&data, !r.unpinned)?.to_string();
+    node.announce_anchors();
     // the file's metadata, signed: it is yours, findable, and anyone can check the bytes
     let fallback = node
         .cfg
@@ -443,10 +442,10 @@ async fn ipfs_get(node: &Arc<Node>, r: IpfsGetRequest) -> R<IpfsGetResponse> {
     } else {
         (r.max_bytes as usize).min(16 << 20)
     };
-    let (cid, path) = crate::files::parse_path(&r.path)?;
-    let (data, truncated) = ipfs
-        .cat(&path, max, r.local, Duration::from_secs(60))
-        .await?;
+    let (root, path) = crate::files::parse_path(&r.path)?;
+    let (cid, data, truncated) = ipfs.cat(node, &path, max, r.local).await?;
+    let pinned = ipfs.is_pinned(&cid);
+    let cid = root;
     // a name from the path, else from the file's metadata
     let name = path
         .rsplit('/')
@@ -477,17 +476,18 @@ async fn ipfs_get(node: &Arc<Node>, r: IpfsGetRequest) -> R<IpfsGetResponse> {
         text,
         data,
         truncated,
-        pinned: ipfs.is_pinned(&cid).await,
+        pinned,
         cid,
     })
 }
 
 #[cfg(feature = "ipfs")]
 async fn ipfs_pin(node: &Arc<Node>, r: IpfsPinRequest) -> R<Ack> {
-    let cid = ipfs_node(node)?.pin(&r.path, !r.unpin).await?;
+    let cid = ipfs_node(node)?.pin(node, &r.path, !r.unpin).await?;
+    node.announce_anchors();
     Ok(Ack {
         ok: true,
-        cid,
+        cid: cid.to_string(),
         ..Default::default()
     })
 }
@@ -1575,10 +1575,10 @@ async fn pin_impl(node: &Arc<Node>, r: IdRequest, on: bool) -> R<Ack> {
             .flat_map(|t| crate::files::linked_cids(t))
             .collect();
         if !cids.is_empty() {
-            let ipfs = ipfs.clone();
+            let (ipfs, node) = (ipfs.clone(), node.clone());
             tokio::spawn(async move {
                 for cid in cids {
-                    if let Err(e) = ipfs.pin(&cid, on).await {
+                    if let Err(e) = ipfs.pin(&node, &cid, on).await {
                         tracing::debug!(%cid, error = %e, "pinning a linked file failed");
                     }
                 }

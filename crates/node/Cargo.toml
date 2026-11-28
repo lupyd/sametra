@@ -11,8 +11,10 @@ default = ["tls", "mcp-http", "ipfs", "embed", "disk"]
 tls = ["sametra-transport/tls", "sametra-mcp/tls"]
 # `sametra mcp --http`: MCP over Streamable HTTP for harnesses that connect by URL
 mcp-http = ["sametra-mcp/http"]
-# files on IPFS through a Kubo daemon (its RPC API): /ipfs/CID, uploads, peering
-ipfs = ["dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+# files on IPFS without running an IPFS node: content addressing (UnixFS), a file
+# cache, a trustless gateway at /ipfs/, fetching from peers and public gateways,
+# uploads to IPFS RPC endpoints (a Kubo or a pinning service)
+ipfs = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:hyper-rustls", "dep:rusqlite", "dep:rust-unixfs", "dep:ipld-core", "dep:rustls"]
 # contextual standing from text embeddings, through an OpenAI-compatible /v1/embeddings service
 embed = ["dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 # the on-disk event cache (SQLite, bundled); without it a node keeps everything in memory
@@ -35,6 +37,10 @@ sha2.workspace = true
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"], optional = true }
 http-body-util = { version = "0.1.5", optional = true }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"], optional = true }
+rust-unixfs = { version = "0.6.0", default-features = false, optional = true }
+ipld-core = { version = "0.4.3", optional = true }
+rustls = { workspace = true, optional = true }
 prost = "0.14"
 negentropy = "0.5.3"
 tantivy = { version = "0.27.0", default-features = false, features = ["stopwords", "stemmer", "lz4-compression"] }

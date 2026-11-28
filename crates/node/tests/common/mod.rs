@@ -2,7 +2,7 @@
 //! protobuf API calls, and polling helpers.
 #![allow(dead_code)]
 
-pub mod kubo;
+pub mod upload;
 
 use quick_protobuf::{MessageRead, MessageWrite};
 use sametra_node::event::{Event, Id, K_POST, Keys, ancestry_tags};

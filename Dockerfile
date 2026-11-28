@@ -1,5 +1,5 @@
 # Sametra node: the web app is built first and embedded into the binary.
-# `docker compose up` runs it next to a Kubo IPFS daemon (see docker-compose.yml).
+# `docker compose up` runs it (see docker-compose.yml).
 
 # ---- web app (Astro + Preact) -------------------------------------------------
 FROM node:26-bookworm-slim AS web

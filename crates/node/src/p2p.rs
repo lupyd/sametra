@@ -56,6 +56,16 @@ pub fn anchor_key(anchor: &Id) -> H32 {
     H32(sha2::Sha256::digest([b"sametra/anchor/1\0".as_slice(), &anchor.0].concat()).into())
 }
 
+/// The DHT key under which nodes announce that they hold a file (an IPFS CID).
+#[cfg(feature = "ipfs")]
+pub fn file_key(cid: &ipld_core::cid::Cid) -> H32 {
+    use sha2::Digest;
+    H32(sha2::Sha256::digest([b"sametra/file/1\0".as_slice(), &cid.to_bytes()].concat()).into())
+}
+/// At most this many files announced (the most recently used).
+#[cfg(feature = "ipfs")]
+const MAX_FILES_PROVIDED: usize = 500;
+
 /// Negentropy works on 32-byte ids: an event id, zero-padded.
 fn neg_id(id: &Id) -> negentropy::Id {
     let mut b = [0u8; 32];
@@ -908,6 +918,16 @@ fn neg_storage(
 
 /// Answer a peer's request from our store; forward searches that may travel on.
 async fn answer(node: &Arc<Node>, peer: PeerId, r: pb::PeerRequest) -> pb::PeerResponse {
+    if !r.file.is_empty() {
+        #[cfg(feature = "ipfs")]
+        if let Some(ipfs) = node.ipfs.get() {
+            return ipfs.answer(&r.file, r.skip);
+        }
+        return pb::PeerResponse {
+            error: "no files on this node".into(),
+            ..Default::default()
+        };
+    }
     let filters: Vec<Filter> = r.filters.iter().take(16).map(Filter::from_pb).collect();
     if !r.negentropy.is_empty() {
         // one reconciliation round: answer with the next message, no events
@@ -1363,6 +1383,11 @@ impl Node {
         let mut out: BTreeSet<H32> = anchors.iter().map(anchor_key).collect();
         out.extend(words.iter().map(|w| crate::index::term_key(w)));
         out.extend(semantic);
+        // the files this node holds, so others fetch them from here
+        #[cfg(feature = "ipfs")]
+        if let Some(ipfs) = self.ipfs.get() {
+            out.extend(ipfs.files.recent(MAX_FILES_PROVIDED).iter().map(file_key));
+        }
         out
     }
 
