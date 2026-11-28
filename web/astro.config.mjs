@@ -6,12 +6,9 @@ import { writeFile } from 'node:fs/promises';
 // Static SPA: one page, one Preact island, client-side routing.
 // The node serves dist/ (embedded in its binary) with an index.html fallback.
 const SITE = !!process.env.SAMETRA_SITE;
-// The website's public address (e.g. https://sametra.example): sitemap URLs and
-// canonical links are absolute, so they need it. Only the website build uses it.
-const SITE_URL = SITE ? process.env.SAMETRA_SITE_URL : undefined;
-if (SITE && !SITE_URL) {
-  console.warn('[sametra] SAMETRA_SITE_URL is not set: building the website without a sitemap or canonical links');
-}
+// The website's public address: sitemap URLs and canonical links are absolute.
+// Only the website build uses it.
+const SITE_URL = SITE ? process.env.SAMETRA_SITE_URL || 'https://sametra.lupyd.com' : undefined;
 
 // Cache rules for static hosts that read a `_headers` file (Cloudflare Pages,
 // Netlify, and others; see the README for nginx and Caddy). Everything under
