@@ -50,9 +50,30 @@ fn per_sec(n: usize, d: Duration) -> String {
 }
 
 const WORDS: &[&str] = &[
-    "protein", "folding", "cohort", "trial", "lattice", "quantum", "graph", "proof",
-    "enzyme", "climate", "model", "sensor", "genome", "theorem", "dataset", "survey",
-    "neuron", "catalyst", "orbit", "isotope", "vaccine", "algorithm", "entropy", "fluid",
+    "protein",
+    "folding",
+    "cohort",
+    "trial",
+    "lattice",
+    "quantum",
+    "graph",
+    "proof",
+    "enzyme",
+    "climate",
+    "model",
+    "sensor",
+    "genome",
+    "theorem",
+    "dataset",
+    "survey",
+    "neuron",
+    "catalyst",
+    "orbit",
+    "isotope",
+    "vaccine",
+    "algorithm",
+    "entropy",
+    "fluid",
 ];
 
 fn text(i: usize, n: usize) -> String {
@@ -69,11 +90,7 @@ fn history(n: usize, authors: &[Keys]) -> Vec<Event> {
     for i in 0..n {
         let k = &authors[i % authors.len()];
         let e = if i % 4 == 0 || roots.is_empty() {
-            let e = k.sign(
-                K_POST,
-                tags(&[&["title", &text(i, 6)]]),
-                text(i + 1, 60),
-            );
+            let e = k.sign(K_POST, tags(&[&["title", &text(i, 6)]]), text(i + 1, 60));
             roots.push(e.clone());
             e
         } else {
@@ -128,7 +145,13 @@ fn crypto() {
 #[ignore = "benchmark"]
 async fn a_growing_cache() {
     let total = big();
-    let a = spawn(|c| c.max_events = total * 2).await;
+    let a = spawn(|c| {
+        c.max_events = total * 2;
+        if std::env::var("SAMETRA_LOAD_NO_DISK").is_ok() {
+            c.disk_cache = None;
+        }
+    })
+    .await;
     let rss0 = rss_mib();
     let t = Instant::now();
     let evs = history_par(total, 500);
@@ -177,7 +200,12 @@ async fn a_growing_cache() {
         }
     }
     let mut search = vec![];
-    for q in ["protein folding", "quantum lattice proof", "climate", "genome dataset survey"] {
+    for q in [
+        "protein folding",
+        "quantum lattice proof",
+        "climate",
+        "genome dataset survey",
+    ] {
         for _ in 0..5 {
             let t = Instant::now();
             let r: pb::Items = a
@@ -297,8 +325,7 @@ async fn http_under_concurrency() {
                                 let _: pb::InfoResponse = a.ok("info", &pb::Empty {}).await;
                             }
                             "feed" => {
-                                let _: pb::Items =
-                                    a.ok("feed", &pb::FeedRequest::default()).await;
+                                let _: pb::Items = a.ok("feed", &pb::FeedRequest::default()).await;
                             }
                             _ => {
                                 let _: pb::Ack = a
@@ -357,10 +384,7 @@ async fn gossip_and_sync_throughput() {
     let c = spawn(|_| {}).await;
     let t = Instant::now();
     c.connect(&a).await;
-    let ok = eventually(Duration::from_secs(300), || {
-        c.node.store.lock().len() >= n
-    })
-    .await;
+    let ok = eventually(Duration::from_secs(300), || c.node.store.lock().len() >= n).await;
     eprintln!(
         "sync: a newcomer reconciled {} of {n} events in {:?} ({})",
         c.node.store.lock().len(),

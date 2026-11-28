@@ -29,6 +29,19 @@ mod imp {
         limit: u64,
         bytes: u64,
         rows: u64,
+        /// writes in the open transaction (0: none open). Writes are batched: one
+        /// transaction per flush (every few seconds) or per BATCH writes, not one
+        /// per event. Reads on this connection see them before the commit.
+        pending: usize,
+    }
+
+    /// Writes per transaction, at most.
+    const BATCH: usize = 5000;
+
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            self.commit();
+        }
     }
 
     fn decode(b: &[u8]) -> Option<Event> {
@@ -94,6 +107,7 @@ mod imp {
                 limit,
                 bytes: bytes as u64,
                 rows: rows as u64,
+                pending: 0,
             })
         }
 
@@ -108,7 +122,29 @@ mod imp {
             self.rows
         }
 
+        /// Into the open transaction (opening one if needed).
+        fn write(&mut self) {
+            if self.pending == 0 && self.db.execute_batch("BEGIN").is_err() {
+                return;
+            }
+            self.pending += 1;
+            if self.pending >= BATCH {
+                self.commit();
+            }
+        }
+
+        /// Commit what is written so far.
+        pub fn commit(&mut self) {
+            if self.pending > 0 {
+                self.pending = 0;
+                if let Err(e) = self.db.execute_batch("COMMIT") {
+                    tracing::warn!(error = %e, "could not commit the disk cache");
+                }
+            }
+        }
+
         pub fn put(&mut self, e: &Event) {
+            self.write();
             let data = crate::pb::encode(&e.to_pb());
             let d = (e.is_replaceable() || e.is_param_replaceable()).then(|| e.d_tag().to_string());
             let r = self.db.prepare_cached(
@@ -160,6 +196,7 @@ mod imp {
 
         /// Forget an event entirely (replaced, deleted by its author, too old).
         pub fn delete(&mut self, id: &Id) {
+            self.write();
             let size: Option<i64> = self
                 .db
                 .prepare_cached("DELETE FROM events WHERE id = ?1 RETURNING length(data)")
@@ -196,6 +233,7 @@ mod imp {
 
         /// What it ranked when memory let go of it: eviction here starts from there.
         pub fn set_rank(&mut self, id: &Id, rank: f64) {
+            self.write();
             let _ = self
                 .db
                 .prepare_cached("UPDATE events SET rank = ?2 WHERE id = ?1")
@@ -332,6 +370,7 @@ mod imp {
                     break;
                 }
             }
+            self.commit();
             let _ = self.db.execute_batch("PRAGMA incremental_vacuum;");
             n
         }
@@ -398,6 +437,9 @@ mod imp {
             match *self {}
         }
         pub fn delete(&mut self, _: &Id) {
+            match *self {}
+        }
+        pub fn commit(&mut self) {
             match *self {}
         }
         pub fn replaceable(&self, _: &H32, _: u32, _: &str) -> Vec<(u64, Id)> {

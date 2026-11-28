@@ -316,8 +316,10 @@ async fn info(node: &Arc<Node>, _: Empty) -> R<InfoResponse> {
         },
         dial_error: net.dial_error,
         public_addr: node.cfg.public_addr.clone().unwrap_or_default(),
+        // recent mentions are in memory: counting them never reads the disk cache
         unread: addressed_to_me(
             &st,
+            true,
             &node.keys.pubkey,
             node.notifications_read
                 .load(std::sync::atomic::Ordering::Relaxed),
@@ -1303,9 +1305,23 @@ fn notification_reason(
 }
 
 /// Events addressed to me newer than `since`, newest first.
-fn addressed_to_me(st: &Store, me: &H32, since: u64, cap: usize) -> Vec<(&'static str, Ev)> {
+fn addressed_to_me(
+    st: &Store,
+    hot: bool,
+    me: &H32,
+    since: u64,
+    cap: usize,
+) -> Vec<(&'static str, Ev)> {
+    let query = |f: &Filter| {
+        if hot {
+            st.query_hot(f, usize::MAX)
+        } else {
+            st.query(f, usize::MAX)
+        }
+    };
+    // (our own posts are always in memory)
     let mine: std::collections::HashSet<Id> = st
-        .query(
+        .query_hot(
             &Filter {
                 authors: Some(vec![me.hex()]),
                 kinds: Some(vec![K_POST]),
@@ -1319,14 +1335,11 @@ fn addressed_to_me(st: &Store, me: &H32, since: u64, cap: usize) -> Vec<(&'stati
     let mut seen = std::collections::HashSet::new();
     let mut out = vec![];
     // things that tag me, and posts under or citing mine
-    let mut cands: Vec<Ev> = st.query(
-        &Filter {
-            tags: vec![("p".into(), vec![me.hex()])],
-            since: Some(since + 1),
-            ..Default::default()
-        },
-        usize::MAX,
-    );
+    let mut cands: Vec<Ev> = query(&Filter {
+        tags: vec![("p".into(), vec![me.hex()])],
+        since: Some(since + 1),
+        ..Default::default()
+    });
     for id in &mine {
         cands.extend(
             st.referencing(id)
@@ -1359,7 +1372,7 @@ async fn notifications(node: &Arc<Node>, r: NotificationsRequest) -> R<Notificat
     let cx = Cx::of(node);
     let (out, newest) = {
         let st = node.store.lock();
-        let all = addressed_to_me(&st, &node.keys.pubkey, 0, limit);
+        let all = addressed_to_me(&st, false, &node.keys.pubkey, 0, limit);
         let unread = all.iter().filter(|(_, e)| e.created_at > read).count() as u32;
         let newest = all.iter().map(|(_, e)| e.created_at).max().unwrap_or(0);
         let list = all

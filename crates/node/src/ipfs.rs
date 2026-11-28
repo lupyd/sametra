@@ -125,9 +125,11 @@ impl Ipfs {
     /// Upload a file to every upload endpoint; its CID, as IPFS made it.
     pub async fn add(&self, data: Vec<u8>, pin: bool) -> Result<String, String> {
         if self.cfg.uploads.is_empty() {
-            return Err("no IPFS to upload to: start the node with --ipfs-upload URL \
+            return Err(
+                "no IPFS to upload to: start the node with --ipfs-upload URL \
                         (a Kubo RPC API, or a pinning service with that API)"
-                .into());
+                    .into(),
+            );
         }
         let data = Bytes::from(data);
         let mut cid: Option<String> = None;

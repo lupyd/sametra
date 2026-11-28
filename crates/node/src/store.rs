@@ -68,11 +68,7 @@ fn tagged(e: &Event) -> impl Iterator<Item = H32> + '_ {
     e.tags_named("p").filter_map(H32::from_hex)
 }
 
-fn unindex<K: std::hash::Hash + Eq>(
-    m: &mut HashMap<K, BTreeSet<(u64, Id)>>,
-    k: K,
-    at: &(u64, Id),
-) {
+fn unindex<K: std::hash::Hash + Eq>(m: &mut HashMap<K, BTreeSet<(u64, Id)>>, k: K, at: &(u64, Id)) {
     if let Some(s) = m.get_mut(&k) {
         s.remove(at);
         if s.is_empty() {
@@ -287,6 +283,10 @@ impl Store {
         }
         if let Some(d) = self.disk.as_mut() {
             d.put(&e);
+            // this node's own events are on disk before anyone is told they are stored
+            if e.pubkey == self.own {
+                d.commit();
+            }
         }
         Insert::Stored(self.remember(e))
     }
@@ -412,6 +412,11 @@ impl Store {
         out
     }
 
+    /// The same, from memory only (never the disk cache).
+    pub fn query_hot(&self, f: &Filter, hard_cap: usize) -> Vec<Ev> {
+        self.query_memory(f, hard_cap)
+    }
+
     fn query_memory(&self, f: &Filter, hard_cap: usize) -> Vec<Ev> {
         let limit = f.limit.unwrap_or(hard_cap).min(hard_cap);
         let mut out = Vec::new();
@@ -471,16 +476,18 @@ impl Store {
         }
         // the narrowest index the filter allows: its authors, the people it
         // asks to be tagged, or its kinds; else everything, newest first
-        let keys = |v: &Vec<String>| -> Option<Vec<H32>> { v.iter().map(|h| H32::from_hex(h)).collect() };
-        let sets: Option<Vec<&BTreeSet<(u64, Id)>>> = if let Some(a) = f.authors.as_ref().and_then(keys) {
-            Some(a.iter().filter_map(|k| self.by_author.get(k)).collect())
-        } else if let Some(p) = tag("p").and_then(keys) {
-            Some(p.iter().filter_map(|k| self.by_p.get(k)).collect())
-        } else {
-            f.kinds
-                .as_ref()
-                .map(|ks| ks.iter().filter_map(|k| self.by_kind.get(k)).collect())
-        };
+        let keys =
+            |v: &Vec<String>| -> Option<Vec<H32>> { v.iter().map(|h| H32::from_hex(h)).collect() };
+        let sets: Option<Vec<&BTreeSet<(u64, Id)>>> =
+            if let Some(a) = f.authors.as_ref().and_then(keys) {
+                Some(a.iter().filter_map(|k| self.by_author.get(k)).collect())
+            } else if let Some(p) = tag("p").and_then(keys) {
+                Some(p.iter().filter_map(|k| self.by_p.get(k)).collect())
+            } else {
+                f.kinds
+                    .as_ref()
+                    .map(|ks| ks.iter().filter_map(|k| self.by_kind.get(k)).collect())
+            };
         let mut take = |id: &Id| {
             if let Some(e) = self.ev.get(id)
                 && f.matches(e)
@@ -675,6 +682,9 @@ impl Store {
 
     pub fn flush(&mut self) {
         self.index.commit();
+        if let Some(d) = self.disk.as_mut() {
+            d.commit();
+        }
     }
 }
 

@@ -56,7 +56,6 @@ pub fn anchor_key(anchor: &Id) -> H32 {
     H32(sha2::Sha256::digest([b"sametra/anchor/1\0".as_slice(), &anchor.0].concat()).into())
 }
 
-
 /// Negentropy works on 32-byte ids: an event id, zero-padded.
 fn neg_id(id: &Id) -> negentropy::Id {
     let mut b = [0u8; 32];

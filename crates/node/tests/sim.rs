@@ -196,10 +196,17 @@ async fn a_restarted_node_keeps_its_disk_and_catches_up() {
     let keys = Keys::generate();
     let dir = tempdir("restart");
     let path = dir.0.clone();
-    let b = spawn_with(Keys::from_secret(&keys.secret_bytes()).unwrap(), dir, |_| {}).await;
+    let b = spawn_with(
+        Keys::from_secret(&keys.secret_bytes()).unwrap(),
+        dir,
+        |_| {},
+    )
+    .await;
     sametra_node::node::spawn_background(b.node.clone());
     b.connect(&a).await;
-    let mine: pb::Ack = b.ok("post", &post("mine", "written before the restart")).await;
+    let mine: pb::Ack = b
+        .ok("post", &post("mine", "written before the restart"))
+        .await;
     assert!(eventually(Duration::from_secs(10), || a.has(&mine.id)).await);
     // B goes away; its data stays on disk
     b.node.save_state();
@@ -224,7 +231,10 @@ async fn a_restarted_node_keeps_its_disk_and_catches_up() {
         "caught up on {} of {n}",
         missed.iter().filter(|i| b.has(*i)).count()
     );
-    eprintln!("restart: caught up on {n} missed events in {:?}", t.elapsed());
+    eprintln!(
+        "restart: caught up on {n} missed events in {:?}",
+        t.elapsed()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -239,7 +249,11 @@ async fn a_newcomer_syncs_a_long_history() {
     for i in 0..n {
         let k = &authors[i % authors.len()];
         let e = if i % 4 == 0 || roots.is_empty() {
-            let e = topic(k, &format!("topic {i}"), format!("study {i} on cohort {}", i % 17));
+            let e = topic(
+                k,
+                &format!("topic {i}"),
+                format!("study {i} on cohort {}", i % 17),
+            );
             roots.push(e.clone());
             e
         } else {
@@ -252,10 +266,7 @@ async fn a_newcomer_syncs_a_long_history() {
     let b = node(|_| {}).await;
     let t = Instant::now();
     b.connect(&a).await;
-    let ok = eventually(Duration::from_secs(120), || {
-        b.node.store.lock().len() >= n
-    })
-    .await;
+    let ok = eventually(Duration::from_secs(120), || b.node.store.lock().len() >= n).await;
     let got = ids.iter().filter(|i| b.has(*i)).count();
     assert!(ok && got == n, "newcomer has {got} of {n}");
     let sync = t.elapsed();
@@ -280,11 +291,7 @@ async fn a_newcomer_syncs_a_long_history() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_flood_does_not_drown_other_writers() {
     let flood = 2000 * scale();
-    let (a, b, c) = (
-        node(|_| {}).await,
-        node(|_| {}).await,
-        node(|_| {}).await,
-    );
+    let (a, b, c) = (node(|_| {}).await, node(|_| {}).await, node(|_| {}).await);
     b.connect(&a).await;
     c.connect(&b).await;
     // A floods the network with a burst of valid posts from throwaway keys
@@ -327,7 +334,10 @@ async fn a_flood_does_not_drown_other_writers() {
         pct(&mut api, 0.5),
         pct(&mut api, 1.0)
     );
-    assert!(pct(&mut api, 1.0) < Duration::from_secs(2), "B stays responsive");
+    assert!(
+        pct(&mut api, 1.0) < Duration::from_secs(2),
+        "B stays responsive"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -335,7 +345,11 @@ async fn a_full_cache_stays_bounded_and_keeps_what_matters() {
     let cap = 500;
     let a = node(|c| c.max_events = cap).await;
     let mine: pb::Ack = a.ok("post", &post("my own work", "kept")).await;
-    let pinned_src = topic(&Keys::generate(), "worth keeping", "pinned by the operator".into());
+    let pinned_src = topic(
+        &Keys::generate(),
+        "worth keeping",
+        "pinned by the operator".into(),
+    );
     let pinned = pinned_src.id;
     a.node.ingest(pinned_src, ORIGIN_P2P, true).unwrap();
     let _: pb::Ack = a.ok("pin", &id(&pinned)).await;
@@ -348,7 +362,9 @@ async fn a_full_cache_stays_bounded_and_keeps_what_matters() {
     let ingest = t.elapsed();
     // eviction runs in the background, within seconds of going over the cap
     assert!(
-        eventually(Duration::from_secs(90), || a.node.store.lock().len() <= cap + cap / 5).await,
+        eventually(Duration::from_secs(90), || a.node.store.lock().len()
+            <= cap + cap / 5)
+        .await,
         "memory holds {} events, cap {cap}",
         a.node.store.lock().len()
     );

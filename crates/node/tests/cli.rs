@@ -1093,8 +1093,15 @@ fn files_go_to_ipfs_and_come_back_through_any_node() {
     );
     // B keeps a copy in its cache: the second read does not reach IPFS
     let gets = ipfs.log.lock().unwrap().gets.len();
-    assert_eq!(http_get(pb, &format!("/ipfs/{cid}"), "example.org").2, text.as_bytes());
-    assert_eq!(ipfs.log.lock().unwrap().gets.len(), gets, "served from the cache");
+    assert_eq!(
+        http_get(pb, &format!("/ipfs/{cid}"), "example.org").2,
+        text.as_bytes()
+    );
+    assert_eq!(
+        ipfs.log.lock().unwrap().gets.len(),
+        gets,
+        "served from the cache"
+    );
     assert_eq!(
         call(&b.0, pb, "ipfs_get", json!({"path": cid, "local": true})).unwrap()["text"],
         text
@@ -1102,14 +1109,26 @@ fn files_go_to_ipfs_and_come_back_through_any_node() {
     let info_b = call(&b.0, pb, "info", json!({})).unwrap();
     assert_eq!(info_b["files_count"], 1, "{info_b}");
     // A has no cache: it reads through the gateway each time
-    let got = call(&a.0, pa, "ipfs_get", json!({"path": format!("ipfs://{cid}")})).unwrap();
+    let got = call(
+        &a.0,
+        pa,
+        "ipfs_get",
+        json!({"path": format!("ipfs://{cid}")}),
+    )
+    .unwrap();
     assert_eq!(got["text"], text);
     assert!(call(&a.0, pa, "ipfs_get", json!({"path": cid, "local": true})).is_err());
     // verifiable formats pass through, for clients that check blocks themselves
     let (code, _, _) = http_get(pb, &format!("/ipfs/{cid}?format=raw"), "example.org");
     assert_eq!(code, 200);
     assert!(
-        ipfs.log.lock().unwrap().gets.last().unwrap().ends_with("?format=raw"),
+        ipfs.log
+            .lock()
+            .unwrap()
+            .gets
+            .last()
+            .unwrap()
+            .ends_with("?format=raw"),
         "asked the gateway for a raw block"
     );
     // a file IPFS does not have
@@ -1172,7 +1191,10 @@ fn a_failing_upload_says_why() {
     assert!(e.contains("repo is locked"), "{e}");
     let info = call(&a.0, pa, "info", json!({})).unwrap();
     assert!(
-        info["upload_error"].as_str().unwrap().contains("repo is locked"),
+        info["upload_error"]
+            .as_str()
+            .unwrap()
+            .contains("repo is locked"),
         "{info}"
     );
 }

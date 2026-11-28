@@ -259,7 +259,11 @@ async fn ipfs_gateway<S: AsyncWrite + Unpin>(
         Ok(f) => f,
         Err(e) => {
             // missing from IPFS, or the gateways failed (down, rate-limited)
-            let code = if e.starts_with(crate::ipfs::NOT_FOUND) { 404 } else { 502 };
+            let code = if e.starts_with(crate::ipfs::NOT_FOUND) {
+                404
+            } else {
+                502
+            };
             return respond(sock, code, "text/plain", e.as_bytes()).await;
         }
     };
