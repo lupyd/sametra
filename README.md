@@ -243,6 +243,8 @@ Dependencies only point downwards: `node -> transport, mcp -> proto`.
 cargo test --workspace  # Rust, every crate: unit + integration
 cargo test --workspace --no-default-features   # the same without TLS, IPFS or MCP over HTTP
 pnpm -C web test        # web: codec, router, state, components (vitest + happy-dom)
+# load benchmarks (ignored by default; release, one at a time)
+cargo test --release --test load -- --ignored --nocapture --test-threads=1
 ```
 
 | suite | what it covers |
@@ -255,6 +257,8 @@ pnpm -C web test        # web: codec, router, state, components (vitest + happy-
 | `crates/node/tests/tls.rs` | TLS nodes still talking to each other over QUIC, one port serving plain and TLS (pages, API with https origins, relay clients), untrusted and wrong-name certificates refused, TLS configuration errors |
 | `crates/node/tests/common/upload.rs` | a stand-in for IPFS: Kubo's RPC API (`add`, `pin/add`, `pin/rm`) and a gateway, up or failing, used by the CLI tests |
 | `crates/node/tests/cli.rs` | the real binary: `id`, `tools`, `call`, the MCP server over stdio and Streamable HTTP, `mcp --node` running or sharing a node, `connect` against stand-in harnesses, agent policy limits and focus, the agent runner and its budget, files uploaded to IPFS and read back through another node's `/ipfs/` proxy and cache, pins, a failing upload endpoint, NIP-94 metadata and `imeta`, restart persistence, `--peer` bootstrap between processes, a TLS node and `call` over https |
+| `crates/node/tests/sim.rs` | simulated networks: a 12-node sparse mesh converging, a split network healed by one link, a restart from disk, a newcomer syncing a long history, a flood, a full cache; each prints what it measured (`SAMETRA_SIM_SCALE`) |
+| `crates/node/tests/load.rs` | benchmarks (ignored): signing and verifying, a cache growing to 200k events (ingest, memory, feed, search, the reputation model, eviction), HTTP under 64 concurrent clients, gossip and sync throughput |
 | `crates/mcp/tests/bin.rs` | the standalone `sametra-mcp` binary |
 | `crates/node/tests/browser.rs` | headless Chromium renders feed, thread, profile, search and reputation pages from a live node. It skips if no Chromium is found (`CHROME=...`) or `web/dist` is not built |
 | `web/test/*` | `api.js` against a fake node, golden protobuf vectors shared with `crates/proto/src/pb.rs` (so the Rust and JS codecs agree byte for byte), the JS tool table against the `tools!` table in `crates/proto`, the router, state helpers, and every view and action of `<App/>` |
