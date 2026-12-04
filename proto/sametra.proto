@@ -213,9 +213,12 @@ message InfoResponse {
   uint32 known_addrs = 21;         // addresses this node knows to try (--peer, saved, announced)
   uint32 retry_in = 22;            // seconds until the next connection attempt (alone: 0 = trying now)
   string dial_error = 23;          // why the last connection attempt failed
-  uint64 disk_bytes = 24;          // what the disk cache takes (about); 0 with no disk cache
-  uint64 disk_limit = 25;          // its size limit; 0: no disk cache, everything in memory
-  uint32 events_in_memory = 26;    // the hot part of events_cached, held in memory
+  uint64 disk_bytes = 24;          // what the event database takes (about)
+  uint64 disk_limit = 25;          // its size limit
+  uint32 events_in_memory = 26;    // decoded events in the memory cache
+  bool store_in_memory = 30;       // the event database is kept in memory (--disk-cache off)
+  uint64 memory_bytes = 31;        // the memory cache: bytes used
+  uint64 memory_limit = 32;        // and allowed
 }
 
 // Follow a post: keep and sync everything under it (matters on scoped nodes).

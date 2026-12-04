@@ -1,24 +1,28 @@
-//! The event cache: the hot part in memory, indexed, over an optional on-disk
-//! cache (`disk.rs`, SQLite) holding everything kept, up to a size limit.
-//! Memory lets go of events beyond `max_events` (they stay on disk); lookups and
-//! queries that miss memory fall through to disk. Without the disk cache, memory
-//! is all there is and nothing is written.
+//! The event store: the event database (`db.rs`, SQLite, on disk or in memory)
+//! holds every event this node keeps, with its indexes, up to a size limit;
+//! memory holds a cache of decoded events, bounded in bytes and managed with
+//! SIEVE (no exact recency needed: SIEVE keeps more of what is used than LRU,
+//! for less work); the full-text index lives beside the database. What is not
+//! in the cache is read from the database, whose hot pages the operating
+//! system keeps in memory.
 //!
 //! Retention: content fades when nodes forget it, and each node decides what to
 //! forget. Whether the author is still around plays no part: an author keeps
 //! hosting their own posts for as long as they run a node.
 //!
 //! Never forgotten here: this node's own events, events pinned here, and small
-//! metadata (profiles, ratings, capabilities, file metadata). Everything
-//! else is kept until the node needs room (`max_events` in memory, the disk
-//! cache's size limit on disk) or it passes the node's own age limit (`max_age`,
-//! off by default); then the node's ranking (`rank`, see `node::Keep`) decides
-//! what goes first.
+//! metadata (profiles, ratings, capabilities, file metadata). Everything else is
+//! kept until the database reaches its size limit or the event passes the
+//! node's own age limit (`max_age`, off by default); then the node's ranking
+//! (`rank`, see `node::Keep`) decides what goes first, among a sample of the
+//! least used.
 
-use crate::disk::Disk;
+use crate::db::Db;
 use crate::event::*;
 use crate::index::{Hit, Index};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use parking_lot::Mutex;
+use sieve_cache::{Weigh, WeightedSieveCache};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -28,10 +32,10 @@ pub type Ev = Arc<Event>;
 /// (who is around); it has no effect on what is kept.
 pub const PRESENCE_TTL: u64 = 7 * 86400;
 
-/// When a node forgets: over `max_events`, or older than `max_age` (seconds).
+/// When a node forgets: older than `max_age` (seconds); and always when the
+/// database is over its size limit.
 #[derive(Debug, Clone)]
 pub struct Retention {
-    pub max_events: usize,
     pub max_age: Option<u64>,
 }
 
@@ -41,69 +45,69 @@ pub enum Insert {
     Rejected(&'static str),
 }
 
+/// Where and how much the store keeps.
+#[derive(Debug, Clone)]
+pub struct Storage {
+    /// the directory for the database (`events.db`) and the search index
+    pub dir: PathBuf,
+    /// the database on disk (true) or in memory (nothing written)
+    pub on_disk: bool,
+    /// the database's size limit in bytes
+    pub limit: u64,
+    /// bytes of decoded events memory keeps (the cache)
+    pub memory: u64,
+}
+
+/// A cache key: an event id.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key(Id);
+impl Weigh for Key {
+    fn weigh(&self) -> usize {
+        std::mem::size_of::<Id>()
+    }
+}
+/// A cached event, weighed by what it holds.
+struct Hot(Ev);
+impl Weigh for Hot {
+    fn weigh(&self) -> usize {
+        let e = &self.0;
+        let tags: usize = e
+            .tags
+            .iter()
+            .map(|t| {
+                24 + t
+                    .iter()
+                    .map(|v| {
+                        32 + match v {
+                            Value::Text(s) => s.len(),
+                            Value::Raw(b) => b.len(),
+                        }
+                    })
+                    .sum::<usize>()
+            })
+            .sum();
+        std::mem::size_of::<Event>()
+            + 64
+            + e.content.len()
+            + e.content_type.len()
+            + e.extra.len()
+            + tags
+    }
+}
+
 pub struct Store {
-    ev: HashMap<Id, Ev>,
-    by_time: BTreeSet<(u64, Id)>,
-    /// the same, per kind, per author, and per person tagged (`p`): queries
-    /// narrowed by any of these never scan everything
-    by_kind: HashMap<u32, BTreeSet<(u64, Id)>>,
-    by_author: HashMap<H32, BTreeSet<(u64, Id)>>,
-    by_p: HashMap<H32, BTreeSet<(u64, Id)>>,
-    /// posts held under each post, at any depth: every post names its ancestors
-    /// (the root, the parent and up to MAX_PATH between), so this is exact for
-    /// all but the middle of threads deeper than that
-    under: HashMap<Id, u32>,
-    /// events citing each event (`q` tags)
-    cites: HashMap<Id, u32>,
-    /// top-level topics (posts without a parent), by time
-    tops: BTreeSet<(u64, Id)>,
-    refs: HashMap<Id, Vec<Id>>, // referenced id -> events with e/q tag to it
-    repl: HashMap<(H32, u32, String), Id>,
+    db: Db,
+    /// decoded events, bounded in bytes (SIEVE)
+    hot: Mutex<WeightedSieveCache<Key, Hot>>,
+    pub index: Index,
     pub pinned: HashSet<Id>,
     pub last_seen: HashMap<H32, u64>,
     /// this node's own key: its events are never forgotten
     own: H32,
-    disk: Option<Disk>,
-    pub index: Index,
-    /// local usage counter per event: (score at `t`, t); halves every POP_HALF_LIFE
-    pop: HashMap<Id, (f32, u64)>,
-}
-
-/// The events an event cites (`q`), each once.
-fn quoted(e: &Event) -> Vec<Id> {
-    let mut v: Vec<Id> = e.ids("q").collect();
-    v.sort();
-    v.dedup();
-    v
-}
-
-/// The people an event tags (`p`).
-fn tagged(e: &Event) -> impl Iterator<Item = H32> + '_ {
-    e.keys("p")
-}
-
-fn unindex<K: std::hash::Hash + Eq>(m: &mut HashMap<K, BTreeSet<(u64, Id)>>, k: K, at: &(u64, Id)) {
-    if let Some(s) = m.get_mut(&k) {
-        s.remove(at);
-        if s.is_empty() {
-            m.remove(&k);
-        }
-    }
 }
 
 fn is_metadata(kind: u32) -> bool {
     matches!(kind, K_PROFILE | K_RATING | K_CAPABILITY | K_FILE | 3)
-}
-
-/// Where the store keeps events.
-#[derive(Debug, Clone)]
-pub struct Storage {
-    /// the directory for the disk cache (`events.db`)
-    pub dir: PathBuf,
-    /// the disk cache's size limit in bytes; None: memory only, nothing written
-    pub disk_limit: Option<u64>,
-    /// how many events memory starts with (the hot part)
-    pub hot: usize,
 }
 
 /// Popularity halves every week without new use.
@@ -113,131 +117,153 @@ fn decayed(score: f32, at: u64, now: u64) -> f64 {
     score as f64 * 0.5f64.powf(now.saturating_sub(at) as f64 / POP_HALF_LIFE as f64)
 }
 
+fn decode(b: &[u8]) -> Option<Event> {
+    crate::pb::decode::<crate::pb::Event>(b)
+        .ok()
+        .and_then(Event::from_pb)
+}
+
 impl Store {
     pub fn open(at: &Storage, own: H32, pins: HashSet<Id>) -> std::io::Result<Store> {
-        let disk = match at.disk_limit {
-            Some(limit) => {
-                std::fs::create_dir_all(&at.dir)?;
-                Some(Disk::open(&at.dir.join("events.db"), limit).map_err(std::io::Error::other)?)
+        let io = std::io::Error::other;
+        let (db, index) = if at.on_disk {
+            std::fs::create_dir_all(&at.dir)?;
+            let db = Db::open(Some(&at.dir.join("events.db")), at.limit).map_err(io)?;
+            // the index belongs to the database: a fresh database, a fresh index
+            let dir = at.dir.join("index");
+            if db.events() == 0 {
+                let _ = std::fs::remove_dir_all(&dir);
             }
-            None => None,
+            let index = Index::open(Some(&dir)).map_err(|e| {
+                io(if e.contains("LockBusy") {
+                    format!(
+                        "{} is in use by another sametra node (one node per data directory)",
+                        at.dir.display()
+                    )
+                } else {
+                    e
+                })
+            })?;
+            (db, index)
+        } else {
+            (
+                Db::open(None, at.limit).map_err(io)?,
+                Index::open(None).map_err(io)?,
+            )
         };
-        let mut s = Store {
-            ev: HashMap::new(),
-            by_time: BTreeSet::new(),
-            by_kind: HashMap::new(),
-            by_author: HashMap::new(),
-            by_p: HashMap::new(),
-            under: HashMap::new(),
-            cites: HashMap::new(),
-            tops: BTreeSet::new(),
-            refs: HashMap::new(),
-            repl: HashMap::new(),
+        let memory = at.memory.max(1 << 20) as usize;
+        Ok(Store {
+            db,
+            hot: Mutex::new(
+                WeightedSieveCache::new(memory / 64, memory).map_err(std::io::Error::other)?,
+            ),
+            index,
             pinned: pins,
             last_seen: HashMap::new(),
             own,
-            disk: None,
-            index: Index::new().map_err(std::io::Error::other)?,
-            pop: HashMap::new(),
-        };
-        // memory starts with what is always kept, then the newest
-        if let Some(d) = &disk {
-            for e in d.hot(at.hot, |e| s.protected(e)) {
-                s.remember(e);
-            }
-        }
-        s.disk = disk;
-        Ok(s)
+        })
     }
 
     fn protected(&self, e: &Event) -> bool {
         e.pubkey == self.own || self.pinned.contains(&e.id) || is_metadata(e.kind)
     }
 
-    /// The disk cache's (size, limit, events) in bytes, if there is one.
-    pub fn disk_usage(&self) -> Option<(u64, u64, u64)> {
-        self.disk
-            .as_ref()
-            .map(|d| (d.size(), d.limit(), d.events()))
+    /// The database's (size, limit, events), and whether it is on disk.
+    pub fn usage(&self) -> (u64, u64, u64, bool) {
+        (
+            self.db.size(),
+            self.db.limit(),
+            self.db.events(),
+            self.db.on_disk(),
+        )
+    }
+    /// The memory cache's (bytes used, bytes allowed, events).
+    pub fn memory(&self) -> (u64, u64, u64) {
+        let h = self.hot.lock();
+        (
+            h.current_weight() as u64,
+            h.max_weight() as u64,
+            h.len() as u64,
+        )
     }
 
+    /// Events kept.
     pub fn len(&self) -> usize {
-        self.ev.len()
+        self.db.events() as usize
     }
     pub fn is_empty(&self) -> bool {
-        self.ev.is_empty()
+        self.len() == 0
     }
-    /// In memory only; see `load` for the disk cache too.
-    pub fn get(&self, id: &Id) -> Option<&Ev> {
-        self.ev.get(id)
+
+    /// Cache a decoded event.
+    fn keep_hot(&self, e: Ev) -> Ev {
+        self.hot.lock().insert(Key(e.id), Hot(e.clone()));
+        e
     }
-    /// From memory, or else from the disk cache (brought back into memory, with
-    /// the events that refer to it, so its thread reads whole again).
-    pub fn load(&mut self, id: &Id) -> Option<Ev> {
-        if let Some(e) = self.ev.get(id) {
-            return Some(e.clone());
+    fn decoded(&self, id: Id, data: &[u8]) -> Option<Ev> {
+        if let Some(h) = self.hot.lock().get(&Key(id)) {
+            return Some(h.0.clone());
         }
-        let d = self.disk.as_ref()?;
-        let e = d.get(id)?;
-        let around: Vec<Event> = d
-            .referencing(id)
-            .iter()
-            .filter(|r| !self.ev.contains_key(r))
-            .filter_map(|r| d.get(r))
-            .collect();
-        let e = self.remember(e);
-        for r in around {
-            self.remember(r);
-        }
-        Some(e)
+        let e = decode(data)?;
+        (e.id == id).then(|| self.keep_hot(Arc::new(e)))
     }
-    /// Is it held here, in memory or on disk?
+    fn rows(&self, rows: Vec<(Id, Vec<u8>)>) -> Vec<Ev> {
+        rows.into_iter()
+            .filter_map(|(id, d)| self.decoded(id, &d))
+            .collect()
+    }
+
+    /// An event, from the cache or the database.
+    pub fn get(&self, id: &Id) -> Option<Ev> {
+        if let Some(h) = self.hot.lock().get(&Key(*id)) {
+            return Some(h.0.clone());
+        }
+        let d = self.db.get(id)?;
+        self.decoded(*id, &d)
+    }
+    /// Is it kept here?
     pub fn holds(&self, id: &Id) -> bool {
-        self.ev.contains_key(id) || self.disk.as_ref().is_some_and(|d| d.contains(id))
-    }
-    #[allow(dead_code)]
-    pub fn contains(&self, id: &Id) -> bool {
-        self.ev.contains_key(id)
+        self.hot.lock().contains_key(&Key(*id)) || self.db.contains(id)
     }
     /// Top-level topics, newest first.
     pub fn top_level(&self, limit: usize) -> Vec<Ev> {
-        self.tops
+        self.rows(self.db.top_level(limit))
+    }
+    /// The newest version held of a replaceable event.
+    pub fn replaceable(&self, pk: &H32, kind: u32, d: &str) -> Option<Ev> {
+        let mut v = self.db.replaceable(pk, kind, d);
+        v.sort();
+        v.last().and_then(|(_, id)| self.get(id))
+    }
+    /// Events with an `e` or `q` tag naming `id`.
+    pub fn referencing(&self, id: &Id) -> Vec<Ev> {
+        self.db
+            .referencing(id)
             .iter()
-            .rev()
-            .take(limit)
-            .filter_map(|(_, id)| self.ev.get(id).cloned())
+            .filter_map(|i| self.get(i))
             .collect()
     }
-    pub fn replaceable(&self, pk: &H32, kind: u32, d: &str) -> Option<&Ev> {
-        self.repl
-            .get(&(*pk, kind, d.to_string()))
-            .and_then(|id| self.ev.get(id))
-    }
-    pub fn referencing(&self, id: &Id) -> Vec<Ev> {
-        self.refs
-            .get(id)
-            .map(|v| v.iter().filter_map(|i| self.ev.get(i).cloned()).collect())
-            .unwrap_or_default()
-    }
-    /// Posts directly under `id` (whose parent is `id`). Ratings, deletions, deeper
-    /// descendants and job results also carry `e` tags pointing here; they are not
-    /// its children.
+    /// Posts directly under `id` (whose parent is `id`). Ratings, deeper
+    /// descendants and job results also carry `e` tags pointing here; they are
+    /// not its children.
     pub fn children(&self, id: &Id) -> Vec<Ev> {
         let mut v: Vec<Ev> = self
             .referencing(id)
             .into_iter()
             .filter(|e| e.kind == K_POST && e.parent() == Some(*id))
             .collect();
+        v.sort_by_key(|e| (e.created_at, e.id));
         v.dedup_by_key(|e| e.id);
         v
     }
     /// How many posts are held under `id`, at any depth, without walking the
-    /// thread (see `under`).
+    /// thread: every post names its ancestors (the root, the parent and up to
+    /// MAX_PATH between), so this is exact for all but the middle of threads
+    /// deeper than that.
     pub fn replies_under(&self, id: &Id) -> usize {
-        self.under.get(id).copied().unwrap_or(0) as usize
+        self.db.counts(id).0 as usize
     }
-    /// Everything under `id`, at any depth (posts name all their ancestors, up to
-    /// MAX_PATH: deeper ones are found by walking down).
+    /// Everything under `id`, at any depth, by walking down.
     pub fn descendant_count(&self, id: &Id, cap: usize) -> usize {
         let (mut n, mut stack, mut seen) = (0, vec![*id], HashSet::new());
         while let Some(x) = stack.pop() {
@@ -254,17 +280,8 @@ impl Store {
         }
         n
     }
-    pub fn iter(&self) -> impl Iterator<Item = &Ev> {
-        self.by_time
-            .iter()
-            .rev()
-            .filter_map(|(_, id)| self.ev.get(id))
-    }
 
     pub fn insert(&mut self, e: Event) -> Insert {
-        if let Some(x) = self.ev.get(&e.id) {
-            return Insert::Duplicate(x.clone());
-        }
         if e.is_ephemeral() {
             return Insert::Rejected("ephemeral");
         }
@@ -272,208 +289,57 @@ impl Store {
             // everything on the network is public and stays so
             return Insert::Rejected("deletions are not accepted: everything stays public");
         }
-        if let Some(x) = self.disk.as_ref().and_then(|d| d.get(&e.id)) {
-            return Insert::Duplicate(Arc::new(x));
+        if let Some(x) = self.get(&e.id) {
+            return Insert::Duplicate(x);
         }
-        let rkey = if e.is_replaceable() {
-            Some((e.pubkey, e.kind, String::new()))
-        } else if e.is_param_replaceable() {
-            Some((e.pubkey, e.kind, e.d_tag().to_string()))
-        } else {
-            None
-        };
-        if let Some(k) = &rkey {
-            if let Some(old) = self.repl.get(k).and_then(|id| self.ev.get(id)).cloned() {
-                if (old.created_at, old.id) >= (e.created_at, e.id) {
-                    return Insert::Rejected("duplicate: have newer version");
-                }
-                self.remove(&old.id);
-            }
-            // older versions that only the disk cache still has
-            let on_disk = self
-                .disk
-                .as_ref()
-                .map(|d| d.replaceable(&k.0, k.1, &k.2))
-                .unwrap_or_default();
-            if on_disk.iter().any(|v| *v >= (e.created_at, e.id)) {
+        if e.is_replaceable() || e.is_param_replaceable() {
+            let d = if e.is_replaceable() { "" } else { e.d_tag() };
+            let versions = self.db.replaceable(&e.pubkey, e.kind, d);
+            if versions.iter().any(|v| *v >= (e.created_at, e.id)) {
                 return Insert::Rejected("duplicate: have newer version");
             }
-            for (_, id) in on_disk {
+            for (_, id) in versions {
                 self.remove(&id);
             }
         }
-        if let Some(d) = self.disk.as_mut() {
-            d.put(&e);
-            // this node's own events are on disk before anyone is told they are stored
-            if e.pubkey == self.own {
-                d.commit();
-            }
+        let data = crate::pb::encode(&e.to_pb());
+        let protected = e.pubkey == self.own || is_metadata(e.kind);
+        if !self.db.put(&e, &data, protected) {
+            return match self.get(&e.id) {
+                Some(x) => Insert::Duplicate(x),
+                None => Insert::Rejected("could not store it"),
+            };
         }
-        Insert::Stored(self.remember(e))
-    }
-
-    /// Into memory and its indexes (not the disk cache).
-    fn remember(&mut self, e: Event) -> Ev {
-        if let Some(x) = self.ev.get(&e.id) {
-            return x.clone();
+        // this node's own events are on disk before anyone is told they are stored
+        if e.pubkey == self.own {
+            self.db.commit();
         }
-        let e = Arc::new(e);
         let ls = self.last_seen.entry(e.pubkey).or_insert(0);
         *ls = (*ls).max(e.created_at);
-        let at = (e.created_at, e.id);
-        self.by_time.insert(at);
-        self.by_kind.entry(e.kind).or_default().insert(at);
-        self.by_author.entry(e.pubkey).or_default().insert(at);
-        for p in tagged(&e) {
-            self.by_p.entry(p).or_default().insert(at);
-        }
-        if e.kind == K_POST {
-            for a in e.ancestors() {
-                *self.under.entry(a).or_default() += 1;
-            }
-        }
-        for q in quoted(&e) {
-            *self.cites.entry(q).or_default() += 1;
-        }
-        if e.kind == K_POST && e.parent().is_none() {
-            self.tops.insert((e.created_at, e.id));
-        }
-        for t in &e.tags {
-            if t.len() >= 2
-                && (t[0] == "e" || t[0] == "q")
-                && let Some(r) = t[1].id()
-            {
-                self.refs.entry(r).or_default().push(e.id);
-            }
-        }
-        if e.is_replaceable() {
-            self.repl.insert((e.pubkey, e.kind, String::new()), e.id);
-        } else if e.is_param_replaceable() {
-            self.repl
-                .insert((e.pubkey, e.kind, e.d_tag().to_string()), e.id);
-        }
         self.index.add(&e);
-        self.ev.insert(e.id, e.clone());
-        e
+        Insert::Stored(self.keep_hot(Arc::new(e)))
     }
 
-    /// Forget an event: from memory and from the disk cache.
+    /// Forget an event.
     pub fn remove(&mut self, id: &Id) -> Option<Ev> {
-        if let Some(d) = self.disk.as_mut() {
-            d.delete(id);
-        }
-        self.unload(id)
-    }
-
-    /// Let memory go of an event (the disk cache keeps it, if there is one).
-    fn unload(&mut self, id: &Id) -> Option<Ev> {
-        let e = self.ev.remove(id)?;
+        let e = self.get(id)?;
+        self.db.delete(&e);
+        self.hot.lock().remove(&Key(*id));
         self.index.remove(id);
-        self.pop.remove(id);
-        let at = (e.created_at, e.id);
-        self.by_time.remove(&at);
-        self.tops.remove(&at);
-        unindex(&mut self.by_kind, e.kind, &at);
-        unindex(&mut self.by_author, e.pubkey, &at);
-        for p in tagged(&e) {
-            unindex(&mut self.by_p, p, &at);
-        }
-        if e.kind == K_POST {
-            for a in e.ancestors() {
-                if let Some(n) = self.under.get_mut(&a) {
-                    *n = n.saturating_sub(1);
-                    if *n == 0 {
-                        self.under.remove(&a);
-                    }
-                }
-            }
-        }
-        for q in quoted(&e) {
-            if let Some(n) = self.cites.get_mut(&q) {
-                *n = n.saturating_sub(1);
-                if *n == 0 {
-                    self.cites.remove(&q);
-                }
-            }
-        }
-        for t in &e.tags {
-            if t.len() >= 2
-                && (t[0] == "e" || t[0] == "q")
-                && let Some(r) = t[1].id()
-                && let Some(v) = self.refs.get_mut(&r)
-            {
-                v.retain(|x| x != id);
-                if v.is_empty() {
-                    self.refs.remove(&r);
-                }
-            }
-        }
-        if e.is_replaceable() || e.is_param_replaceable() {
-            let d = if e.is_replaceable() {
-                String::new()
-            } else {
-                e.d_tag().to_string()
-            };
-            self.repl.remove(&(e.pubkey, e.kind, d));
-        }
         Some(e)
     }
 
-    /// Newest-first query. Memory first, with the narrowest index available; the
-    /// disk cache adds what memory is short of.
+    /// Newest-first query, at most `hard_cap` (or the filter's own limit). A
+    /// `search` filter is answered from the full-text index, in relevance order.
     pub fn query(&self, f: &Filter, hard_cap: usize) -> Vec<Ev> {
         let limit = f.limit.unwrap_or(hard_cap).min(hard_cap);
-        let mut out = self.query_memory(f, hard_cap);
-        let Some(d) = self.disk.as_ref() else {
-            return out;
-        };
-        if out.len() >= limit || f.search.is_some() {
-            return out;
-        }
-        let have: HashSet<Id> = out.iter().map(|e| e.id).collect();
-        let skip = |id: &Id| have.contains(id) || self.ev.contains_key(id);
-        let more: Vec<Event> = if let Some(ids) = f.ids.as_ref() {
-            ids.iter()
-                .copied()
-                .filter(|i| !skip(i))
-                .filter_map(|i| d.get(&i))
-                .filter(|e| f.matches(e))
-                .collect()
-        } else if let Some(es) = f.tags.iter().find(|(k, _)| k == "e").map(|(_, v)| v) {
-            es.iter()
-                .filter_map(Value::id)
-                .flat_map(|r| d.referencing(&r))
-                .filter(|i| !skip(i))
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .filter_map(|i| d.get(&i))
-                .filter(|e| f.matches(e))
-                .collect()
-        } else {
-            d.query(f, limit - out.len(), 5000, skip)
-        };
-        out.extend(more.into_iter().map(Arc::new));
-        out.sort_by_key(|e| std::cmp::Reverse((e.created_at, e.id)));
-        out.dedup_by_key(|e| e.id);
-        out.truncate(limit);
-        out
-    }
-
-    /// The same, from memory only (never the disk cache).
-    pub fn query_hot(&self, f: &Filter, hard_cap: usize) -> Vec<Ev> {
-        self.query_memory(f, hard_cap)
-    }
-
-    fn query_memory(&self, f: &Filter, hard_cap: usize) -> Vec<Ev> {
-        let limit = f.limit.unwrap_or(hard_cap).min(hard_cap);
-        let mut out = Vec::new();
         if limit == 0 {
-            return out;
+            return vec![];
         }
         if let Some(q) = &f.search {
             // NIP-50: every word must match (as the index analyzes them: stemmed,
-            // without stopwords); results in relevance order, not time order. The
-            // rest of the filter still applies.
+            // without stopwords); results in relevance order. The rest of the
+            // filter still applies.
             let rest = Filter {
                 search: None,
                 ..f.clone()
@@ -483,86 +349,40 @@ impl Store {
                 .search(q, 5000)
                 .into_iter()
                 .filter(|h| h.all)
-                .filter_map(|h| self.ev.get(&h.id))
+                .filter_map(|h| self.get(&h.id))
                 .filter(|e| rest.matches(e))
                 .take(limit)
-                .cloned()
                 .collect();
         }
-        if let Some(ids) = f.ids.as_ref() {
-            out = ids
-                .iter()
-                .filter_map(|i| self.ev.get(i))
-                .filter(|e| f.matches(e))
-                .cloned()
-                .collect();
-            out.sort_by_key(|e| std::cmp::Reverse(e.created_at));
-            out.truncate(limit);
-            return out;
-        }
-        let lo = (f.since.unwrap_or(0), Id([0; 16]));
-        let hi = (f.until.unwrap_or(u64::MAX), Id([0xff; 16]));
-        let tag = |n: &str| f.tags.iter().find(|(k, _)| k == n).map(|(_, v)| v);
-        if let Some(es) = tag("e") {
-            let mut seen = HashSet::new();
-            for r in es.iter().filter_map(Value::id) {
-                for e in self.referencing(&r) {
-                    if seen.insert(e.id) && f.matches(&e) {
-                        out.push(e);
-                    }
-                }
-            }
-            out.sort_by_key(|e| std::cmp::Reverse(e.created_at));
-            out.truncate(limit);
-            return out;
-        }
-        // the narrowest index the filter allows: its authors, the people it
-        // asks to be tagged, or its kinds; else everything, newest first
-        let keys = |v: &Vec<Value>| -> Option<Vec<H32>> { v.iter().map(Value::key).collect() };
-        let sets: Option<Vec<&BTreeSet<(u64, Id)>>> = if let Some(a) = f.authors.clone() {
-            Some(a.iter().filter_map(|k| self.by_author.get(k)).collect())
-        } else if let Some(p) = tag("p").and_then(keys) {
-            Some(p.iter().filter_map(|k| self.by_p.get(k)).collect())
+        // tag conditions the database does not index (longer names) are checked
+        // here, over a wider read
+        let exact = f.tags.iter().all(|(n, _)| n.chars().count() == 1);
+        let read = if exact {
+            limit
         } else {
-            f.kinds
-                .as_ref()
-                .map(|ks| ks.iter().filter_map(|k| self.by_kind.get(k)).collect())
+            limit.saturating_mul(4).max(5000)
         };
-        let mut take = |id: &Id| {
-            if let Some(e) = self.ev.get(id)
-                && f.matches(e)
-            {
-                out.push(e.clone());
-            }
-            out.len() >= limit
-        };
-        match sets.as_deref() {
-            None => {
-                for (_, id) in self.by_time.range(lo..=hi).rev() {
-                    if take(id) {
-                        break;
-                    }
-                }
-            }
-            Some([one]) => {
-                for (_, id) in one.range(lo..=hi).rev() {
-                    if take(id) {
-                        break;
-                    }
-                }
-            }
-            Some(many) => {
-                let mut all: Vec<&(u64, Id)> = many.iter().flat_map(|s| s.range(lo..=hi)).collect();
-                all.sort_unstable_by(|a, b| b.cmp(a));
-                all.dedup();
-                for (_, id) in all {
-                    if take(id) {
-                        break;
-                    }
-                }
-            }
-        }
-        out
+        self.rows(self.db.query(f, read))
+            .into_iter()
+            .filter(|e| exact || f.matches(e))
+            .take(limit)
+            .collect()
+    }
+
+    /// (created_at, id) of what matches `f`, newest first, without reading the
+    /// events (for reconciliation). Tag conditions with longer names are ignored.
+    pub fn times_ids(&self, f: &Filter, cap: usize) -> Vec<(u64, Id)> {
+        let limit = f.limit.unwrap_or(cap).min(cap);
+        self.db.times_ids(f, limit)
+    }
+
+    /// Every post's (id, author, root), for the reputation model.
+    pub fn post_meta(&self) -> Vec<(Id, H32, Id)> {
+        self.db.post_meta()
+    }
+    /// (author, cited event) for every citation held.
+    pub fn citations(&self) -> Vec<(H32, Id)> {
+        self.db.citations()
     }
 
     pub fn pin(&mut self, ids: impl IntoIterator<Item = Id>, on: bool) {
@@ -575,74 +395,65 @@ impl Store {
         }
     }
 
-    /// Keep to the limits: forget what is past the age limit, let memory go of
-    /// the lowest-ranked beyond `max_events` (the disk cache keeps them), and
-    /// shrink the disk cache back under its size limit. Returns how many events
-    /// left memory or were forgotten.
+    /// Keep to the limits: forget what is past the age limit, and when the
+    /// database is over its size limit, bring it back to 90% of it, the
+    /// lowest-ranked of a sample of the least used first. Returns how many
+    /// events were forgotten.
     pub fn evict(&mut self, r: &Retention, rank: impl Fn(&Store, &Event) -> f64) -> usize {
         let now = now();
-        // past this node's own age limit, if it has one
-        let dead: Vec<Id> = match r.max_age {
-            Some(age) => self
-                .ev
-                .values()
-                .filter(|e| !self.protected(e) && e.created_at + age < now)
-                .map(|e| e.id)
-                .collect(),
-            None => vec![],
-        };
-        let mut n = dead.len();
-        for id in dead {
-            self.remove(&id);
-        }
-        if let (Some(age), Some(d)) = (r.max_age, self.disk.as_mut()) {
-            let (own, pinned) = (self.own, &self.pinned);
-            n += d.forget_before(now.saturating_sub(age), |id, kind, pk| {
-                *pk == own || pinned.contains(id) || is_metadata(kind)
-            });
-        }
-        if self.ev.len() > r.max_events {
-            let target = r.max_events - r.max_events / 10;
-            // lowest-ranked first; ties by id, so every run agrees
-            let mut cands: Vec<(f64, Id)> = self
-                .ev
-                .values()
-                .filter(|e| !self.protected(e))
-                .map(|e| (rank(self, e), e.id))
-                .collect();
-            cands.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let victims: Vec<(f64, Id)> = cands.into_iter().take(self.ev.len() - target).collect();
-            n += victims.len();
-            for (score, id) in victims {
-                // with a disk cache, memory only lets go; it stays on disk
-                // with its rank, which the disk cache's own eviction starts from
-                if let Some(d) = self.disk.as_mut() {
-                    d.set_rank(&id, score);
+        let mut n = 0;
+        if let Some(age) = r.max_age {
+            loop {
+                let old = self.db.older_than(now.saturating_sub(age), 1000);
+                let victims: Vec<Ev> = self
+                    .rows(old)
+                    .into_iter()
+                    .filter(|e| !self.protected(e))
+                    .collect();
+                if victims.is_empty() {
+                    break;
                 }
-                self.unload(&id);
+                for e in victims {
+                    self.remove(&e.id);
+                    n += 1;
+                }
             }
         }
-        if let Some(d) = self.disk.as_mut() {
-            let (own, pinned, mem) = (self.own, &self.pinned, &self.ev);
-            let gone = d.enforce(|id, kind, pk| {
-                *pk == own || pinned.contains(id) || is_metadata(kind) || mem.contains_key(id)
-            });
-            if gone > 0 {
-                tracing::info!(
-                    forgotten = gone,
-                    "disk cache over its limit: forgot the lowest-ranked events"
-                );
+        if self.db.size() > self.db.limit() {
+            let target = self.db.limit() - self.db.limit() / 10;
+            while self.db.size() > target {
+                let sample: Vec<Ev> = self
+                    .rows(self.db.eviction_sample(now, 2000))
+                    .into_iter()
+                    .filter(|e| !self.protected(e))
+                    .collect();
+                if sample.is_empty() {
+                    break;
+                }
+                let mut ranked: Vec<(f64, Ev)> =
+                    sample.into_iter().map(|e| (rank(self, &e), e)).collect();
+                ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+                // the lower half of each sample goes, until under the target
+                let take = ranked.len().div_ceil(2);
+                for (_, e) in ranked.into_iter().take(take) {
+                    self.remove(&e.id);
+                    n += 1;
+                    if self.db.size() <= target {
+                        break;
+                    }
+                }
             }
+            tracing::info!(
+                forgotten = n,
+                "event store over its limit: forgot the lowest-ranked events"
+            );
+            self.db.vacuum();
         }
-        // forget presence of authors with nothing left here and long gone
+        // forget the presence of authors long gone
         let cutoff = now.saturating_sub(PRESENCE_TTL);
-        let ev = &self.ev;
-        if self.last_seen.len() > 4 * ev.len() + 1024 {
-            let alive: HashSet<H32> = ev.values().map(|e| e.pubkey).collect();
-            self.last_seen
-                .retain(|pk, t| *t >= cutoff || alive.contains(pk));
+        if self.last_seen.len() > 100_000 {
+            self.last_seen.retain(|_, t| *t >= cutoff);
         }
-        self.pop.retain(|_, (s, t)| decayed(*s, *t, now) >= 0.05);
         n
     }
 
@@ -656,53 +467,55 @@ impl Store {
 
     /// Record use of an event (viewed, fetched by a peer, returned by a search).
     pub fn bump(&mut self, id: &Id, w: f32) {
-        if !self.ev.contains_key(id) {
+        if !self.holds(id) {
             return;
         }
         let now = now();
-        let p = self.pop.entry(*id).or_insert((0.0, now));
-        *p = ((decayed(p.0, p.1, now) as f32) + w, now);
+        let (_, _, s, t) = self.db.counts(id);
+        self.db.set_pop(id, (decayed(s, t, now) as f32) + w, now);
     }
     pub fn popularity(&self, id: &Id) -> f64 {
-        self.pop
-            .get(id)
-            .map(|(s, t)| decayed(*s, *t, now()))
-            .unwrap_or(0.0)
+        let (_, _, s, t) = self.db.counts(id);
+        decayed(s, t, now())
     }
     /// Events citing `id` with a `q` tag.
     pub fn cited_by(&self, id: &Id) -> usize {
-        self.cites.get(id).copied().unwrap_or(0) as usize
+        self.db.counts(id).1 as usize
     }
     /// ln(1 + use + 2·citations): what eviction weighs against age.
     pub fn keep_score(&self, id: &Id) -> f64 {
-        (1.0 + self.popularity(id) + 2.0 * self.cited_by(id) as f64).ln()
+        let (_, cites, s, t) = self.db.counts(id);
+        (1.0 + decayed(s, t, now()) + 2.0 * cites as f64).ln()
     }
     pub fn export_popularity(&self, max: usize) -> Vec<crate::pb::Popularity> {
-        let mut v: Vec<(&Id, &(f32, u64))> = self.pop.iter().collect();
-        v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
-        v.into_iter()
-            .take(max)
-            .map(|(id, (s, t))| crate::pb::Popularity {
+        self.db
+            .top_pop(max)
+            .into_iter()
+            .map(|(id, score, at)| crate::pb::Popularity {
                 id: id.0.to_vec(),
-                score: *s,
-                at: *t,
+                score,
+                at,
             })
             .collect()
     }
+    /// Popularity saved by an earlier run, where newer than what the database
+    /// has (a database kept in memory starts empty; one on disk has its own).
     pub fn load_popularity(&mut self, entries: &[crate::pb::Popularity]) {
         for p in entries {
-            if let Some(id) = Id::from_bytes(&p.id) {
-                self.pop.insert(id, (p.score, p.at));
+            if let Some(id) = Id::from_bytes(&p.id)
+                && self.db.counts(&id).3 < p.at
+            {
+                self.db.set_pop(&id, p.score, p.at);
             }
         }
     }
 
-    /// Ranked full-text hits that are still cached.
+    /// Ranked full-text hits that are still kept.
     pub fn search(&self, query: &str, cap: usize) -> Vec<Hit> {
         self.index
             .search(query, cap)
             .into_iter()
-            .filter(|h| self.ev.contains_key(&h.id))
+            .filter(|h| self.holds(&h.id))
             .collect()
     }
 
@@ -711,11 +524,22 @@ impl Store {
         *ls = (*ls).max(t);
     }
 
+    /// Change the database's size limit (it applies at the next eviction).
+    pub fn set_limit(&mut self, bytes: u64) {
+        self.db.set_limit(bytes);
+    }
+
+    /// Write everything out and release the database directory (the node is
+    /// shutting down; later writes are not indexed).
+    pub fn close(&mut self) {
+        self.index.close();
+        self.db.commit();
+    }
+
+    /// Make recent writes durable and searchable.
     pub fn flush(&mut self) {
         self.index.commit();
-        if let Some(d) = self.disk.as_mut() {
-            d.commit();
-        }
+        self.db.commit();
     }
 }
 
@@ -731,18 +555,20 @@ mod tests {
     fn storage(dir: &std::path::Path, disk: Option<u64>) -> Storage {
         Storage {
             dir: dir.to_path_buf(),
-            disk_limit: disk,
-            hot: 200_000,
+            on_disk: disk.is_some(),
+            limit: disk.unwrap_or(1 << 30),
+            memory: 64 << 20,
         }
     }
-    /// A store with a disk cache, as nodes run by default (when built with one).
+    /// A store on disk, as nodes run by default.
     fn reopen(dir: &std::path::Path, pins: HashSet<Id>) -> Store {
-        Store::open(
-            &storage(dir, cfg!(feature = "disk").then_some(1 << 30)),
-            me().pubkey,
-            pins,
-        )
-        .unwrap()
+        Store::open(&storage(dir, Some(1 << 30)), me().pubkey, pins).unwrap()
+    }
+    /// Shrink the limit to `frac` of what is stored now, and evict.
+    fn squeeze(s: &mut Store, frac: f64, rank: impl Fn(&Store, &Event) -> f64) -> usize {
+        let (size, ..) = s.usage();
+        s.set_limit((size as f64 * frac) as u64);
+        s.evict(&keep(), rank)
     }
 
     fn tmpdir(name: &str) -> PathBuf {
@@ -776,11 +602,9 @@ mod tests {
         assert_eq!(q(&s, serde_json::json!({"#c":["math"]})).len(), 2);
 
         // profile replaced by newer
-        let p1 = other.sign(K_PROFILE, vec![], "a".into());
-        s.insert(p1);
-        let mut p2 = other.sign(K_PROFILE, vec![], "b".into());
-        p2.created_at += 1; // signature not rechecked by store
-        s.insert(p2);
+        let p1 = at(&other, K_PROFILE, vec![], "a", now());
+        s.insert(p1.clone());
+        s.insert(at(&other, K_PROFILE, vec![], "b", p1.created_at + 1));
         assert_eq!(
             s.replaceable(&other.pubkey, K_PROFILE, "").unwrap().text(),
             "b"
@@ -788,14 +612,13 @@ mod tests {
 
         // an author going silent changes nothing: nodes forget by their own rules
         s.last_seen.insert(other.pubkey, 1);
-        assert_eq!(s.evict(&keep(1000), Store::usage_rank), 0);
+        assert_eq!(s.evict(&keep(), Store::usage_rank), 0);
         // a node that forgets after an hour drops the old reply, never its own root
         let hour = Retention {
-            max_events: 1000,
             max_age: Some(3600),
         };
         assert_eq!(s.evict(&hour, Store::usage_rank), 1);
-        assert!(s.contains(&root.id) && !s.contains(&reply.id));
+        assert!(s.holds(&root.id) && !s.holds(&reply.id));
 
         // pinned content survives
         s.insert(reply.clone());
@@ -804,11 +627,8 @@ mod tests {
 
         s.flush();
         drop(s);
-        if !cfg!(feature = "disk") {
-            return; // memory only: nothing survives a restart
-        }
         let s2 = reopen(&dir, HashSet::from([reply.id]));
-        assert!(s2.contains(&root.id) && s2.contains(&reply.id) && s2.pinned.contains(&reply.id));
+        assert!(s2.holds(&root.id) && s2.holds(&reply.id) && s2.pinned.contains(&reply.id));
         assert_eq!(
             s2.replaceable(&other.pubkey, K_PROFILE, "").unwrap().text(),
             "b"
@@ -901,7 +721,7 @@ mod tests {
         s.insert(post.clone());
         let del = at(&a, K_DELETE, tg(&[&["e", &post.id.hex()]]), "", 101);
         assert!(matches!(s.insert(del), Insert::Rejected(m) if m.contains("public")));
-        assert!(s.contains(&post.id), "even its author cannot take it back");
+        assert!(s.holds(&post.id), "even its author cannot take it back");
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -949,7 +769,7 @@ mod tests {
         );
         // the replaced version is gone from every index
         assert_eq!(q(&s, serde_json::json!({"#c": ["m"]})).len(), 2);
-        assert_eq!(s.iter().count(), 2);
+        assert_eq!(s.len(), 2);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1070,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn eviction_cap_spares_own_pinned_and_metadata() {
+    fn eviction_spares_own_pinned_and_metadata() {
         let (mut s, dir) = open("cap");
         let (me, other) = (me(), Keys::generate());
         let mine = at(&me, K_POST, tg(&[&["c", "m"]]), "mine", 1);
@@ -1086,24 +906,22 @@ mod tests {
         for p in &posts {
             s.insert(p.clone());
         }
-        assert_eq!(s.evict(&keep(1000), Store::usage_rank), 0);
+        assert_eq!(s.evict(&keep(), Store::usage_rank), 0, "under the limit");
         assert_eq!(s.len(), 23);
-        let n = s.evict(&keep(10), Store::usage_rank);
-        assert_eq!(s.len(), 9, "trimmed to 90% of the cap");
-        assert_eq!(n, 14);
-        assert!(s.contains(&mine.id) && s.contains(&pinned.id) && s.contains(&profile.id));
+        let n = squeeze(&mut s, 0.5, Store::usage_rank);
+        let (size, limit, ..) = s.usage();
+        assert!(size <= limit - limit / 10, "down to 90% of the limit");
+        assert!(n >= 10 && s.len() == 23 - n);
+        assert!(s.holds(&mine.id) && s.holds(&pinned.id) && s.holds(&profile.id));
         assert!(
-            s.contains(&posts[19].id) && !s.contains(&posts[0].id),
+            s.holds(&posts[19].id) && !s.holds(&posts[0].id),
             "oldest go first"
         );
         let _ = fs::remove_dir_all(dir);
     }
 
-    fn keep(max_events: usize) -> Retention {
-        Retention {
-            max_events,
-            max_age: None,
-        }
+    fn keep() -> Retention {
+        Retention { max_age: None }
     }
 
     #[test]
@@ -1116,8 +934,8 @@ mod tests {
         s.touch(other.pubkey, 5); // presence never moves backwards
         assert_eq!(s.last_seen[&other.pubkey], 1000);
         // unseen for decades, still kept while there is room
-        assert_eq!(s.evict(&keep(1000), Store::usage_rank), 0);
-        assert!(s.contains(&old.id));
+        assert_eq!(s.evict(&keep(), Store::usage_rank), 0);
+        assert!(s.holds(&old.id));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1138,34 +956,39 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
-    #[cfg(feature = "disk")]
     #[test]
-    fn memory_lets_go_and_the_disk_cache_keeps() {
-        let (mut s, dir) = open("spill");
+    fn memory_is_a_cache_over_the_database() {
+        let dir = tmpdir("spill");
         let (me, other) = (me(), Keys::generate());
+        // a cache of 1 MiB, far less than what is stored
+        let at_dir = Storage {
+            memory: 1 << 20,
+            ..storage(&dir, Some(1 << 30))
+        };
+        let mut s = Store::open(&at_dir, me.pubkey, HashSet::new()).unwrap();
+        let body = "x".repeat(4000);
         let root = at(&other, K_POST, tg(&[&["c", "m"]]), "root", 50);
         s.insert(root.clone());
-        let replies: Vec<Event> = (0..30)
-            .map(|i| reply_to(&other, &root, &root, 100 + i))
+        let replies: Vec<Event> = (0..600)
+            .map(|i| {
+                let mut r = reply_to(&other, &root, &root, 100 + i);
+                r.content = body.clone().into_bytes();
+                r.id = Event::compute_id(&r.pubkey, 100 + i, K_POST, &r.tags, &r.content, "");
+                r
+            })
             .collect();
         for e in &replies {
             s.insert(e.clone());
         }
-        let mine = at(&me, K_POST, tg(&[&["c", "m"]]), "mine", 10);
-        s.insert(mine.clone());
-        // memory holds 10: the rest leave memory, oldest first, but stay on disk
-        let n = s.evict(&keep(10), |_, e| e.created_at as f64);
-        assert!(n > 0 && s.len() <= 10);
-        assert!(s.contains(&mine.id), "own events stay in memory");
-        assert!(!s.contains(&root.id) && s.holds(&root.id));
-        assert_eq!(s.disk_usage().unwrap().2, 32);
-        // queries fall through: by id, by reference, by time
+        let (used, allowed, cached) = s.memory();
+        assert!(used <= allowed + 8192, "the cache keeps to its budget");
+        assert!(cached < 601, "not everything is in memory");
+        // everything is still there: by id, by reference, by time
+        assert!(replies.iter().all(|r| s.get(&r.id).is_some()));
         assert_eq!(q(&s, serde_json::json!({"ids": [root.id.hex()]})).len(), 1);
-        assert_eq!(q(&s, serde_json::json!({"#e": [root.id.hex()]})).len(), 30);
-        assert_eq!(
-            q(&s, serde_json::json!({"kinds": [K_POST], "limit": 32})).len(),
-            32
-        );
+        assert_eq!(q(&s, serde_json::json!({"#e": [root.id.hex()]})).len(), 600);
+        assert_eq!(s.children(&root.id).len(), 600);
+        assert_eq!(s.replies_under(&root.id), 600);
         assert_eq!(
             q(
                 &s,
@@ -1174,31 +997,23 @@ mod tests {
             .len(),
             7
         );
-        // a re-sent event already on disk is a duplicate, not new
         assert!(matches!(s.insert(root.clone()), Insert::Duplicate(_)));
-        // loading brings it back into memory with what refers to it
-        assert!(s.load(&root.id).is_some());
-        assert!(s.contains(&root.id) && s.children(&root.id).len() == 30);
-        // a restart starts from the disk cache
+        // a restart starts from the database
+        s.flush();
         drop(s);
-        let s = Store::open(
-            &Storage {
-                hot: 5,
-                ..storage(&dir, Some(1 << 30))
-            },
-            me.pubkey,
-            HashSet::new(),
-        )
-        .unwrap();
-        assert!(s.contains(&mine.id), "always kept");
-        assert_eq!(s.len(), 6, "own events plus the five newest");
-        assert!(s.holds(&root.id));
+        let s = Store::open(&at_dir, me.pubkey, HashSet::new()).unwrap();
+        assert_eq!(s.len(), 601);
+        assert!(s.holds(&root.id) && s.children(&root.id).len() == 600);
+        assert_eq!(
+            s.search("root", 10).len(),
+            1,
+            "the search index is on disk too"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
-    #[cfg(feature = "disk")]
     #[test]
-    fn the_disk_cache_keeps_to_its_size() {
+    fn the_database_keeps_to_its_size() {
         let dir = tmpdir("disklimit");
         let (me, other) = (me(), Keys::generate());
         let mut s =
@@ -1216,20 +1031,16 @@ mod tests {
         for e in &theirs {
             s.insert(e.clone());
         }
-        // memory lets go of all but 10, with their age as rank; then the disk
-        // cache forgets the lowest-ranked of those until it fits
-        s.evict(&keep(10), |_, e| e.created_at as f64);
-        let (size, limit, n) = s.disk_usage().unwrap();
-        assert!(size <= limit, "{size} > {limit}");
+        // the lowest-ranked (here: the oldest) go until it fits
+        s.evict(&keep(), |_, e| e.created_at as f64);
+        let (size, limit, n, on_disk) = s.usage();
+        assert!(on_disk && size <= limit, "{size} > {limit}");
         assert!(n < 205);
         assert!(
             mine.iter().all(|e| s.holds(&e.id)),
             "own events are never forgotten"
         );
-        assert!(
-            theirs.iter().rev().take(10).all(|e| s.holds(&e.id)),
-            "nor what is in memory"
-        );
+        assert!(theirs.iter().rev().take(10).all(|e| s.holds(&e.id)));
         assert!(!s.holds(&theirs[0].id), "the lowest-ranked went first");
         let _ = fs::remove_dir_all(dir);
     }
@@ -1241,7 +1052,7 @@ mod tests {
         let mut s = Store::open(&storage(&dir, None), me.pubkey, HashSet::new()).unwrap();
         let e = at(&me, K_POST, vec![], "here", 10);
         s.insert(e.clone());
-        assert!(s.contains(&e.id) && s.disk_usage().is_none());
+        assert!(s.holds(&e.id) && !s.usage().3);
         assert!(!dir.exists(), "no files at all");
         drop(s);
         let s = Store::open(&storage(&dir, None), me.pubkey, HashSet::new()).unwrap();
@@ -1310,10 +1121,9 @@ mod tests {
         }
         // a node that values A's work (say, by reputation) keeps A's posts, whatever their age
         let favour_a = |_: &Store, e: &Event| if e.pubkey == a.pubkey { 1.0 } else { 0.0 };
-        s.evict(&keep(10), favour_a);
-        assert_eq!(s.len(), 9);
-        assert!(from_a.iter().all(|e| s.contains(&e.id)));
-        assert_eq!(from_b.iter().filter(|e| s.contains(&e.id)).count(), 3);
+        squeeze(&mut s, 0.7, favour_a);
+        assert!(from_a.iter().all(|e| s.holds(&e.id)));
+        assert!(from_b.iter().filter(|e| s.holds(&e.id)).count() < 6);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1355,10 +1165,10 @@ mod tests {
             ));
         }
         s.bump(&hot.id, 50.0);
-        s.evict(&keep(10), Store::usage_rank);
-        assert_eq!(s.len(), 9);
-        assert!(s.contains(&old_cited.id), "cited content survives the cap");
-        assert!(s.contains(&hot.id), "used content survives the cap");
+        squeeze(&mut s, 0.5, Store::usage_rank);
+        assert!(s.len() < 19);
+        assert!(s.holds(&old_cited.id), "cited content survives the cap");
+        assert!(s.holds(&hot.id), "used content survives the cap");
         let _ = fs::remove_dir_all(dir);
     }
 

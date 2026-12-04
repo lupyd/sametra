@@ -257,7 +257,7 @@ fn tree(st: &Store, m: &Model, e: &Ev, depth: usize, budget: &mut usize, cx: &Cx
 }
 
 async fn get_or_fetch(node: &Arc<Node>, id: &Id) -> Option<Ev> {
-    if let Some(e) = node.store.lock().load(id) {
+    if let Some(e) = node.store.lock().get(id) {
         return Some(e);
     }
     let f = Filter {
@@ -292,13 +292,14 @@ async fn info(node: &Arc<Node>, _: Empty) -> R<InfoResponse> {
         pubkey: node.keys.pubkey.hex(),
         npub: node.keys.npub(),
         name: name_of(&st, &node.keys.pubkey),
-        events_cached: st
-            .disk_usage()
-            .map(|(_, _, n)| n as u32)
-            .unwrap_or(st.len() as u32),
-        events_in_memory: st.len() as u32,
-        disk_bytes: st.disk_usage().map(|(b, _, _)| b).unwrap_or(0),
-        disk_limit: st.disk_usage().map(|(_, l, _)| l).unwrap_or(0),
+        events_cached: st.len() as u32,
+        events_in_memory: st.memory().2 as u32,
+        memory_bytes: st.memory().0,
+        memory_limit: st.memory().1,
+        // the database: its size and limit, on disk or (store_in_memory) in memory
+        disk_bytes: st.usage().0,
+        disk_limit: st.usage().1,
+        store_in_memory: !st.usage().3,
         pinned: st.pinned.len() as u32,
         following: node.following.lock().iter().map(idb).collect(),
         relay_all: node.cfg.relay_all,
@@ -312,10 +313,9 @@ async fn info(node: &Arc<Node>, _: Empty) -> R<InfoResponse> {
         },
         dial_error: net.dial_error,
         public_addr: node.cfg.public_addr.clone().unwrap_or_default(),
-        // recent mentions are in memory: counting them never reads the disk cache
+        // unread: the newest that tag me (an index lookup), counted
         unread: addressed_to_me(
             &st,
-            true,
             &node.keys.pubkey,
             node.notifications_read
                 .load(std::sync::atomic::Ordering::Relaxed),
@@ -531,7 +531,7 @@ async fn files(node: &Arc<Node>, r: FilesRequest) -> R<FilesResponse> {
     } else {
         st.search(r.query.trim(), 2000)
             .into_iter()
-            .filter_map(|h| st.get(&h.id).cloned())
+            .filter_map(|h| st.get(&h.id))
             .filter(|e| e.kind == K_FILE && author.is_none_or(|a| e.pubkey == a))
             .take(limit)
             .collect()
@@ -678,7 +678,7 @@ async fn thread(node: &Arc<Node>, r: IdRequest) -> R<ThreadResponse> {
             .collect(),
         ref_events: root
             .ids("q")
-            .filter_map(|r| st.get(&r).map(|e| view(&st, &m, e, false, &cx)))
+            .filter_map(|r| st.get(&r).map(|e| view(&st, &m, &e, false, &cx)))
             .collect(),
         path: path.iter().map(|e| view(&st, &m, e, false, &cx)).collect(),
     })
@@ -730,7 +730,7 @@ async fn chain(node: &Arc<Node>, r: ChainRequest) -> R<ChainResponse> {
                 if nodes.contains_key(&pid) || nodes.len() >= MAX_NODES {
                     continue;
                 }
-                let local = node.store.lock().get(&pid).cloned();
+                let local = node.store.lock().get(&pid);
                 let got = match local {
                     Some(x) => Some(x),
                     None if fetched < 20 => {
@@ -1298,23 +1298,11 @@ fn notification_reason(
 }
 
 /// Events addressed to me newer than `since`, newest first.
-fn addressed_to_me(
-    st: &Store,
-    hot: bool,
-    me: &H32,
-    since: u64,
-    cap: usize,
-) -> Vec<(&'static str, Ev)> {
-    let query = |f: &Filter| {
-        if hot {
-            st.query_hot(f, usize::MAX)
-        } else {
-            st.query(f, usize::MAX)
-        }
-    };
-    // (our own posts are always in memory)
+fn addressed_to_me(st: &Store, me: &H32, since: u64, cap: usize) -> Vec<(&'static str, Ev)> {
+    // the newest that tag me: a few more than asked for, as some are not for me
+    let query = |f: &Filter| st.query(f, cap.saturating_mul(4).max(200));
     let mine: std::collections::HashSet<Id> = st
-        .query_hot(
+        .query(
             &Filter {
                 authors: Some(vec![*me]),
                 kinds: Some(vec![K_POST]),
@@ -1365,7 +1353,7 @@ async fn notifications(node: &Arc<Node>, r: NotificationsRequest) -> R<Notificat
     let cx = Cx::of(node);
     let (out, newest) = {
         let st = node.store.lock();
-        let all = addressed_to_me(&st, false, &node.keys.pubkey, 0, limit);
+        let all = addressed_to_me(&st, &node.keys.pubkey, 0, limit);
         let unread = all.iter().filter(|(_, e)| e.created_at > read).count() as u32;
         let newest = all.iter().map(|(_, e)| e.created_at).max().unwrap_or(0);
         let list = all
@@ -1508,7 +1496,7 @@ async fn profile(node: &Arc<Node>, r: ProfileRequest) -> R<ProfileResponse> {
             .best(&pk, 5)
             .iter()
             .filter_map(|id| st.get(id))
-            .map(|e| view(&st, &m, e, false, &cx))
+            .map(|e| view(&st, &m, &e, false, &cx))
             .collect(),
         last_seen: st.last_seen.get(&pk).copied().unwrap_or(0),
         humanity: round2(hum.user(&pk)),
@@ -1816,8 +1804,8 @@ fn cap_scores(node: &Arc<Node>) -> Arc<CapScores> {
             let Some(res) = st.get(&rid).filter(|e| e.kind == K_JOB_RESULT) else {
                 continue;
             };
-            let req = res.ids("e").next().and_then(|i| st.get(&i).cloned());
-            let cap = param(res, "capability")
+            let req = res.ids("e").next().and_then(|i| st.get(&i));
+            let cap = param(&res, "capability")
                 .or(req.as_deref().and_then(|q| param(q, "capability")))
                 .unwrap_or("")
                 .to_string();
@@ -2021,12 +2009,7 @@ async fn request(node: &Arc<Node>, r: JobRequest) -> R<Ack> {
         return Err("that is your own capability".into());
     }
     let cap = r.capability.trim().to_string();
-    let lookup = |node: &Arc<Node>| {
-        node.store
-            .lock()
-            .replaceable(&provider, K_CAPABILITY, &cap)
-            .cloned()
-    };
+    let lookup = |node: &Arc<Node>| node.store.lock().replaceable(&provider, K_CAPABILITY, &cap);
     let ann = match lookup(node) {
         Some(a) => Some(a),
         None => {
@@ -2089,7 +2072,7 @@ fn readable(st: &Store, e: &Event, provider: &H32, cap: &str) -> String {
     }
     let spec = st
         .replaceable(provider, K_CAPABILITY, cap)
-        .and_then(|a| spec_of(a));
+        .and_then(|a| spec_of(&a));
     match spec {
         Some(s) if e.content_type == crate::schema::media_type(&s.input_message) => {
             crate::schema::to_json(&s.input_descriptor, &s.input_message, &e.content)

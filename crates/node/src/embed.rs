@@ -568,7 +568,7 @@ mod client {
                 let posts: Vec<(Id, String)> = {
                     let st = node.store.lock();
                     ids.iter()
-                        .filter_map(|id| st.get(id).map(|e| (*id, text_of(e))))
+                        .filter_map(|id| st.get(id).map(|e| (*id, text_of(&e))))
                         .filter(|x| !x.1.trim().is_empty())
                         .collect()
                 };

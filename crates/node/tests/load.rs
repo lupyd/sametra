@@ -157,10 +157,17 @@ fn crypto() {
 #[ignore = "benchmark"]
 async fn a_growing_cache() {
     let total = big();
+    // SAMETRA_LOAD_MEMORY: the memory cache (default 128M); SAMETRA_LOAD_NO_DISK:
+    // the database in memory instead of on disk
     let a = spawn(|c| {
-        c.max_events = total * 2;
+        c.disk_cache = Some(64 << 30);
+        c.memory_cache = std::env::var("SAMETRA_LOAD_MEMORY")
+            .ok()
+            .and_then(|m| m.trim_end_matches('M').parse::<u64>().ok())
+            .map_or(128 << 20, |m| m << 20);
         if std::env::var("SAMETRA_LOAD_NO_DISK").is_ok() {
             c.disk_cache = None;
+            c.memory_db = 64 << 30;
         }
     })
     .await;
@@ -295,12 +302,15 @@ async fn a_growing_cache() {
         pct(&mut rate, 1.0)
     );
 
-    // a full cache: one eviction pass down to 3/4 (ranked by standing)
+    // a full store: the limit drops to 3/4 of its size; one eviction pass
+    // (ranked by standing, over samples of the least used)
+    {
+        let mut st = a.node.store.lock();
+        let (size, ..) = st.usage();
+        st.set_limit(size * 3 / 4);
+    }
     let ranking = a.node.ranking();
-    let r = sametra_node::store::Retention {
-        max_events: total * 3 / 4,
-        max_age: None,
-    };
+    let r = sametra_node::store::Retention { max_age: None };
     let t = Instant::now();
     let evicted = a.node.store.lock().evict(&r, |s, e| ranking(s, e));
     eprintln!(

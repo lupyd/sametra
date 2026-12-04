@@ -21,8 +21,12 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
 
-/// The disk cache's default size limit: 2 GiB.
+/// The event database's default size limit on disk: 2 GiB.
 pub const DEFAULT_DISK_CACHE: u64 = 2 << 30;
+/// Its default limit when it is kept in memory instead: 512 MiB.
+pub const DEFAULT_MEMORY_DB: u64 = 512 << 20;
+/// Decoded events memory keeps by default: 128 MiB.
+pub const DEFAULT_MEMORY_CACHE: u64 = 128 << 20;
 
 pub struct Config {
     pub listen: String,
@@ -32,11 +36,13 @@ pub struct Config {
     /// Posts whose subtrees a scoped node keeps (`--follow`).
     pub follow: Vec<Id>,
     pub relay_all: bool,
-    /// How many events memory holds (the hot part of the cache).
-    pub max_events: usize,
-    /// The disk cache's size limit in bytes; None: everything stays in memory
-    /// and no events are written to disk.
+    /// Bytes of decoded events memory keeps (a cache over the event database).
+    pub memory_cache: u64,
+    /// The event database on disk, with this size limit in bytes; None: it is
+    /// kept in memory (limited to `memory_db`) and nothing is written.
     pub disk_cache: Option<u64>,
+    /// The size limit of the event database when it is kept in memory.
+    pub memory_db: u64,
     pub max_peers: usize,
     /// What to forget first when the cache is full.
     pub keep: Keep,
@@ -102,8 +108,9 @@ impl Default for Config {
             public_addr: None,
             follow: vec![],
             relay_all: true,
-            max_events: 200_000,
-            disk_cache: cfg!(feature = "disk").then_some(DEFAULT_DISK_CACHE),
+            memory_cache: DEFAULT_MEMORY_CACHE,
+            disk_cache: Some(DEFAULT_DISK_CACHE),
+            memory_db: DEFAULT_MEMORY_DB,
             max_peers: 8,
             keep: Keep::Balanced,
             max_age: None,
@@ -273,8 +280,9 @@ impl Node {
             .collect();
         let storage = crate::store::Storage {
             dir: cfg.data.join("store"),
-            disk_limit: cfg.disk_cache,
-            hot: cfg.max_events,
+            on_disk: cfg.disk_cache.is_some(),
+            limit: cfg.disk_cache.unwrap_or(cfg.memory_db),
+            memory: cfg.memory_cache,
         };
         let mut store = Store::open(&storage, keys.pubkey, pins)?;
         store.load_popularity(&state.popularity);
@@ -532,10 +540,14 @@ impl Node {
     }
 
     /// This node's ranking of what to keep (see [`Keep`]). The model is built
-    /// first, so ranking needs no further locks; only when the cache is full or an
+    /// first, so ranking needs no further locks; only when the store is full or an
     /// age limit is set does it cost anything.
     pub fn ranking(&self) -> impl Fn(&Store, &Event) -> f64 + use<> {
-        let (full, keep) = (self.store.lock().len() > self.cfg.max_events, self.cfg.keep);
+        let full = {
+            let (size, limit, _, _) = self.store.lock().usage();
+            size > limit || self.cfg.max_age.is_some()
+        };
+        let keep = self.cfg.keep;
         let model =
             (full && matches!(keep, Keep::Balanced | Keep::Reputation)).then(|| self.model());
         move |s: &Store, e: &Event| {
@@ -910,34 +922,40 @@ where
 
 // ---- background tasks ------------------------------------------------------
 
+/// Background upkeep. Tasks hold the node weakly: they end when it is gone.
 pub fn spawn_background(node: Arc<Node>) {
     // heartbeat
-    let n = node.clone();
+    let w = Arc::downgrade(&node);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(120));
         loop {
             tick.tick().await;
+            let Some(n) = w.upgrade() else { break };
             n.heartbeat();
         }
     });
 
     // maintenance: flush, evict, compact, forget old ephemeral ids, save address book
-    let n = node;
+    let w = Arc::downgrade(&node);
+    drop(node);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         let mut i = 0u64;
         loop {
             tick.tick().await;
+            let Some(n) = w.upgrade() else { break };
             i += 1;
             n.store.lock().flush();
-            // over the cap: evict now (a burst must not wait a minute); the age
+            // over the limit: evict now (a burst must not wait a minute); the age
             // limit and the rest of the upkeep run every minute
-            let over = n.store.lock().len() > n.cfg.max_events;
+            let over = {
+                let (size, limit, _, _) = n.store.lock().usage();
+                size > limit
+            };
             if over || i.is_multiple_of(12) {
                 let evicted = {
                     let rank = n.ranking();
                     let r = crate::store::Retention {
-                        max_events: n.cfg.max_events,
                         max_age: n.cfg.max_age,
                     };
                     let mut st = n.store.lock();

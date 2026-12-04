@@ -78,7 +78,8 @@ pub struct Hit {
 }
 
 pub struct Index {
-    writer: Mutex<IndexWriter>,
+    /// None once closed (the directory's lock released)
+    writer: Mutex<Option<IndexWriter>>,
     reader: IndexReader,
     any: QueryParser,
     every: QueryParser,
@@ -86,12 +87,22 @@ pub struct Index {
     f_title: Field,
     f_body: Field,
     analyzer: Mutex<TextAnalyzer>,
-    ids: HashSet<Id>,
     dirty: AtomicBool,
 }
 
 impl Index {
+    /// An index in memory (tests, and nodes whose events stay in memory).
     pub fn new() -> tantivy::Result<Index> {
+        Self::open(None).map_err(tantivy::TantivyError::InternalError)
+    }
+
+    /// The index in `dir` (memory-mapped: the operating system keeps the hot
+    /// parts in memory), created if missing; in memory when None.
+    pub fn open(dir: Option<&std::path::Path>) -> Result<Index, String> {
+        Self::open_in(dir).map_err(|e| format!("search index: {e}"))
+    }
+
+    fn open_in(dir: Option<&std::path::Path>) -> tantivy::Result<Index> {
         let text = TextOptions::default().set_indexing_options(
             TextFieldIndexing::default()
                 .set_tokenizer(TOKENIZER)
@@ -101,7 +112,15 @@ impl Index {
         let f_id = sb.add_bytes_field("id", STORED | tantivy::schema::INDEXED);
         let f_title = sb.add_text_field("title", text.clone());
         let f_body = sb.add_text_field("body", text);
-        let index = tantivy::Index::create_in_ram(sb.build());
+        let schema = sb.build();
+        let index = match dir {
+            Some(d) => {
+                std::fs::create_dir_all(d)?;
+                let mmap = tantivy::directory::MmapDirectory::open(d)?;
+                tantivy::Index::open_or_create(mmap, schema)?
+            }
+            None => tantivy::Index::create_in_ram(schema),
+        };
         let analyzer = analyzer();
         index.tokenizers().register(TOKENIZER, analyzer.clone());
         let writer = index.writer_with_num_threads(1, WRITER_BYTES)?;
@@ -112,7 +131,7 @@ impl Index {
         every.set_field_boost(f_title, 2.0);
         every.set_conjunction_by_default();
         Ok(Index {
-            writer: Mutex::new(writer),
+            writer: Mutex::new(Some(writer)),
             reader,
             any,
             every,
@@ -120,20 +139,21 @@ impl Index {
             f_title,
             f_body,
             analyzer: Mutex::new(analyzer),
-            ids: HashSet::new(),
             dirty: AtomicBool::new(false),
         })
     }
 
+    /// Documents indexed (committing pending ones first).
     pub fn len(&self) -> usize {
-        self.ids.len()
+        self.commit();
+        self.reader.searcher().num_docs() as usize
     }
     pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+        self.len() == 0
     }
 
     pub fn add(&mut self, e: &Event) {
-        if !indexed(e.kind) || !self.ids.insert(e.id) {
+        if !indexed(e.kind) {
             return;
         }
         let (f_title, f_body) = (self.f_title, self.f_body);
@@ -161,29 +181,35 @@ impl Index {
         doc.add_bytes(self.f_id, &e.id.0[..]);
         doc.add_text(f_title, titles.join(" "));
         doc.add_text(f_body, body);
-        if let Err(err) = self.writer.lock().add_document(doc) {
+        // an upsert: indexing an event again replaces it
+        let w = self.writer.lock();
+        let Some(w) = w.as_ref() else { return };
+        w.delete_term(Term::from_field_bytes(self.f_id, &e.id.0));
+        if let Err(err) = w.add_document(doc) {
             tracing::warn!(error = %err, "indexing failed");
         }
         self.dirty.store(true, Ordering::Relaxed);
     }
 
     pub fn remove(&mut self, id: &Id) {
-        if self.ids.remove(id) {
-            self.writer
-                .lock()
-                .delete_term(Term::from_field_bytes(self.f_id, &id.0));
+        if let Some(w) = self.writer.lock().as_ref() {
+            w.delete_term(Term::from_field_bytes(self.f_id, &id.0));
             self.dirty.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Commit and stop writing: the index directory is free for another writer.
+    pub fn close(&self) {
+        self.commit();
+        self.writer.lock().take();
     }
 
     /// Make recent adds and removals searchable (cheap when there are none).
     pub fn commit(&self) {
         if self.dirty.swap(false, Ordering::Relaxed) {
-            let r = self
-                .writer
-                .lock()
-                .commit()
-                .and_then(|_| self.reader.reload());
+            let mut w = self.writer.lock();
+            let Some(w) = w.as_mut() else { return };
+            let r = w.commit().and_then(|_| self.reader.reload());
             if let Err(err) = r {
                 tracing::warn!(error = %err, "committing the search index failed");
             }

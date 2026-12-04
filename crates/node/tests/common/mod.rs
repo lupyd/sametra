@@ -402,6 +402,7 @@ impl TestNode {
     /// Stop serving and hand back the data directory (kept on disk), to start
     /// the node again from it.
     pub fn shut_down(mut self) -> TempDir {
+        self.node.store.lock().close();
         std::mem::replace(&mut self.dir, TempDir(PathBuf::new()))
     }
 }

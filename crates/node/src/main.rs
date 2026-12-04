@@ -33,9 +33,11 @@ RUN OPTIONS:
                          --no-relay-all)
   --no-relay-all         keep only what this node follows, mentions and small metadata
                          (default: relay everything)
-  --max-events N         events held in memory (the hot part of the cache) [default: 200000]
-  --disk-cache SIZE      size limit of the on-disk event cache (e.g. 500M, 2G, 1T), or off to
-                         keep everything in memory and write no events to disk [default: 2G]
+  --disk-cache SIZE      size limit of the event database on disk (e.g. 500M, 2G, 1T), or off to
+                         keep it in memory and write no events to disk [default: 2G]
+  --memory-db SIZE       its size limit when it is kept in memory (--disk-cache off) [default: 512M]
+  --memory-cache SIZE    decoded events memory keeps; the rest is read from the database, whose
+                         hot pages the OS keeps cached [default: 128M]
   --max-peers N          outbound connections         [default: 8]
   --keep STRATEGY        what to keep when the cache is full: balanced (reputation and use),
                          reputation, popularity or recent [default: balanced]
@@ -101,6 +103,15 @@ fn num<T: std::str::FromStr>(args: &[String], name: &str, d: T) -> T {
         .map(|v| {
             v.parse()
                 .unwrap_or_else(|_| die(&format!("bad value for {name}")))
+        })
+        .unwrap_or(d)
+}
+/// A size flag, or `d` when it is absent.
+fn size_arg(args: &[String], name: &str, d: u64) -> u64 {
+    opt(args, name)
+        .map(|v| {
+            parse_size(&v)
+                .unwrap_or_else(|| die(&format!("{name}: '{v}' is not a size (e.g. 500M, 2G)")))
         })
         .unwrap_or(d)
 }
@@ -353,24 +364,20 @@ fn run(args: &[String]) {
             })
             .collect(),
         relay_all: !args.iter().any(|a| a == "--no-relay-all"),
-        max_events: num(args, "--max-events", 200_000usize).max(1000),
+        memory_cache: size_arg(args, "--memory-cache", node::DEFAULT_MEMORY_CACHE).max(1 << 20),
+        memory_db: size_arg(args, "--memory-db", node::DEFAULT_MEMORY_DB).max(16 << 20),
         disk_cache: match opt(args, "--disk-cache") {
-            None => cfg!(feature = "disk").then_some(node::DEFAULT_DISK_CACHE),
+            None => Some(node::DEFAULT_DISK_CACHE),
             Some(s) if s == "off" => None,
-            Some(s) => {
-                if !cfg!(feature = "disk") {
-                    die("this build has no disk cache (feature `disk`); use --disk-cache off");
-                }
-                Some(
-                    parse_size(&s)
-                        .unwrap_or_else(|| {
-                            die(&format!(
-                                "--disk-cache: '{s}' is not a size (e.g. 500M, 2G) or off"
-                            ))
-                        })
-                        .max(16 << 20),
-                )
-            }
+            Some(s) => Some(
+                parse_size(&s)
+                    .unwrap_or_else(|| {
+                        die(&format!(
+                            "--disk-cache: '{s}' is not a size (e.g. 500M, 2G) or off"
+                        ))
+                    })
+                    .max(16 << 20),
+            ),
         },
         max_peers: num(args, "--max-peers", 8usize),
         keep: opt(args, "--keep")
@@ -482,10 +489,15 @@ fn run(args: &[String]) {
         let node = node::Node::new(cfg, keys).unwrap_or_else(|e| die(&format!("starting node: {e}")));
         let (cached, disk) = {
             let st = node.store.lock();
-            let disk = match st.disk_usage() {
-                Some((b, l, n)) => format!("{n} events on disk ({} of {} MiB), {} in memory", b >> 20, l >> 20, st.len()),
-                None => format!("{} events, in memory only", st.len()),
-            };
+            let (b, l, n, on_disk) = st.usage();
+            let (_, mem, _) = st.memory();
+            let disk = format!(
+                "{n} events {} ({} of {} MiB); {} MiB memory cache",
+                if on_disk { "on disk" } else { "in memory, nothing written" },
+                b >> 20,
+                l >> 20,
+                mem >> 20
+            );
             (st.len(), disk)
         };
         let tls = node.cfg.tls_cert.is_some();
@@ -543,7 +555,7 @@ fn run(args: &[String]) {
         if let Some(p) = node.p2p.get() {
             p.stop().await;
         }
-        node.store.lock().flush();
+        node.store.lock().close();
         node.save_vectors();
     });
 }

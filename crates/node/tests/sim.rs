@@ -341,9 +341,15 @@ async fn a_flood_does_not_drown_other_writers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_full_cache_stays_bounded_and_keeps_what_matters() {
+async fn a_full_store_stays_bounded_and_keeps_what_matters() {
     let cap = 500;
-    let a = node(|c| c.max_events = cap).await;
+    // a store of 512 KiB, a memory cache of 1 MiB: far less than what arrives
+    let limit: u64 = 512 << 10;
+    let a = node(|c| {
+        c.disk_cache = Some(limit);
+        c.memory_cache = 1 << 20;
+    })
+    .await;
     let mine: pb::Ack = a.ok("post", &post("my own work", "kept")).await;
     let pinned_src = topic(
         &Keys::generate(),
@@ -360,20 +366,22 @@ async fn a_full_cache_stays_bounded_and_keeps_what_matters() {
         a.node.ingest(e, ORIGIN_P2P, true).unwrap();
     }
     let ingest = t.elapsed();
-    // eviction runs in the background, within seconds of going over the cap
+    // eviction runs in the background, within seconds of going over the limit
+    let size = || a.node.store.lock().usage().0;
     assert!(
-        eventually(Duration::from_secs(90), || a.node.store.lock().len()
-            <= cap + cap / 5)
-        .await,
-        "memory holds {} events, cap {cap}",
-        a.node.store.lock().len()
+        eventually(Duration::from_secs(90), || size() <= limit).await,
+        "the store takes {} bytes, limit {limit}",
+        size()
     );
+    let (mem, mem_limit, _) = a.node.store.lock().memory();
+    assert!(mem <= mem_limit + (64 << 10), "memory keeps to its budget");
     assert!(a.has(&mine.id), "own posts are never forgotten");
     assert!(a.has(&pinned), "pinned posts are never forgotten");
     let i: pb::InfoResponse = a.ok("info", &pb::Empty {}).await;
     eprintln!(
-        "cache: {n} events into a cap of {cap} in {ingest:?}; memory holds {}, info says {} events",
-        a.node.store.lock().len(),
-        i.events_cached
+        "store: {n} events into {} KiB in {ingest:?}; it keeps {} events, {} KiB of them in memory",
+        limit >> 10,
+        i.events_cached,
+        i.memory_bytes >> 10
     );
 }
