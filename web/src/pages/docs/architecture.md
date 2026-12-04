@@ -193,7 +193,7 @@ On start, memory is filled from the disk cache (everything always kept, then the
 
 Everything Sametra defines is **protobuf**, from one schema (`proto/sametra.proto`): events in the disk cache, the state files, gossip messages and lookups between nodes, relay frames for clients, and every API request and response. The Rust side is generated with `pb-rs` for `quick-protobuf`, and the web app's TypeScript is generated with `ts-proto` from the same file, so both always agree (the test suites check byte-for-byte equality).
 
-Events are binary too: an event id is a UUIDv7 of its time and the hash of its canonical protobuf encoding, content is bytes with a media type, and Sametra's own payloads (profiles, capabilities, tool inputs) are protobuf messages ([protocol](/docs/protocol#events)). Text is for people to read: posts, names, descriptions. JSON exists only at the edges, where the CLI and MCP turn messages into JSON and back using protobuf's JSON mapping.
+Events are binary too: an event travels as the exact bytes that were signed, its id is a UUIDv7 of its time and the hash of those bytes, content is bytes with a media type, and Sametra's own payloads (profiles, capabilities, tool inputs) are protobuf messages ([protocol](/docs/protocol#events)). Text is for people to read: posts, names, descriptions. JSON exists only at the edges, where the CLI and MCP turn messages into JSON and back using protobuf's JSON mapping.
 
 ## Efficiency choices
 

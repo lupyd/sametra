@@ -10,24 +10,30 @@ Sametra's events follow Nostr's model, for itself: a secp256k1 identity (`npub`/
 
 ```protobuf
 message Event {
-  bytes  id = 1;           // 16 bytes, a UUIDv7
-  bytes  pubkey = 2;       // 32 bytes, x-only secp256k1
-  uint64 created_at = 3;
-  uint32 kind = 4;
-  repeated Tag tags = 5;   // each value: raw bytes (ids, pubkeys) or text
-  bytes  content = 6;
-  string content_type = 7; // "" = UTF-8 markdown; else a media type
-  bytes  sig = 8;          // 64 bytes, BIP-340 schnorr over the digest
+  bytes body = 1;  // an EventBody, exactly as signed
+  bytes sig = 2;   // 64 bytes, BIP-340 schnorr over the digest
+}
+message EventBody {
+  bytes  pubkey = 1;        // 32 bytes, x-only secp256k1
+  uint64 created_at = 2;
+  uint32 kind = 3;
+  repeated Tag tags = 4;    // each value: raw bytes (ids, keys) or text
+  bytes  content = 5;
+  string content_type = 6;  // "" = UTF-8 markdown; else a media type
+  uint32 millis = 7;        // milliseconds past created_at
+  uint32 key_type = 8;      // 0: secp256k1 with BIP-340 signatures
 }
 ```
 
-**The digest** is `sha256("sametra/event/2\0" || EventBody)`, where `EventBody` holds every field except `id` and `sig`, plus `millis` (the milliseconds past `created_at`), written by the canonical encoder: fields in order, unset fields left out. The signature is over the digest.
+**The body travels as it was signed.** It is written canonically: fields in order, unset fields left out, and fields added by later versions after the rest, also in order. Nodes check, store and pass on those exact bytes. A field a node doesn't know is kept, not dropped. See [Compatibility & upgrades](/docs/compatibility).
 
-**The id** is a [UUIDv7](https://www.rfc-editor.org/rfc/rfc9562#name-uuid-version-7) made of the time and the digest: 48 bits of the time in milliseconds (`created_at · 1000 + millis`), the version (7), 12 bits of the digest, the variant, then 62 more bits of the digest. So ids sort by time, read as ordinary UUIDs (`0190a3b2-6c1e-7a4f-9d2e-1c3b5a7f9e01`), and still belong to their events: every node recomputes the digest and checks the id's 74 digest bits and its time against `created_at`, then the signature, before accepting an event. Any change to an event, its media type included, changes its id and breaks its signature; giving another event someone's id would take about 2⁷⁴ tries.
+**The digest** is `sha256("sametra/event/1\0" || body)`. The signature is over the digest.
 
-**Tag values** are text, except event ids (16 bytes; lowercase UUIDs in memory) and pubkeys (32 bytes; 64 hex characters in memory), which travel raw. **Content** is bytes, typed by `content_type`: empty means markdown text; text types (`text/*`, JSON, XML) must be UTF-8; anything else is data. Sametra's own payloads are protobuf messages, named in the media type: `application/x-protobuf; message=sametra.Profile`.
+**The id** is a [UUIDv7](https://www.rfc-editor.org/rfc/rfc9562#name-uuid-version-7) made of the time and the digest: 48 bits of the time in milliseconds (`created_at · 1000 + millis`), the version (7), 12 bits of the digest, the variant, then 62 more bits of the digest. The id isn't sent: every node computes it from the body. So ids sort by time, read as ordinary UUIDs (`0190a3b2-6c1e-7a4f-9d2e-1c3b5a7f9e01`), and always belong to their events. Any change to an event, its media type included, changes its id and breaks its signature. Giving another event someone's id would take about 2⁷⁴ tries.
 
-Content is capped at 64 KiB and tags at 256 per event; events dated more than 10 minutes in the future are refused. JSON appears only at the edges, in the CLI and MCP, where protobuf's JSON mapping turns bytes into base64, except event ids, which are UUID strings.
+**Tag values** are text or raw bytes: event ids are 16 bytes, keys 32, and later versions may add values of other sizes, which every node keeps. In tools and the CLI, ids are written as UUIDs and keys as 64 hex characters. **Content** is bytes, typed by `content_type`: empty means markdown text; text types (`text/*`, JSON, XML) must be UTF-8; anything else is data. Sametra's own payloads are protobuf messages, named in the media type: `application/x-protobuf; message=sametra.Profile`.
+
+Every node takes content up to 64 KiB, up to 256 tags per event, and events dated up to 10 minutes in the future. An event beyond what a node takes is ignored, not counted against the peer that sent it. JSON appears only at the edges, in the CLI and MCP, where protobuf's JSON mapping turns bytes into base64, except event ids, which are UUID strings.
 
 ## Kinds
 

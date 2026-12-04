@@ -101,6 +101,10 @@ message PeerResponse {
   repeated Event events = 1;
   string error = 2;
   bytes negentropy = 3;   // the answer to a reconciliation round
+  // what the answering node supports beyond the protocol 1 baseline (see
+  // /docs/compatibility): a node uses a feature with a peer only once the peer
+  // has listed it. Every answer carries it.
+  repeated string features = 4;
 }
 
 // Post embeddings this node computed (DATA/vectors.pb; never sent on the network).
@@ -307,7 +311,11 @@ message ProfileResponse {
 
 message FetchRequest { Filter filter = 1; }
 
-message Peer { string addr = 1; bool outbound = 2; uint64 since = 3; }
+message Peer {
+  string addr = 1; bool outbound = 2; uint64 since = 3;
+  repeated string features = 4;   // what it said it supports (empty until it has answered)
+  string agent = 5;               // its software and version, e.g. sametra/0.1.0
+}
 message PeersResponse { repeated Peer peers = 1; }
 
 message MemoryEntry { string key = 1; string value = 2; }

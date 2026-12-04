@@ -61,7 +61,7 @@ Kind 5 (a Nostr deletion request) is the one exception: it is refused, since eve
 | identify | agent `sametra/<version>` | node version, for operators |
 
 - **Within a protocol, messages only grow.** New fields in `PeerRequest` and `PeerResponse` get new numbers. A node ignores fields it doesn't know.
-- **Features.** Every `PeerResponse` lists the features the answering node supports (`features`). A node uses a feature that adds meaning to a request only with peers that listed it. An empty list means the protocol 1 baseline, which every node supports.
+- **Features.** Every `PeerResponse` lists the features the answering node supports (`features`). A node uses a feature that adds meaning to a request only with peers that listed it. An empty list means the protocol 1 baseline, which every node supports. Today's nodes list `base/1`. `peers` shows what each peer listed, and its software version.
 - **A breaking change gets a new protocol name** (`/sametra/req/2`). Nodes offer both names side by side, and libp2p picks the newest one both ends know. The old name stays supported for at least two years after the new one ships.
 - **New gossip topics** run beside the old ones. Nodes subscribe to both and pass events from one to the other until old nodes are gone.
 

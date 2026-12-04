@@ -754,18 +754,28 @@ impl Keys {
         } else {
             created_at.saturating_mul(1000)
         };
-        let mut e = Event {
-            id: Id::default(),
-            pubkey: self.pubkey,
-            created_at,
-            kind,
-            tags,
-            content,
-            content_type: content_type.to_string(),
-            sig: H64([0; 64]),
-            key_type: 0,
-            extra: vec![],
-        };
+        self.sign_event(
+            Event {
+                id: Id::default(),
+                pubkey: self.pubkey,
+                created_at,
+                kind,
+                tags,
+                content,
+                content_type: content_type.to_string(),
+                sig: H64([0; 64]),
+                key_type: 0,
+                extra: vec![],
+            },
+            ms,
+        )
+    }
+    /// Sign `e` as it stands (its key type and later fields too), at `ms`
+    /// milliseconds; its pubkey and created_at are set from this key and `ms`.
+    /// Tools and tests use it to write events the way later versions will.
+    pub fn sign_event(&self, mut e: Event, ms: u64) -> Event {
+        e.pubkey = self.pubkey;
+        e.created_at = ms / 1000;
         let digest = digest_of(&e.body_at(ms));
         e.id = Id::v7(ms, &digest);
         // BIP-340 auxiliary randomness only hardens against side channels; a

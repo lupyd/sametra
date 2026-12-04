@@ -63,6 +63,21 @@ fn neg_id(id: &Id) -> negentropy::Id {
     negentropy::Id::from_byte_array(b)
 }
 
+/// What this node supports beyond the protocol 1 baseline, told to every peer it
+/// answers (`PeerResponse.features`). Add a name here when adding a feature that
+/// changes what a request means; use it only with peers that list it.
+pub const FEATURES: &[&str] = &["base/1"];
+impl P2p {
+    /// Does `peer` support `feature` (per its answers so far)?
+    pub fn supports(&self, peer: &PeerId, feature: &str) -> bool {
+        self.state
+            .lock()
+            .peers
+            .get(peer)
+            .is_some_and(|p| p.features.iter().any(|f| f == feature))
+    }
+}
+
 const REQ_PROTOCOL: StreamProtocol = StreamProtocol::new("/sametra/req/1");
 const KAD_PROTOCOL: StreamProtocol = StreamProtocol::new("/sametra/kad/1.0.0");
 const ID_PROTOCOL: &str = "/sametra/id/1";
@@ -191,6 +206,10 @@ pub struct PeerInfo {
     pub since: u64,
     /// gossip topics it subscribes to
     pub topics: HashSet<String>,
+    /// what it supports beyond the protocol 1 baseline, from its answers
+    pub features: Vec<String>,
+    /// its software, from identify
+    pub agent: String,
 }
 
 #[derive(Default)]
@@ -665,7 +684,7 @@ async fn run(
                         }
                         if num_established.get() == 1 {
                             tracing::info!(peer = %peer_id, %addr, outbound, "peer connected");
-                            p2p.state.lock().peers.insert(peer_id, PeerInfo { addr: addr.clone(), outbound, since: now(), topics: HashSet::new() });
+                            p2p.state.lock().peers.insert(peer_id, PeerInfo { addr: addr.clone(), outbound, since: now(), topics: HashSet::new(), features: vec![], agent: String::new() });
                             if outbound {
                                 swarm.behaviour_mut().kad.add_address(&peer_id, addr);
                             }
@@ -716,6 +735,9 @@ async fn run(
                         }
                     }
                     SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received { peer_id, info, .. })) => {
+                        if let Some(p) = p2p.state.lock().peers.get_mut(&peer_id) {
+                            p.agent = info.agent_version.chars().take(100).collect();
+                        }
                         if info.protocols.contains(&KAD_PROTOCOL) {
                             // a peer that serves the DHT: remember where it can be dialed,
                             // so it can be found again if we lose touch
@@ -822,11 +844,15 @@ async fn run(
                         request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. }, .. } => {
                             let (n, tx) = (n.clone(), p2p.cmd.clone());
                             tokio::spawn(async move {
-                                let r = answer(&n, peer, request).await;
+                                let mut r = answer(&n, peer, request).await;
+                                r.features = FEATURES.iter().map(|f| f.to_string()).collect();
                                 let _ = tx.send(Cmd::Respond(channel, r));
                             });
                         }
-                        request_response::Event::Message { message: request_response::Message::Response { request_id, response }, .. } => {
+                        request_response::Event::Message { peer, message: request_response::Message::Response { request_id, response }, .. } => {
+                            if let Some(p) = p2p.state.lock().peers.get_mut(&peer) {
+                                p.features = response.features.iter().take(64).map(|f| f.chars().take(64).collect()).collect();
+                            }
                             if let Some(back) = pending.remove(&request_id) {
                                 let _ = back.send(Ok(response));
                             }
@@ -1088,6 +1114,8 @@ impl Node {
                 addr: i.addr.with_p2p(id).unwrap_or_else(|a| a).to_string(),
                 outbound: i.outbound,
                 since: i.since,
+                features: i.features,
+                agent: i.agent,
             })
             .collect()
     }
