@@ -9,7 +9,7 @@
 //!   (`--ipfs-gateway`) and streams their answer back. `?format=raw` and
 //!   `?format=car` pass through too, for clients that check blocks themselves.
 //! - **Caching** is optional (`--file-cache SIZE`): recently read and added
-//!   files, least recently used out first, to spare the gateways.
+//!   files, evicted with SIEVE, to spare the gateways.
 //! - **Pinning** asks the upload endpoints to pin or unpin (`/api/v0/pin/*`).
 
 use http_body_util::{BodyExt, Full};
@@ -421,8 +421,10 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// The optional file cache: whole files by path, in SQLite, under a size limit;
-/// least recently used out first.
+/// The optional file cache: whole files by path, in SQLite, under a size limit.
+/// It evicts with SIEVE: a read only marks a file as visited (no write after
+/// the first), and a hand sweeping from the oldest file spares visited ones once
+/// (clearing the mark) and evicts the first unvisited one.
 pub struct Cache {
     db: Mutex<Connection>,
     pub limit: u64,
@@ -435,11 +437,14 @@ impl Cache {
             None => Connection::open_in_memory(),
         }
         .map_err(err)?;
+        // `seq` orders files by arrival; `hand` is where the sweep stopped
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
-             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, data BLOB NOT NULL,
-               size INTEGER NOT NULL, used INTEGER NOT NULL);
-             CREATE INDEX IF NOT EXISTS files_used ON files(used);",
+             CREATE TABLE IF NOT EXISTS sieve (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+               path TEXT NOT NULL UNIQUE, data BLOB NOT NULL, size INTEGER NOT NULL,
+               visited INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS hand (one INTEGER PRIMARY KEY CHECK (one = 1), seq INTEGER NOT NULL);
+             INSERT OR IGNORE INTO hand (one, seq) VALUES (1, 0);",
         )
         .map_err(err)?;
         Ok(Cache {
@@ -448,21 +453,23 @@ impl Cache {
         })
     }
 
-    /// A cached file, marked as just used.
+    /// A cached file, marked as visited.
     pub fn get(&self, path: &str) -> Option<Vec<u8>> {
         let db = self.db.lock();
-        let d: Option<Vec<u8>> = db
-            .query_row("SELECT data FROM files WHERE path=?1", [path], |r| r.get(0))
+        let row: Option<(Vec<u8>, bool)> = db
+            .query_row(
+                "SELECT data, visited FROM sieve WHERE path = ?1",
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()
             .ok()
             .flatten();
-        if d.is_some() {
-            let _ = db.execute(
-                "UPDATE files SET used=?1 WHERE path=?2",
-                params![now() as i64, path],
-            );
+        let (data, visited) = row?;
+        if !visited {
+            let _ = db.execute("UPDATE sieve SET visited = 1 WHERE path = ?1", [path]);
         }
-        d
+        Some(data)
     }
 
     /// Keep a file, making room. Files over a quarter of the limit are not kept.
@@ -473,28 +480,63 @@ impl Cache {
         }
         let db = self.db.lock();
         let r = db.execute(
-            "INSERT OR REPLACE INTO files(path, data, size, used) VALUES(?1, ?2, ?3, ?4)",
-            params![path, data, size as i64, now() as i64],
+            "INSERT OR REPLACE INTO sieve (path, data, size, visited) VALUES (?1, ?2, ?3, 0)",
+            params![path, data, size as i64],
         );
         if let Err(e) = r {
             tracing::debug!(%path, error = %e, "could not cache a file");
             return;
         }
         let total = |db: &Connection| -> u64 {
-            db.query_row("SELECT COALESCE(SUM(size), 0) FROM files", [], |r| {
+            db.query_row("SELECT COALESCE(SUM(size), 0) FROM sieve", [], |r| {
                 r.get::<_, i64>(0)
             })
             .unwrap_or(0) as u64
         };
         while total(&db) > self.limit {
-            let gone = db.execute(
-                "DELETE FROM files WHERE path = (SELECT path FROM files WHERE path != ?1 ORDER BY used, path LIMIT 1)",
-                [path],
-            );
-            if !matches!(gone, Ok(1)) {
+            if !Self::evict_one(&db, path) {
                 break;
             }
         }
+    }
+
+    /// One SIEVE step until a file goes: false if nothing can.
+    fn evict_one(db: &Connection, keep: &str) -> bool {
+        // at most two sweeps: the first may only clear marks
+        let n: i64 = db
+            .query_row("SELECT COUNT(*) FROM sieve", [], |r| r.get(0))
+            .unwrap_or(0);
+        let mut hand: i64 = db
+            .query_row("SELECT seq FROM hand", [], |r| r.get(0))
+            .unwrap_or(0);
+        for _ in 0..(2 * n + 2) {
+            let next: Option<(i64, String, bool)> = db
+                .query_row(
+                    "SELECT seq, path, visited FROM sieve WHERE seq >= ?1 ORDER BY seq LIMIT 1",
+                    [hand],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some((seq, path, visited)) = next else {
+                hand = 0; // wrap around to the oldest
+                continue;
+            };
+            hand = seq + 1;
+            if path == keep {
+                continue;
+            }
+            if visited {
+                let _ = db.execute("UPDATE sieve SET visited = 0 WHERE seq = ?1", [seq]);
+                continue;
+            }
+            let _ = db.execute("DELETE FROM sieve WHERE seq = ?1", [seq]);
+            let _ = db.execute("UPDATE hand SET seq = ?1", [hand]);
+            return true;
+        }
+        let _ = db.execute("UPDATE hand SET seq = ?1", [hand]);
+        false
     }
 
     /// (bytes, files) held.
@@ -502,7 +544,7 @@ impl Cache {
         self.db
             .lock()
             .query_row(
-                "SELECT COALESCE(SUM(size), 0), COUNT(*) FROM files",
+                "SELECT COALESCE(SUM(size), 0), COUNT(*) FROM sieve",
                 [],
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u32)),
             )
@@ -532,22 +574,25 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_forgets_the_least_recently_used() {
+    fn the_cache_evicts_with_sieve() {
         let c = Cache::open(None, 400).unwrap();
         c.put("/ipfs/a", &[1; 100]);
         c.put("/ipfs/b", &[2; 100]);
         c.put("/ipfs/big", &[0; 101]); // over a quarter of the limit: not kept
         assert!(c.get("/ipfs/big").is_none());
-        // a was used longest ago
-        c.db.lock()
-            .execute("UPDATE files SET used=1 WHERE path='/ipfs/a'", [])
-            .unwrap();
         c.put("/ipfs/c", &[3; 100]);
         c.put("/ipfs/d", &[4; 100]);
         assert_eq!(c.usage(), (400, 4));
+        // a was read since it arrived: it is spared once; b, the oldest unread, goes
+        assert!(c.get("/ipfs/a").is_some());
         c.put("/ipfs/e", &[5; 100]);
-        assert!(c.get("/ipfs/a").is_none(), "the least recently used went");
+        assert!(c.get("/ipfs/b").is_none(), "the oldest unvisited went");
+        assert!(c.get("/ipfs/a").is_some(), "the visited one was spared");
         assert_eq!(c.get("/ipfs/e").unwrap(), vec![5; 100]);
         assert_eq!(c.usage(), (400, 4));
+        // the hand moves on: c is next (unvisited), not a again
+        c.put("/ipfs/f", &[6; 100]);
+        assert!(c.get("/ipfs/c").is_none());
+        assert!(c.get("/ipfs/a").is_some());
     }
 }
