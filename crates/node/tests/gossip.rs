@@ -281,9 +281,13 @@ async fn client_publish_and_refusals() {
     forged.content = b"changed".to_vec();
     send(&mut ws, publish(&forged)).await;
     let r = recv(&mut ws).await;
+    // the id comes from the body as it arrives: changed content, another id, and
+    // the signature no longer matches
+    let arrived = Event::from_pb(forged.to_pb()).unwrap().id;
+    assert_ne!(arrived, forged.id);
     assert_eq!(
         (r.type_pb, r.ok, r.event_id),
-        (pb::F_OK, false, forged.id.0.to_vec())
+        (pb::F_OK, false, arrived.0.to_vec())
     );
     assert!(r.message.starts_with("invalid:"));
     send(
@@ -329,7 +333,7 @@ async fn client_subscriptions() {
     n.ok::<_, pb::Ack>("post", &post("elsewhere", "x")).await;
     let under_topic = || Filter {
         kinds: Some(vec![11]),
-        tags: vec![("e".into(), vec![hexid(&topic.id)])],
+        tags: vec![("e".into(), vec![topic.id.id().into()])],
         limit: Some(2),
         ..Default::default()
     };
@@ -358,7 +362,10 @@ async fn client_subscriptions() {
     let live: pb::Ack = n.ok("post", &reply(&topic.id, "live")).await;
     let m = recv(&mut ws).await;
     assert_eq!(
-        (m.type_pb, m.event.unwrap().id),
+        (
+            m.type_pb,
+            Event::from_pb(m.event.unwrap()).unwrap().id.0.to_vec()
+        ),
         (pb::F_EVENT, live.id.clone())
     );
     n.ok::<_, pb::Ack>("post", &post("not for us", "x")).await;
@@ -539,7 +546,10 @@ async fn search_reaches_beyond_direct_peers() {
     .await;
     let m = recv(&mut ws).await;
     assert_eq!(
-        (m.type_pb, m.event.unwrap().id),
+        (
+            m.type_pb,
+            Event::from_pb(m.event.unwrap()).unwrap().id.0.to_vec()
+        ),
         (pb::F_EVENT, found.id.clone())
     );
     assert_eq!(recv(&mut ws).await.type_pb, pb::F_EOSE);

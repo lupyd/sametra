@@ -452,7 +452,9 @@ pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
                 // the same event on the same topic is the same message, whoever publishes it
                 .message_id_fn(|m: &gossipsub::Message| {
                     let id = pb::decode::<pb::Event>(&m.data)
-                        .map(|e| e.id)
+                        .ok()
+                        .and_then(Event::from_pb)
+                        .map(|e| e.id.0.to_vec())
                         .unwrap_or_default();
                     MessageId::from([m.topic.as_str().as_bytes(), b"\0", &id].concat())
                 })
@@ -1046,7 +1048,7 @@ impl Node {
         let mine = st.query(
             &Filter {
                 kinds: Some(vec![K_POST]),
-                authors: Some(vec![self.keys.pubkey.hex()]),
+                authors: Some(vec![self.keys.pubkey]),
                 ..Default::default()
             },
             2000,
@@ -1224,10 +1226,9 @@ impl Node {
         // fetch what we lack, in batches
         let mut fetched = 0;
         for chunk in need.chunks(200).take(max.div_ceil(200)) {
-            let ids: Vec<String> = chunk
+            let ids: Vec<Id> = chunk
                 .iter()
                 .filter_map(|i| Id::from_bytes(&i.as_bytes()[..16]))
-                .map(|i| i.hex())
                 .collect();
             let req = pb::PeerRequest {
                 filters: vec![
@@ -1267,7 +1268,7 @@ impl Node {
                     let got = self
                         .remote_fetch(
                             vec![Filter {
-                                ids: Some(vec![id.hex()]),
+                                ids: Some(vec![id]),
                                 ..Default::default()
                             }],
                             Duration::from_millis(1500),
@@ -1290,11 +1291,11 @@ impl Node {
             peers.truncate(4);
             let filters = vec![
                 Filter {
-                    ids: Some(vec![id.hex()]),
+                    ids: Some(vec![id]),
                     ..Default::default()
                 },
                 Filter {
-                    tags: vec![("e".into(), vec![id.hex()])],
+                    tags: vec![("e".into(), vec![id.into()])],
                     ..Default::default()
                 },
             ];
@@ -1340,7 +1341,7 @@ impl Node {
             let mine = st.query(
                 &Filter {
                     kinds: Some(vec![K_CAPABILITY]),
-                    authors: Some(vec![self.keys.pubkey.hex()]),
+                    authors: Some(vec![self.keys.pubkey]),
                     ..Default::default()
                 },
                 100,
@@ -1474,7 +1475,7 @@ impl Node {
             .flat_map(|f| f.tags.iter())
             .find(|(n, _)| n == "e")
             .and_then(|(_, v)| v.first())
-            .and_then(|v| Id::from_hex(v));
+            .and_then(Value::id);
         let keys: Vec<H32> = match within {
             Some(w) => {
                 let anchor = self

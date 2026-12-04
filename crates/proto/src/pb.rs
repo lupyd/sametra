@@ -104,12 +104,8 @@ mod tests {
                 ..Default::default()
             }],
             event: Some(Event {
-                id: vec![1; 32],
-                pubkey: vec![2; 32],
-                kind: 11,
-                content: "hé".into(),
+                body: "hé".into(),
                 sig: vec![3; 64],
-                ..Default::default()
             }),
             ..Default::default()
         }
@@ -141,7 +137,7 @@ mod tests {
     fn delimited_records() {
         let mut buf = vec![];
         let big = Event {
-            content: vec![b'x'; 300],
+            body: vec![b'x'; 300],
             ..Default::default()
         }; // needs a 2-byte varint
         write_delimited(&mut buf, &frame()).unwrap();

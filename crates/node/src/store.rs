@@ -71,7 +71,7 @@ pub struct Store {
 
 /// The events an event cites (`q`), each once.
 fn quoted(e: &Event) -> Vec<Id> {
-    let mut v: Vec<Id> = e.tags_named("q").filter_map(Id::from_hex).collect();
+    let mut v: Vec<Id> = e.ids("q").collect();
     v.sort();
     v.dedup();
     v
@@ -79,7 +79,7 @@ fn quoted(e: &Event) -> Vec<Id> {
 
 /// The people an event tags (`p`).
 fn tagged(e: &Event) -> impl Iterator<Item = H32> + '_ {
-    e.tags_named("p").filter_map(H32::from_hex)
+    e.keys("p")
 }
 
 fn unindex<K: std::hash::Hash + Eq>(m: &mut HashMap<K, BTreeSet<(u64, Id)>>, k: K, at: &(u64, Id)) {
@@ -341,7 +341,7 @@ impl Store {
         for t in &e.tags {
             if t.len() >= 2
                 && (t[0] == "e" || t[0] == "q")
-                && let Some(r) = Id::from_hex(&t[1])
+                && let Some(r) = t[1].id()
             {
                 self.refs.entry(r).or_default().push(e.id);
             }
@@ -399,7 +399,7 @@ impl Store {
         for t in &e.tags {
             if t.len() >= 2
                 && (t[0] == "e" || t[0] == "q")
-                && let Some(r) = Id::from_hex(&t[1])
+                && let Some(r) = t[1].id()
                 && let Some(v) = self.refs.get_mut(&r)
             {
                 v.retain(|x| x != id);
@@ -434,14 +434,14 @@ impl Store {
         let skip = |id: &Id| have.contains(id) || self.ev.contains_key(id);
         let more: Vec<Event> = if let Some(ids) = f.ids.as_ref() {
             ids.iter()
-                .filter_map(|i| Id::from_hex(i))
+                .copied()
                 .filter(|i| !skip(i))
                 .filter_map(|i| d.get(&i))
                 .filter(|e| f.matches(e))
                 .collect()
         } else if let Some(es) = f.tags.iter().find(|(k, _)| k == "e").map(|(_, v)| v) {
             es.iter()
-                .filter_map(|x| Id::from_hex(x))
+                .filter_map(Value::id)
                 .flat_map(|r| d.referencing(&r))
                 .filter(|i| !skip(i))
                 .collect::<HashSet<_>>()
@@ -489,15 +489,10 @@ impl Store {
                 .cloned()
                 .collect();
         }
-        if let Some(ids) = f
-            .ids
-            .as_ref()
-            .filter(|ids| ids.iter().all(|i| Id::from_hex(i).is_some()))
-        {
+        if let Some(ids) = f.ids.as_ref() {
             out = ids
                 .iter()
-                .filter_map(|i| Id::from_hex(i))
-                .filter_map(|i| self.ev.get(&i))
+                .filter_map(|i| self.ev.get(i))
                 .filter(|e| f.matches(e))
                 .cloned()
                 .collect();
@@ -510,7 +505,7 @@ impl Store {
         let tag = |n: &str| f.tags.iter().find(|(k, _)| k == n).map(|(_, v)| v);
         if let Some(es) = tag("e") {
             let mut seen = HashSet::new();
-            for r in es.iter().filter_map(|x| Id::from_hex(x)) {
+            for r in es.iter().filter_map(Value::id) {
                 for e in self.referencing(&r) {
                     if seen.insert(e.id) && f.matches(&e) {
                         out.push(e);
@@ -523,18 +518,16 @@ impl Store {
         }
         // the narrowest index the filter allows: its authors, the people it
         // asks to be tagged, or its kinds; else everything, newest first
-        let keys =
-            |v: &Vec<String>| -> Option<Vec<H32>> { v.iter().map(|h| H32::from_hex(h)).collect() };
-        let sets: Option<Vec<&BTreeSet<(u64, Id)>>> =
-            if let Some(a) = f.authors.as_ref().and_then(keys) {
-                Some(a.iter().filter_map(|k| self.by_author.get(k)).collect())
-            } else if let Some(p) = tag("p").and_then(keys) {
-                Some(p.iter().filter_map(|k| self.by_p.get(k)).collect())
-            } else {
-                f.kinds
-                    .as_ref()
-                    .map(|ks| ks.iter().filter_map(|k| self.by_kind.get(k)).collect())
-            };
+        let keys = |v: &Vec<Value>| -> Option<Vec<H32>> { v.iter().map(Value::key).collect() };
+        let sets: Option<Vec<&BTreeSet<(u64, Id)>>> = if let Some(a) = f.authors.clone() {
+            Some(a.iter().filter_map(|k| self.by_author.get(k)).collect())
+        } else if let Some(p) = tag("p").and_then(keys) {
+            Some(p.iter().filter_map(|k| self.by_p.get(k)).collect())
+        } else {
+            f.kinds
+                .as_ref()
+                .map(|ks| ks.iter().filter_map(|k| self.by_kind.get(k)).collect())
+        };
         let mut take = |id: &Id| {
             if let Some(e) = self.ev.get(id)
                 && f.matches(e)
@@ -866,8 +859,12 @@ mod tests {
         let mut f = Filter::default();
         for (k, x) in v.as_object().unwrap() {
             match k.as_str() {
-                "ids" => f.ids = strs(x),
-                "authors" => f.authors = strs(x),
+                "ids" => {
+                    f.ids = strs(x).map(|v| v.iter().filter_map(|i| Id::from_hex(i)).collect())
+                }
+                "authors" => {
+                    f.authors = strs(x).map(|v| v.iter().filter_map(|k| H32::from_hex(k)).collect())
+                }
                 "kinds" => {
                     f.kinds = x.as_array().map(|a| {
                         a.iter()
@@ -879,9 +876,14 @@ mod tests {
                 "until" => f.until = x.as_u64(),
                 "limit" => f.limit = x.as_u64().map(|n| n as usize),
                 "search" => f.search = x.as_str().map(String::from),
-                t if t.starts_with('#') => f
-                    .tags
-                    .push((t[1..].to_string(), strs(x).unwrap_or_default())),
+                t if t.starts_with('#') => f.tags.push((
+                    t[1..].to_string(),
+                    strs(x)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|v| Value::parse(v))
+                        .collect(),
+                )),
                 _ => {}
             }
         }

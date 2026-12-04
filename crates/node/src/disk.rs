@@ -165,7 +165,7 @@ mod imp {
             for t in &e.tags {
                 if t.len() >= 2
                     && (t[0] == "e" || t[0] == "q")
-                    && let Some(r) = Id::from_hex(&t[1])
+                    && let Some(r) = t[1].id()
                 {
                     let _ = self
                         .db
@@ -298,7 +298,7 @@ mod imp {
                 args.extend(k.iter().map(|k| rusqlite::types::Value::from(*k as i64)));
             }
             if let Some(a) = &f.authors {
-                let keys: Vec<H32> = a.iter().filter_map(|x| H32::from_hex(x)).collect();
+                let keys: &Vec<H32> = a;
                 if keys.is_empty() {
                     return out;
                 }

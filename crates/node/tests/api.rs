@@ -158,7 +158,7 @@ async fn posts_form_a_tree() {
         raw.ancestors().iter().map(uid).collect::<Vec<_>>(),
         [root.id.clone(), r1.id.clone(), r2.id.clone()]
     );
-    assert_eq!(raw.tag("p"), Some(n.node.keys.pubkey.hex().as_str()));
+    assert_eq!(raw.keys("p").next(), Some(n.node.keys.pubkey));
     assert_eq!(ev.item.unwrap().content, "Deeper");
 
     // feeds: top-level topics, or what is directly under a post
@@ -811,7 +811,7 @@ async fn fetch_and_lookups_reach_peers() {
     let c1: pb::Ack = a.ok("post", &post("C1", "x")).await;
     let c2: pb::Ack = a.ok("post", &post("C2", "x")).await;
     let filter = Filter {
-        ids: Some(vec![hexid(&c1.id), hexid(&c2.id)]),
+        ids: Some(vec![c1.id.id(), c2.id.id()]),
         ..Default::default()
     }
     .to_pb();

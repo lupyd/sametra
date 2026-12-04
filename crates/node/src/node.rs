@@ -394,7 +394,7 @@ impl Node {
             || GLOBAL_KINDS.contains(&e.kind)
             || self.follows(e)
             // capability requests, results and feedback addressed to us
-            || e.tags_named("p").any(|p| H32::from_hex(p) == Some(self.keys.pubkey))
+            || e.keys("p").any(|p| p == self.keys.pubkey)
             // mentions travel through every node so they reach the people named
             || is_mention(e)
     }
@@ -508,10 +508,12 @@ impl Node {
             pubkey: self.keys.pubkey,
             created_at: t,
             kind,
-            tags,
+            tags: parse_tags(tags),
             content,
             content_type: content_type.to_string(),
             sig: H64([0; 64]),
+            key_type: 0,
+            extra: vec![],
         };
         if probe.is_replaceable() || probe.is_param_replaceable() {
             let d = if probe.is_replaceable() {
@@ -525,7 +527,7 @@ impl Node {
         }
         let e = self
             .keys
-            .sign_data(kind, probe.tags, probe.content, content_type, t);
+            .sign_values(kind, probe.tags, probe.content, content_type, t);
         self.ingest(e, ORIGIN_LOCAL, true).map(|(e, _)| e)
     }
 
@@ -602,11 +604,7 @@ impl Node {
             ) {
                 authors.insert(e.id, e.pubkey);
                 roots.insert(e.id, e.root().unwrap_or(e.id));
-                cites.extend(
-                    e.tags_named("q")
-                        .filter_map(Id::from_hex)
-                        .map(|q| (e.pubkey, q)),
-                );
+                cites.extend(e.ids("q").map(|q| (e.pubkey, q)));
             }
             (ratings, authors, roots, cites)
         };
@@ -706,20 +704,20 @@ impl Node {
                 ..Default::default()
             }];
         }
-        let following: Vec<String> = self.following.lock().iter().map(Id::hex).collect();
+        let following: Vec<Id> = self.following.lock().iter().copied().collect();
         let mut f = vec![Filter {
             kinds: Some(GLOBAL_KINDS.to_vec()),
             since: Some(since),
             ..Default::default()
         }];
         f.push(Filter {
-            tags: vec![("p".into(), vec![self.keys.pubkey.hex()])],
+            tags: vec![("p".into(), vec![self.keys.pubkey.into()])],
             since: Some(since),
             ..Default::default()
         });
         // mentions of anyone: relayed by every node so they reach the people named
         f.push(Filter {
-            tags: vec![("l".into(), vec!["mention".into(), "addressed".into()])],
+            tags: vec![Filter::tag("l", &["mention", "addressed"])],
             since: Some(since),
             ..Default::default()
         });
@@ -730,7 +728,7 @@ impl Node {
                 ..Default::default()
             });
             f.push(Filter {
-                tags: vec![("e".into(), following)],
+                tags: vec![("e".into(), following.into_iter().map(Value::from).collect())],
                 since: Some(since),
                 limit: Some(5000),
                 ..Default::default()
@@ -752,7 +750,7 @@ pub fn is_mention(e: &Event) -> bool {
             .tags
             .iter()
             .any(|t| t.len() >= 2 && t[0] == "l" && t[1] == "addressed")
-            && e.tags_named("p").next().is_some())
+            && e.values("p").next().is_some())
 }
 
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) {
@@ -1069,12 +1067,12 @@ mod tests {
         let sf = n.sync_filters(5);
         assert!(
             sf.iter()
-                .any(|f| f.tags == vec![("e".to_string(), vec![topic.id.hex()])]
+                .any(|f| f.tags == vec![("e".to_string(), vec![topic.id.into()])]
                     && f.since == Some(5)),
             "everything under it names it"
         );
         assert!(
-            sf.iter().any(|f| f.ids == Some(vec![topic.id.hex()])),
+            sf.iter().any(|f| f.ids == Some(vec![topic.id])),
             "and the post itself"
         );
         assert!(

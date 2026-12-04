@@ -142,7 +142,7 @@ mod tests {
             "publish without event"
         );
         let bad_ev = Some(pb::Event {
-            id: vec![1; 3],
+            body: vec![0xff, 0xff],
             ..Default::default()
         });
         assert!(matches!(

@@ -1066,8 +1066,11 @@ fn files_go_to_ipfs_and_come_back_through_any_node() {
     assert_eq!(raw.kind, 1063);
     assert_eq!(raw.pubkey.hex(), info["pubkey"].as_str().unwrap());
     let has = |t: &[&str]| {
-        raw.tags
-            .contains(&t.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+        raw.tags.contains(
+            &t.iter()
+                .map(|x| sametra_node::event::Value::parse(x))
+                .collect::<Vec<_>>(),
+        )
     };
     assert!(has(&["url", &format!("ipfs://{cid}")]) && has(&["alt", "lemma.md"]));
     assert!(
@@ -1162,7 +1165,7 @@ fn files_go_to_ipfs_and_come_back_through_any_node() {
         .expect("imeta tag")
         .clone();
     assert_eq!(imeta[1], format!("url ipfs://{data}"));
-    assert!(imeta.contains(&"alt d.csv".to_string()));
+    assert!(imeta.contains(&sametra_node::event::Value::from("alt d.csv")));
     // pin and unpin: asked of IPFS
     assert_eq!(
         call(&a.0, pa, "ipfs_pin", json!({"path": data})).unwrap()["ok"],

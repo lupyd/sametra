@@ -104,7 +104,7 @@ pub fn parse_rating(e: &Event) -> Option<Rating> {
         return None;
     }
     let score: f64 = e.tag("score")?.parse().ok()?;
-    let target = H32::from_hex(e.tag("p")?)?;
+    let target = e.keys("p").next()?;
     if target == e.pubkey || !score.is_finite() {
         return None;
     }
@@ -115,7 +115,7 @@ pub fn parse_rating(e: &Event) -> Option<Rating> {
         "capability" => Aspect::Capability(e.tag("capability")?.to_string()),
         _ => return None,
     };
-    let event = e.tag("e").and_then(Id::from_hex);
+    let event = e.ids("e").next();
     match aspect {
         // trust and relevance rate a message; capability ratings cite a delivered result
         Aspect::Trust | Aspect::Relevance | Aspect::Capability(_) if event.is_none() => {

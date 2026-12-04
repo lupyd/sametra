@@ -142,9 +142,12 @@ impl Index {
             .iter()
             .filter(|t| {
                 t.len() >= 2
-                    && matches!(t[0].as_str(), "title" | "name" | "d" | "alt" | "t" | "need")
+                    && matches!(
+                        t[0].text(),
+                        Some("title" | "name" | "d" | "alt" | "t" | "need")
+                    )
             })
-            .map(|t| t[1].as_str())
+            .filter_map(|t| t[1].text())
             .collect();
         let mut body = e.searchable_text();
         if body.len() > MAX_TEXT {

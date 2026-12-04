@@ -23,32 +23,33 @@ package sametra;
 message TagValue { string text = 1; bytes raw = 2; }
 message Tag { repeated TagValue v = 1; }
 
-// What an event commits to. digest = sha256("sametra/event/2" || 0x00 || encoding of
-// this message), written by the canonical encoder (fields in order, defaults omitted).
-// The signature is over the digest. The id is a UUIDv7: 48 bits of the time in
-// milliseconds (created_at * 1000 + millis), the version (7), 12 bits of the digest,
-// the variant (0b10), then 62 more bits of the digest; so anyone can check an id
-// against its event, and ids sort by time.
+// What an event says, and what its signature covers. An event travels as these
+// bytes exactly as they were signed (`Event.body`); nodes never re-encode them, so
+// fields added by later versions survive older nodes (see /docs/compatibility).
+// The encoding is canonical: known fields in field-number order, unset ones left
+// out, then later fields, also in order. Fields are only ever added, numbered
+// above every existing one.
+//
+// digest = sha256("sametra/event/1" || 0x00 || body). The id is a UUIDv7: 48 bits
+// of the time in milliseconds (created_at * 1000 + millis), the version (7), 12 bits
+// of the digest, the variant (0b10), then 62 more bits of the digest; so anyone can
+// check an id against its event, and ids sort by time.
 message EventBody {
-  bytes pubkey = 1;
+  bytes pubkey = 1;          // 32 for key_type 0
   uint64 created_at = 2;
   uint32 kind = 3;
   repeated Tag tags = 4;
   bytes content = 5;
   string content_type = 6;   // "" = UTF-8 text (markdown); else a media type, e.g.
                              // application/x-protobuf; message=sametra.Profile
-  uint32 millis = 7;         // milliseconds past created_at, 0..999 (from the id)
+  uint32 millis = 7;         // milliseconds past created_at, 0..999
+  uint32 key_type = 8;       // 0: x-only secp256k1, BIP-340 signatures
+  // 9 and up: later versions
 }
 
 message Event {
-  bytes id = 1;          // 16, UUIDv7 (see EventBody)
-  bytes pubkey = 2;      // 32, x-only secp256k1
-  uint64 created_at = 3;
-  uint32 kind = 4;
-  repeated Tag tags = 5;
-  bytes content = 6;
-  string content_type = 7;
-  bytes sig = 8;         // 64, BIP-340 schnorr over the digest (see EventBody)
+  bytes body = 1;        // an EventBody, exactly as signed
+  bytes sig = 2;         // the signature over the digest (64 bytes for key_type 0)
 }
 
 message TagFilter { string name = 1; repeated TagValue values = 2; }
