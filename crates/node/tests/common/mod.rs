@@ -70,7 +70,18 @@ pub async fn spawn(f: impl FnOnce(&mut Config)) -> TestNode {
     spawn_with(Keys::generate(), tempdir("node"), f).await
 }
 
+/// Logs to stderr when `SAMETRA_TEST_LOG` is set (an env-filter, e.g. `sametra_node=debug`).
+pub fn logs() {
+    if let Ok(f) = std::env::var("SAMETRA_TEST_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(f))
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
+}
+
 pub async fn spawn_with(keys: Keys, dir: TempDir, f: impl FnOnce(&mut Config)) -> TestNode {
+    logs();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     start_on(keys, dir, listener, f).await
 }

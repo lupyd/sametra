@@ -84,17 +84,26 @@ fn text(i: usize, n: usize) -> String {
 }
 
 /// A realistic mix from `authors`: a topic in four, replies under earlier topics.
-fn history(n: usize, authors: &[Keys]) -> Vec<Event> {
+/// Events `start..start + n` of a history (each distinct: its number is in it).
+fn history(start: usize, n: usize, authors: &[Keys]) -> Vec<Event> {
     let mut roots: Vec<Event> = vec![];
     let mut out = Vec::with_capacity(n);
-    for i in 0..n {
+    for i in start..start + n {
         let k = &authors[i % authors.len()];
         let e = if i % 4 == 0 || roots.is_empty() {
-            let e = k.sign(K_POST, tags(&[&["title", &text(i, 6)]]), text(i + 1, 60));
+            let e = k.sign(
+                K_POST,
+                tags(&[&["title", &text(i, 6)]]),
+                format!("{} #{i}", text(i + 1, 60)),
+            );
             roots.push(e.clone());
             e
         } else {
-            under(k, &roots[(i * 13) % roots.len()], &text(i, 30))
+            under(
+                k,
+                &roots[(i * 13) % roots.len()],
+                &format!("{} #{i}", text(i, 30)),
+            )
         };
         out.push(e);
     }
@@ -110,10 +119,13 @@ fn history_par(n: usize, authors: usize) -> Vec<Event> {
         let hs: Vec<_> = (0..threads)
             .map(|t| {
                 let keys = &keys;
-                s.spawn(move || history(per.min(n.saturating_sub(t * per)), keys))
+                s.spawn(move || history(t * per, per.min(n.saturating_sub(t * per)), keys))
             })
             .collect();
-        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        let all: Vec<Event> = hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        let ids: std::collections::HashSet<Id> = all.iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), all.len(), "every event distinct");
+        all
     })
 }
 
@@ -124,7 +136,7 @@ fn crypto() {
     let n = 2000;
     let t = Instant::now();
     let evs: Vec<Event> = (0..n)
-        .map(|i| k.sign(K_POST, vec![], text(i, 40)))
+        .map(|i| k.sign(K_POST, vec![], format!("{} #{i}", text(i, 40))))
         .collect();
     let sign = t.elapsed();
     let t = Instant::now();
@@ -383,13 +395,25 @@ async fn gossip_and_sync_throughput() {
     // a newcomer catches up on all of it
     let c = spawn(|_| {}).await;
     let t = Instant::now();
+    eprintln!("sync: connecting a newcomer");
     c.connect(&a).await;
-    let ok = eventually(Duration::from_secs(300), || c.node.store.lock().len() >= n).await;
+    eprintln!("sync: connected after {:?}", t.elapsed());
+    let mut ok = false;
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let have = c.node.store.try_lock().map(|s| s.len());
+        eprintln!("sync: at {:?} the newcomer has {have:?}", t.elapsed());
+        if have.is_some_and(|h| h >= n) {
+            ok = true;
+            break;
+        }
+    }
+    // (one lock at a time: holding two guards in one statement deadlocks)
+    let have = c.node.store.lock().len();
     eprintln!(
-        "sync: a newcomer reconciled {} of {n} events in {:?} ({})",
-        c.node.store.lock().len(),
+        "sync: a newcomer reconciled {have} of {n} events in {:?} ({})",
         t.elapsed(),
-        per_sec(c.node.store.lock().len(), t.elapsed())
+        per_sec(have, t.elapsed())
     );
     assert!(ok);
 }
@@ -423,4 +447,43 @@ async fn feed_parts() {
         "feed parts over {} topics: near {near:?}, event+relevance {ev:?}, cited_by {cited:?}, replies_under {under:?} ({x} {y} {z} {w})",
         tops.len()
     );
+}
+
+/// A newcomer syncing from one node that got its history directly (no gossip).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "benchmark"]
+async fn sync_from_one_node() {
+    let n: usize = std::env::var("SYNC_N")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20_000);
+    let a = spawn(|_| {}).await;
+    for e in history_par(n, 200) {
+        a.node.ingest(e, ORIGIN_P2P, true).unwrap();
+    }
+    {
+        let st = a.node.store.lock();
+        let q = st.query(&Filter::default(), 1_000_000);
+        let secs: std::collections::BTreeSet<u64> = q.iter().map(|e| e.created_at).collect();
+        eprintln!(
+            "sync from one node: A holds {}, a full query returns {} over {} distinct seconds",
+            st.len(),
+            q.len(),
+            secs.len()
+        );
+    }
+    let c = spawn(|_| {}).await;
+    let t = Instant::now();
+    c.connect(&a).await;
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let have = c.node.store.lock().len();
+        eprintln!(
+            "sync from one node: at {:?} the newcomer has {have} of {n}",
+            t.elapsed()
+        );
+        if have >= n {
+            break;
+        }
+    }
 }

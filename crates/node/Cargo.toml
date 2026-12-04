@@ -47,6 +47,7 @@ prost-reflect = { version = "0.16", features = ["serde"] }
 rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 quick-protobuf.workspace = true
 rcgen = "0.14"
 
