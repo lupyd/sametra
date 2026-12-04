@@ -604,21 +604,15 @@ impl Node {
                 },
                 usize::MAX,
             );
+            // the posts' authors and roots, and who cites what: read from the
+            // database's columns, without decoding the posts
             let mut authors: HashMap<Id, H32> = HashMap::new();
             let mut roots: HashMap<Id, Id> = HashMap::new();
-            let mut cites: Vec<(H32, Id)> = vec![];
-            for e in st.query(
-                &Filter {
-                    kinds: Some(vec![K_POST]),
-                    ..Default::default()
-                },
-                usize::MAX,
-            ) {
-                authors.insert(e.id, e.pubkey);
-                roots.insert(e.id, e.root().unwrap_or(e.id));
-                cites.extend(e.ids("q").map(|q| (e.pubkey, q)));
+            for (id, pk, root) in st.post_meta() {
+                authors.insert(id, pk);
+                roots.insert(id, root);
             }
-            (ratings, authors, roots, cites)
+            (ratings, authors, roots, st.citations())
         };
         let mut seeds = vec![self.keys.pubkey];
         seeds.extend(followed.iter().filter_map(|f| authors.get(f).copied()));

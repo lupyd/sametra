@@ -933,11 +933,11 @@ fn neg_storage(
     let mut s = negentropy::NegentropyStorageVector::new();
     let mut seen = HashSet::new();
     let st = node.store.lock();
+    // times and ids only: the events themselves are not read
     for f in filters {
-        for e in st.query(f, 1_000_000) {
-            if seen.insert(e.id) {
-                s.insert(e.created_at, neg_id(&e.id))
-                    .map_err(|e| e.to_string())?;
+        for (t, id) in st.times_ids(f, 1_000_000) {
+            if seen.insert(id) {
+                s.insert(t, neg_id(&id)).map_err(|e| e.to_string())?;
             }
         }
     }
