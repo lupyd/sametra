@@ -531,3 +531,44 @@ async fn sync_from_one_node() {
         }
     }
 }
+
+/// Where `info` spends its time at scale.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "benchmark"]
+async fn info_parts() {
+    let a = spawn(|_| {}).await;
+    for e in history_par(50_000, 200) {
+        a.node.ingest(e, ORIGIN_P2P, false).unwrap();
+    }
+    a.node.store.lock().flush();
+    for _ in 0..3 {
+        let t = Instant::now();
+        let _: pb::InfoResponse = a.ok("info", &pb::Empty {}).await;
+        eprintln!("info at 50000: {:?}", t.elapsed());
+    }
+    let st = a.node.store.lock();
+    let me = a.node.keys.pubkey;
+    let t = Instant::now();
+    let _ = st.query(
+        &Filter {
+            authors: Some(vec![me]),
+            kinds: Some(vec![K_POST]),
+            ..Default::default()
+        },
+        usize::MAX,
+    );
+    eprintln!("own posts: {:?}", t.elapsed());
+    let t = Instant::now();
+    let _ = st.query(
+        &Filter {
+            tags: vec![("p".into(), vec![me.into()])],
+            ..Default::default()
+        },
+        4000,
+    );
+    eprintln!("mentions: {:?}", t.elapsed());
+    let t = Instant::now();
+    let _ = st.usage();
+    let _ = st.memory();
+    eprintln!("usage: {:?}", t.elapsed());
+}

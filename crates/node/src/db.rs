@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use std::path::Path;
 
 /// Bumped when the layout changes; an older database is recreated (it is a cache).
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 5;
 /// Bytes counted per event and per indexed tag value on top of the event itself.
 const ROW_OVERHEAD: u64 = 160;
 const TAG_OVERHEAD: u64 = 60;
@@ -112,8 +112,9 @@ impl Db {
                  data BLOB NOT NULL
              );
              CREATE INDEX IF NOT EXISTS events_time ON events (created_at, id);
-             CREATE INDEX IF NOT EXISTS events_kind ON events (kind, created_at);
+             CREATE INDEX IF NOT EXISTS events_kind ON events (kind, created_at, id);
              CREATE INDEX IF NOT EXISTS events_author ON events (pubkey, kind, d);
+             CREATE INDEX IF NOT EXISTS events_author_time ON events (pubkey, created_at, id);
              CREATE INDEX IF NOT EXISTS events_top ON events (created_at) WHERE top = 1;
              CREATE TABLE IF NOT EXISTS tags (
                  name TEXT NOT NULL,
@@ -369,6 +370,13 @@ impl Db {
                 "t.created_at",
                 "t.created_at DESC, t.id DESC",
             )
+        } else if f.ids.is_none() && f.authors.is_some() {
+            // a few authors among many: their index, whatever the planner guesses
+            (
+                "events e INDEXED BY events_author_time",
+                "e.created_at",
+                "e.created_at DESC, e.id DESC",
+            )
         } else {
             ("events e", "e.created_at", "e.created_at DESC, e.id DESC")
         };
@@ -603,6 +611,13 @@ impl Db {
                 .collect()
         })
         .unwrap_or_default()
+    }
+
+    /// Let the query planner refresh its statistics (cheap; SQLite decides what
+    /// needs it).
+    pub fn optimize(&mut self) {
+        self.commit();
+        let _ = self.conn.execute_batch("PRAGMA optimize;");
     }
 
     /// Give freed pages back (after forgetting much).

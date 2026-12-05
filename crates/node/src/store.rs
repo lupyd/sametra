@@ -151,11 +151,13 @@ impl Store {
                 Index::open(None).map_err(io)?,
             )
         };
+        // slots for the cache's entries: one per 512 bytes of budget (the
+        // cache preallocates them; events weigh more than that)
         let memory = at.memory.max(1 << 20) as usize;
         Ok(Store {
             db,
             hot: Mutex::new(
-                WeightedSieveCache::new(memory / 64, memory).map_err(std::io::Error::other)?,
+                WeightedSieveCache::new(memory / 512, memory).map_err(std::io::Error::other)?,
             ),
             index,
             pinned: pins,
@@ -554,6 +556,11 @@ impl Store {
     pub fn close(&mut self) {
         self.index.close();
         self.db.commit();
+    }
+
+    /// Upkeep for the database's query planner (every few minutes).
+    pub fn optimize(&mut self) {
+        self.db.optimize();
     }
 
     /// Make recent writes durable and searchable.

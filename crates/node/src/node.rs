@@ -974,6 +974,9 @@ pub fn spawn_background(node: Arc<Node>) {
                     tracing::info!(evicted, cached = n.store.lock().len(), "evicted events");
                 }
             }
+            if i.is_multiple_of(60) {
+                n.store.lock().optimize();
+            }
             if i.is_multiple_of(12) {
                 n.save_vectors();
                 let cut = now().saturating_sub(1200);
