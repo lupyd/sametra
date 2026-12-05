@@ -21,6 +21,8 @@ A version with a suffix (`0.2.0-rc.1`) is a pre-release. It gets a GitHub pre-re
 
 ## One-time setup
 
+Secrets are repository secrets (Settings → Secrets and variables → Actions → New repository secret), under exactly these names. The workflow passes each one to the step that needs it; a secret never reaches a job unless the workflow names it.
+
 1. **crates.io**: publish the first version with a token. Create one at crates.io/settings/tokens with the `publish-new` and `publish-update` scopes, and store it as the repository secret `CARGO_REGISTRY_TOKEN`. After that, you can switch to trusted publishing (each crate's settings → Trusted Publishing: repository `lupyd/sametra`, workflow `release.yml`) and delete the secret.
 2. **npm**: create the npm organization `sametra`, so the `@sametra/*` packages can exist. Publish the first version with an automation token stored as `NPM_TOKEN`. Then you can add a trusted publisher for each of the five packages (repository `lupyd/sametra`, workflow `release.yml`) and delete the token.
 3. **Homebrew**: create the public repository `lupyd/homebrew-tap`. Give it a fine-grained token with contents read/write on that repository only, stored as `HOMEBREW_TAP_TOKEN`. Users then run `brew install lupyd/tap/sametra`.
@@ -28,7 +30,7 @@ A version with a suffix (`0.2.0-rc.1`) is a pre-release. It gets a GitHub pre-re
 
 ## Checking before a tag
 
-- CI (`.github/workflows/ci.yml`) runs on every push and pull request. It checks formatting, clippy (default and `--no-default-features`), the tests on Linux and macOS, the web tests and builds, shellcheck, and `scripts/package.sh check`. That last one builds every crate from its own package, as crates.io will.
+- CI (`.github/workflows/ci.yml`) runs on every pull request. It checks formatting, clippy (default and `--no-default-features`), the tests on Linux and macOS, the web tests and builds, shellcheck, and `scripts/package.sh check`. That last one builds every crate from its own package, as crates.io will.
 - Run the release workflow by hand (Actions → release → Run workflow) to build every binary without publishing anything.
 
 ## Packaging notes

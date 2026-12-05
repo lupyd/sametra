@@ -1,13 +1,10 @@
-# Checks on every push and pull request: formatting, lints, the Rust tests on
-# Linux and macOS, the web app's tests and builds, the scripts, and that every
-# crate still packages for crates.io.
+# Checks on every pull request: formatting, lints, the Rust tests on Linux and
+# macOS, the web app's tests and builds, the scripts, the Docker build, and that
+# every crate still packages for crates.io. (Releases: release.yml, on tags.)
 name: ci
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -106,8 +103,7 @@ jobs:
         run: node --check npm/sametra/bin/sametra.js && node --check scripts/npm-packages.mjs
 
   docker:
-    # the source build (Dockerfile) is slow, so only on main
-    if: github.event_name == 'push'
+    # the source build (Dockerfile); cached between runs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
