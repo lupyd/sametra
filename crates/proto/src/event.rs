@@ -817,7 +817,7 @@ impl Keys {
             .sk
             .sign_raw(&digest_of(body), &aux)
             .expect("BIP-340 signing");
-        sig.to_bytes().into()
+        sig.to_bytes()
     }
     /// Sign `e` as it stands (its key type and later fields too), at `ms`
     /// milliseconds; its pubkey and created_at are set from this key and `ms`.
