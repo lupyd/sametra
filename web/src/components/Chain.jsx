@@ -1,5 +1,6 @@
 // A chain of reasoning: every step that led to a post and every step built on it,
 // in time order, each hanging on its author's strand.
+import { useState } from 'preact/hooks';
 import { call } from '../lib/api.js';
 import { short } from '../lib/state.js';
 import { kindLabel, strand } from '../lib/strand.js';
@@ -11,6 +12,9 @@ const JOINS = { reply: 'answers', cites: 'builds on' };
 
 export function Chain({ id }) {
   const { data, error } = useLoad(() => call('chain', { id, depth: 6 }), [id]);
+  // folded steps show who wrote them and their title; the post you came from stays open
+  const [folded, setFolded] = useState(() => new Set());
+  const fold = (sid, on) => setFolded((f) => { const g = new Set(f); on ? g.add(sid) : g.delete(sid); return g; });
   if (error && !data) return <p class="err">{error.message}</p>;
   if (!data) return <p class="muted">Loading…</p>;
   const byId = Object.fromEntries(data.nodes.map((n) => [n.item.id, n.item]));
@@ -32,21 +36,37 @@ export function Chain({ id }) {
           </span>
         ))}
       </div>
+      {data.nodes.length > 2 && (
+        <div class="row">
+          <button class="ghost" onClick={() => setFolded(new Set(data.nodes.filter((n) => n.level !== 0).map((n) => n.item.id)))}>Fold every step</button>
+          <button class="ghost" onClick={() => setFolded(new Set())} disabled={folded.size === 0}>Open every step</button>
+        </div>
+      )}
       <ol class="chain">
         {data.nodes.map((n) => {
           const e = n.item;
+          const shut = folded.has(e.id);
           return (
-            <li key={e.id} class={n.level === 0 ? 'focus' : ''} style={{ '--strand': strand(e) }} id={'s' + e.id}>
+            <li key={e.id} class={(n.level === 0 ? 'focus' : '') + (shut ? ' folded' : '')} style={{ '--strand': strand(e) }} id={'s' + e.id}>
               {n.builds_on.length > 0 && (
                 <div class="joins">
                   {JOINS[n.relation] || 'follows'}{' '}
-                  {n.builds_on.map((b, k) => <span key={b}>{k > 0 && ', '}<a href={'#s' + b}>{label(b)}</a></span>)}
+                  {n.builds_on.map((b, k) => <span key={b}>{k > 0 && ', '}<a href={'#s' + b} onClick={() => fold(b, false)}>{label(b)}</a></span>)}
                 </div>
               )}
-              <Meta e={e} extra={<a href={'/t/' + e.id}>open</a>} />
-              {e.title && <a class="title" href={'/t/' + e.id}>{e.title}</a>}
-              <Body e={e} />
-              <Needs e={e} />
+              <div class="step-head">
+                <button class="disclose" aria-expanded={!shut} aria-controls={'b' + e.id} aria-label={shut ? 'Open this step' : 'Fold this step'} onClick={() => fold(e.id, !shut)}>
+                  <span class="chev" aria-hidden="true">{shut ? '▸' : '▾'}</span>
+                </button>
+                <Meta e={e} extra={<a href={'/t/' + e.id}>open</a>} />
+              </div>
+              {e.title ? <a class="title" href={'/t/' + e.id}>{e.title}</a> : shut && <p class="muted small one-line">{e.content.split('\n')[0].slice(0, 120)}</p>}
+              {!shut && (
+                <div id={'b' + e.id}>
+                  <Body e={e} />
+                  <Needs e={e} />
+                </div>
+              )}
             </li>
           );
         })}

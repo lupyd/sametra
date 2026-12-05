@@ -11,6 +11,8 @@ import { signal } from '@preact/signals';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bech32 } from '@scure/base';
+import { entropyToMnemonic, mnemonicToEntropy } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
 
 const KEY = 'sametra.key'; // nsec
 const MODE = 'sametra.account'; // 'key' | 'guest'
@@ -37,11 +39,20 @@ const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(''
 const unhex = (s) => Uint8Array.from(s.match(/../g), (x) => parseInt(x, 16));
 const encode = (hrp, bytes) => bech32.encode(hrp, bech32.toWords(bytes), 1000);
 
-/** A secret key from what someone pasted: an nsec, or 64 hex digits. */
+/** A secret key from what someone typed or pasted: its 24 words, an nsec, or
+ *  64 hex digits. */
 export function parseSecret(text) {
   const s = String(text || '').trim();
   let sk;
-  if (/^[0-9a-fA-F]{64}$/.test(s)) {
+  const words = s.toLowerCase().split(/[\s,.;]+|\d+[.)]?/).filter(Boolean);
+  const isHex = /^[0-9a-fA-F]{64}$/.test(s);
+  const isBech = /^(nsec|npub)1/i.test(s);
+  if (!isHex && !isBech && words.length > 1) {
+    if (words.length !== 24) throw new Error(`Your key is 24 words; that was ${words.length}.`);
+    const unknown = words.find((w) => !wordlist.includes(w));
+    if (unknown) throw new Error(`“${unknown}” isn't one of the key words. Check its spelling.`);
+    try { sk = mnemonicToEntropy(words.join(' '), wordlist); } catch { throw new Error('Those words don\'t make a key: one may be wrong or out of order.'); }
+  } else if (isHex) {
     sk = unhex(s);
   } else {
     let d;
@@ -61,6 +72,9 @@ function fromSecret(sk) {
 
 /** The secret key as text, to save. */
 export const nsecOf = (a) => encode('nsec', a.sk);
+/** The same secret key as 24 words (BIP-39 English), easier to write down and
+ *  to read back. They are the key itself, not a wallet seed. */
+export const wordsOf = (a) => entropyToMnemonic(a.sk, wordlist).split(' ');
 
 /** A new identity (not kept until you sign in with it). */
 export const createKey = () => fromSecret(schnorr.utils.randomSecretKey());
@@ -111,7 +125,9 @@ export const markSeen = (pk, t) => t > seenUntil(pk) && put(SEEN + pk, String(t)
 
 /** A file with your key in it, to keep. */
 export function downloadKey(a) {
-  const text = `Your Sametra key. Keep it secret and safe: it is your identity, and nobody can recover it for you.\n\nPublic (share it): ${a.npub}\nSecret (never share): ${nsecOf(a)}\n\nSign in on any Sametra node by pasting the secret key.\n`;
+  const words = wordsOf(a).map((w, i) => `${String(i + 1).padStart(2)}. ${w}`);
+  const rows = Array.from({ length: 6 }, (_, r) => words.slice(r * 4, r * 4 + 4).map((w) => w.padEnd(16)).join('').trimEnd());
+  const text = `Your Sametra key. Keep it secret and safe: it is your identity, and nobody can recover it for you.\n\nSecret key, as 24 words (never share them):\n\n${rows.join('\n')}\n\nThe same secret key as text: ${nsecOf(a)}\nPublic key (share it): ${a.npub}\n\nSign in on any Sametra node with the 24 words or the nsec.\n`;
   const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
   const link = Object.assign(document.createElement('a'), { href: url, download: `sametra-key-${a.npub.slice(5, 13)}.txt` });
   link.click();

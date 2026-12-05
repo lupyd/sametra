@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { signInWanted } from '../lib/api.js';
 import {
-  account, browse, createKey, downloadKey, importKey, nsecOf, signIn, signOut, stored,
+  account, browse, createKey, downloadKey, importKey, nsecOf, signIn, signOut, stored, wordsOf,
 } from '../lib/identity.js';
 import { navigate } from '../lib/router.js';
 import { flash, me } from '../lib/state.js';
@@ -17,16 +17,11 @@ export function Welcome() {
     if (account.value === null) browse();
   };
   const box = useRef(null);
-  useEffect(() => { box.current?.querySelector('button, textarea')?.focus(); }, [step]);
-  useEffect(() => {
-    const esc = (e) => e.key === 'Escape' && close();
-    addEventListener('keydown', esc);
-    return () => removeEventListener('keydown', esc);
-  }, []);
+  useModal(box, close, step);
 
   return (
     <div class="veil" onClick={(e) => e.target === e.currentTarget && close()}>
-      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="welcome-title" ref={box}>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="welcome-title" ref={box} tabIndex={-1}>
         {step === 'choose' && (
           <>
             <h2 id="welcome-title">{first ? 'Welcome to Sametra' : 'Sign in to write'}</h2>
@@ -45,13 +40,51 @@ export function Welcome() {
   );
 }
 
+/** A modal dialog's manners: the page behind it doesn't scroll, focus starts in
+ *  it and can't leave it (Tab wraps), Escape closes it, and focus goes back where
+ *  it was when it closes. `step` moves focus to the new content. */
+function useModal(ref, close, step) {
+  useEffect(() => {
+    const before = document.activeElement;
+    const { overflow } = document.body.style;
+    document.body.style.overflow = 'hidden';
+    const keys = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key !== 'Tab' || !ref.current) return;
+      const all = [...ref.current.querySelectorAll('button:not([disabled]), textarea, input, a[href]')];
+      if (!all.length) return;
+      const [first, last] = [all[0], all[all.length - 1]];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    // focus that wanders out (a click on the page behind) comes back
+    const keep = (e) => { if (ref.current && !ref.current.contains(e.target)) ref.current.focus(); };
+    addEventListener('keydown', keys);
+    document.addEventListener('focusin', keep);
+    return () => {
+      document.body.style.overflow = overflow;
+      removeEventListener('keydown', keys);
+      document.removeEventListener('focusin', keep);
+      before?.focus?.();
+    };
+  }, []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    // the field to type in, if the step has one; else the dialog, so a screen
+    // reader starts at its title and Tab goes to its first button
+    (el.querySelector('textarea') || el).focus();
+  }, [step]);
+}
+
 /** Show a new key and make sure it's saved before it's used. */
 function SaveKey({ a, onDone, onBack }) {
   const [saved, setSaved] = useState(false);
   return (
     <>
       <h2 id="welcome-title">Save your key</h2>
-      <p>This is your identity. Keep a copy somewhere safe, like a password manager: if you lose it, nobody can recover it for you, not even this node.</p>
+      <p>These 24 words are your identity. Write them down, or keep them in a password manager: if you lose them, nobody can recover them for you, not even this node.</p>
       <KeyBox a={a} />
       <label class="small check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.currentTarget.checked)} /> I've saved my key</label>
       <div class="row">
@@ -78,8 +111,8 @@ function ImportKey({ onBack }) {
   return (
     <>
       <h2 id="welcome-title">Sign in with your key</h2>
-      <p>Paste your secret key. It starts with <code>nsec1</code>. It's kept in this browser only.</p>
-      <textarea value={text} onInput={(e) => { setText(e.currentTarget.value); setErr(''); }} placeholder="nsec1…" aria-label="Secret key" autocomplete="off" spellcheck={false} />
+      <p>Type your 24 words, or paste your secret key (it starts with <code>nsec1</code>). It's kept in this browser only.</p>
+      <textarea value={text} onInput={(e) => { setText(e.currentTarget.value); setErr(''); }} placeholder="24 words, or nsec1…" aria-label="Your 24 words or secret key" autocomplete="off" autocapitalize="off" spellcheck={false} rows={4} />
       {err && <p class="neg small" role="alert">{err}</p>}
       <div class="row">
         <button class="link" onClick={onBack}>Back</button>
@@ -90,21 +123,24 @@ function ImportKey({ onBack }) {
   );
 }
 
-/** The secret key, hidden until asked, with copy and download. */
+/** The secret key as 24 numbered words, hidden until asked, with copy and download. */
 function KeyBox({ a }) {
   const [shown, setShown] = useState(false);
-  const nsec = nsecOf(a);
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(nsec); flash('Secret key copied'); } catch { setShown(true); flash('Copying is blocked here: select the key and copy it'); }
+  const words = wordsOf(a);
+  const copy = async (what, text) => {
+    try { await navigator.clipboard.writeText(text); flash(`${what} copied`); } catch { setShown(true); flash('Copying is blocked here: select the words and copy them'); }
   };
   return (
     <div class="keybox">
-      <p class="small muted">Secret key (never share it)</p>
-      <p class="mono key">{shown ? nsec : 'nsec1' + '•'.repeat(24)}</p>
-      <div class="row">
-        <button class="ghost" onClick={() => setShown(!shown)}>{shown ? 'Hide' : 'Show'}</button>
-        <button class="ghost" onClick={copy}>Copy</button>
+      <p class="small muted">Your secret key (never share it)</p>
+      <ol class={'words' + (shown ? '' : ' hidden')} aria-label={shown ? 'Your 24 key words' : 'Your key words, hidden'}>
+        {words.map((w, i) => <li key={i}><span class="n" aria-hidden="true">{i + 1}</span>{shown ? w : '•••••'}</li>)}
+      </ol>
+      <div class="row flow">
+        <button class="ghost" onClick={() => setShown(!shown)} aria-pressed={shown}>{shown ? 'Hide words' : 'Show words'}</button>
+        <button class="ghost" onClick={() => copy('Words', words.join(' '))}>Copy words</button>
         <button class="ghost" onClick={() => downloadKey(a)}>Download</button>
+        <button class="link small" onClick={() => copy('Secret key (nsec)', nsecOf(a))}>Copy as nsec</button>
       </div>
     </div>
   );

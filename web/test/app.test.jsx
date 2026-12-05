@@ -227,6 +227,26 @@ describe('thread', () => {
     ...o,
   });
 
+  it('deep branches start folded and open on request; counts say what is inside', async () => {
+    // a chain of replies five deep
+    const ids = ['1', '2', '3', '4', '5'].map(U);
+    let tip = item({ id: ids[4], title: '', content: 'deepest', depth: 5 });
+    for (let d = 3; d >= 0; d--) tip = item({ id: ids[d], title: '', content: 'level ' + (d + 1), depth: d + 1, replies: [tip] });
+    await mount('/t/' + ROOT, { thread: () => thread({ root: item({ replies: [tip] }) }) });
+    const t = (id) => $('#e' + id + ' > button.disclose');
+    expect(t(ROOT).textContent).toContain('Hide these 5 replies');
+    expect($('#e' + ids[2])).not.toBeNull(); // three levels open
+    expect(t(ids[2]).getAttribute('aria-expanded')).toBe('false');
+    expect(t(ids[2]).textContent).toContain('Show 2 replies');
+    expect($('#e' + ids[3])).toBeNull();
+    await click(t(ids[2]));
+    expect($('#e' + ids[3])).not.toBeNull();
+    // folding a branch hides everything under it
+    await click(t(ROOT));
+    expect($('#e' + ids[0])).toBeNull();
+    expect(t(ROOT).textContent).toContain('Show 5 replies');
+  });
+
   it('renders the nested tree and citations both ways', async () => {
     await mount('/t/' + ROOT, { thread: () => thread() });
     expect(sent('thread')[0]).toEqual({ id: ROOT, thread: false });
@@ -573,6 +593,36 @@ describe('theme and chains', () => {
     const strands = steps.map((li) => li.style.getPropertyValue('--strand'));
     expect(strands[0]).toBe('var(--human)');
     expect(new Set(strands).size).toBe(3);
+  });
+
+  it('chain steps fold, one at a time or all at once', async () => {
+    const Q = U('a'), S1 = U('1'), S2 = U('2');
+    const node = (it, level, relation, builds_on) => ({ item: item(it), level, relation, builds_on });
+    await mount('/chain/' + S1, {
+      chain: () => ({
+        focus: S1,
+        nodes: [
+          node({ id: Q, title: 'Why does X happen?', content: 'question body' }, -1, '', []),
+          node({ id: S1, title: '', content: 'hypothesis A' }, 0, 'reply', [Q]),
+          node({ id: S2, title: '', content: 'an experiment\nwith details' }, 1, 'cites', [S1]),
+        ],
+        contributors: [{ pubkey: 'b'.repeat(64), name: 'Alice', human_status: 'verified', model: '', steps: 3 }],
+      }),
+    });
+    const step = (id) => $('#s' + id);
+    const toggle = (id) => step(id).querySelector('button.disclose');
+    expect(toggle(S2).getAttribute('aria-expanded')).toBe('true');
+    await click(toggle(S2));
+    expect(toggle(S2).getAttribute('aria-expanded')).toBe('false');
+    expect(step(S2).querySelector('.body')).toBeNull();
+    expect(step(S2).textContent).toContain('an experiment'); // its first line stays, to know what it was
+    expect(step(S2).textContent).not.toContain('with details');
+    await click(button('Fold every step'));
+    expect(step(Q).querySelector('.body')).toBeNull();
+    expect(step(S1).querySelector('.body')).not.toBeNull(); // the post you came from stays open
+    await click(button('Open every step'));
+    expect($$('ol.chain .body')).toHaveLength(3);
+    expect(button('Open every step').disabled).toBe(true);
   });
 
   it('a lone post explains how to start a chain', async () => {

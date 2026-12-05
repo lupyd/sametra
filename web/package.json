@@ -19,6 +19,7 @@
     "@noble/hashes": "2.4.0",
     "@preact/signals": "2.11.4",
     "@scure/base": "2.4.0",
+    "@scure/bip39": "2.4.0",
     "astro": "7.4.13",
     "marked": "18.2.1",
     "preact": "11.2.0"

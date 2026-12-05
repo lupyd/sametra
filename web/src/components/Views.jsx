@@ -93,7 +93,18 @@ function Composer() {
   );
 }
 
-function Node({ e, top }) {
+/** Every post under `e`, at any depth. */
+const under = (e) => e.replies.reduce((n, r) => n + 1 + under(r), 0);
+/** Whether `id` is `e` or under it. */
+const holds = (e, id) => e.id === id || e.replies.some((r) => holds(r, id));
+/** Branches start open this deep; deeper ones start folded, so a long thread
+ *  stays readable. A link to a post opens the branches on the way to it. */
+const OPEN_DEPTH = 3;
+
+function Node({ e, top, depth = 0 }) {
+  const target = (typeof location !== 'undefined' && location.hash.startsWith('#e')) ? location.hash.slice(2) : '';
+  const [open, setOpen] = useState(depth < OPEN_DEPTH || Boolean(target && holds(e, target) && e.id !== target));
+  const n = e.replies.length ? under(e) : 0;
   return (
     <div class={top ? 'card thread-root' + (e.low_trust ? ' low' : '') : 'reply'} id={'e' + e.id} style={{ '--strand': strand(e) }}>
       <Meta e={e} />
@@ -103,7 +114,13 @@ function Node({ e, top }) {
       <Needs e={e} />
       <Refs e={e} />
       <Actions e={e} />
-      {e.replies.length > 0 && <div class="replies">{e.replies.map((r) => <Node key={r.id} e={r} />)}</div>}
+      {n > 0 && (
+        <button class="disclose" aria-expanded={open} aria-controls={'r' + e.id} onClick={() => setOpen(!open)}>
+          <span class="chev" aria-hidden="true">{open ? '▾' : '▸'}</span>
+          {open ? `Hide ${n === 1 ? 'the reply' : `these ${n} replies`}` : `Show ${n} ${n === 1 ? 'reply' : 'replies'}`}
+        </button>
+      )}
+      {n > 0 && open && <div class="replies" id={'r' + e.id}>{e.replies.map((r) => <Node key={r.id} e={r} depth={depth + 1} />)}</div>}
     </div>
   );
 }
@@ -237,6 +254,10 @@ export function Profile({ pk }) {
         <h2 class="grow who">{p.name || short(data.pubkey)}</h2>
         <span class="kind">{kindLabel(who)}</span>
       </div>
+      {/* your own page: what you can change first, then what you offer */}
+      {self && <EditProfile p={p} />}
+      {self && <CapabilityList provider={data.pubkey} self />}
+      {self && <h3 class="section">How others see you</h3>}
       <div class="panel">
         {p.about && <p class="body">{p.about}</p>}
         <Humanity data={data} self={self} />
@@ -256,8 +277,7 @@ export function Profile({ pk }) {
           ))}
         </>
       )}
-      <CapabilityList provider={data.pubkey} self={self} />
-      {self && <EditProfile p={p} />}
+      {!self && <CapabilityList provider={data.pubkey} self={false} />}
     </>
   );
 }

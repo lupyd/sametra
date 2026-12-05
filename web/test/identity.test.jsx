@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import App from '../src/components/App.jsx';
 import { NeedsSignIn, call, signInWanted } from '../src/lib/api.js';
 import {
-  account, createKey, importKey, markSeen, nsecOf, parseSecret, seenUntil, signBody, signIn, signOut,
+  account, createKey, importKey, markSeen, nsecOf, parseSecret, seenUntil, signBody, signIn, signOut, wordsOf,
 } from '../src/lib/identity.js';
 import { navigate } from '../src/lib/router.js';
 import { info, me, toast } from '../src/lib/state.js';
@@ -33,6 +33,22 @@ describe('keys', () => {
     const b = importKey(nsecOf(a));
     expect(b.pubkey).toBe(a.pubkey);
     expect(importKey(hex(a.sk)).pubkey).toBe(a.pubkey); // 64 hex digits work too
+  });
+
+  it('the key reads back from its 24 words, however they were written down', () => {
+    const a = createKey();
+    const w = wordsOf(a);
+    expect(w).toHaveLength(24);
+    expect(importKey(w.join(' ')).pubkey).toBe(a.pubkey);
+    // numbered, on lines, in capitals: as people copy them
+    const listed = w.map((x, i) => `${i + 1}. ${x.toUpperCase()}`).join('\n');
+    expect(importKey(listed).pubkey).toBe(a.pubkey);
+    expect(() => importKey(w.slice(0, 23).join(' '))).toThrow(/24 words; that was 23/);
+    expect(() => importKey([...w.slice(0, 23), 'zzzz'].join(' '))).toThrow(/zzzz/);
+    // (a swapped pair fails the checksum for this key; with 8 checksum bits, a
+    // random key's swap would pass 1 time in 256)
+    const fixed = wordsOf(importKey('11'.repeat(32)));
+    expect(() => importKey([fixed[1], fixed[0], ...fixed.slice(2)].join(' '))).toThrow(/wrong or out of order/);
   });
 
   it('says what is wrong with what was pasted', () => {
@@ -169,7 +185,12 @@ describe('the app', () => {
     expect(root.textContent).toContain('Welcome to Sametra');
     await click(button('Create a new identity'));
     expect(root.textContent).toContain('Save your key');
-    expect(root.textContent).toMatch(/nsec1•+/); // hidden until shown
+    expect(root.querySelectorAll('ol.words.hidden li')).toHaveLength(24); // hidden until shown
+    expect(root.textContent).not.toMatch(/nsec1/);
+    await click(button('Show words'));
+    const shown = [...root.querySelectorAll('ol.words li')].map((li) => li.textContent.replace(/^\d+/, ''));
+    expect(shown).toHaveLength(24);
+    expect(importKey(shown.join(' ')).pubkey).toBeTruthy(); // the words are the key
     expect(button('Continue').disabled).toBe(true);
     const box = root.querySelector('label.check input');
     await act(() => { box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -177,6 +198,26 @@ describe('the app', () => {
     expect(account.value.mode).toBe('key');
     expect(localStorage.getItem('sametra.key')).toMatch(/^nsec1/);
     expect(root.querySelector('.veil')).toBe(null);
+  });
+
+  it('the dialog keeps focus and scrolling to itself, and Escape closes it', async () => {
+    account.value = null;
+    await mount('/');
+    expect(document.body.style.overflow).toBe('hidden'); // the page behind doesn't scroll
+    const sheet = root.querySelector('.sheet');
+    expect(sheet.contains(document.activeElement)).toBe(true);
+    const tab = (shiftKey = false) => act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })); });
+    const buttons = [...sheet.querySelectorAll('button')];
+    buttons[buttons.length - 1].focus();
+    await tab();
+    expect(document.activeElement).toBe(buttons[0]); // Tab wraps to the first
+    await tab(true);
+    expect(document.activeElement).toBe(buttons[buttons.length - 1]); // and back
+    await act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await settle();
+    expect(root.querySelector('.sheet')).toBe(null);
+    expect(account.value.mode).toBe('guest');
+    expect(document.body.style.overflow).toBe('');
   });
 
   it('importing a key signs you in; a wrong one says why', async () => {
