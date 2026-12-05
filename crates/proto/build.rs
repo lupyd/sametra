@@ -19,6 +19,9 @@ const ID_FIELDS: &[&str] = &[
     "post",
     "result_id",
     "request",
+    "after",
+    "before",
+    "parents",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

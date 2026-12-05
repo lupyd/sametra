@@ -874,6 +874,9 @@ pub struct Filter {
     pub limit: Option<usize>,
     /// NIP-50 full-text query: every query token must occur in the event's text.
     pub search: Option<String>,
+    /// Posts directly under one of these (their parent); `Id::default()` (all
+    /// zeros) stands for top-level topics.
+    pub parents: Option<Vec<Id>>,
 }
 
 impl Filter {
@@ -913,6 +916,8 @@ impl Filter {
             search: Some(p.search.trim())
                 .filter(|s| !s.is_empty())
                 .map(String::from),
+            parents: (!p.parents.is_empty())
+                .then(|| p.parents.iter().filter_map(|b| Id::from_bytes(b)).collect()),
         }
     }
     pub fn to_pb(&self) -> crate::pb::Filter {
@@ -937,6 +942,12 @@ impl Filter {
             until: self.until.unwrap_or(0),
             limit: self.limit.unwrap_or(0) as u32,
             search: self.search.clone().unwrap_or_default(),
+            parents: self
+                .parents
+                .iter()
+                .flatten()
+                .map(|i| i.0.to_vec())
+                .collect(),
         }
     }
 
@@ -960,6 +971,12 @@ impl Filter {
             || self.until.is_some_and(|u| e.created_at > u)
         {
             return false;
+        }
+        if let Some(ps) = &self.parents {
+            let parent = e.parent().unwrap_or_default();
+            if e.kind != K_POST || !ps.contains(&parent) {
+                return false;
+            }
         }
         if let Some(q) = &self.search {
             let words: std::collections::HashSet<String> = tokens(&e.searchable_text()).collect();

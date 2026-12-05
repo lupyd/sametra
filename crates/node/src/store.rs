@@ -356,6 +356,24 @@ impl Store {
                 .take(limit)
                 .collect();
         }
+        if let Some(ps) = &f.parents {
+            // a watched thread: its posts are found by their parent, not by a scan
+            let mut v: Vec<Ev> = ps
+                .iter()
+                .flat_map(|p| {
+                    if *p == Id::default() {
+                        self.top_level(limit.max(500))
+                    } else {
+                        self.children(p)
+                    }
+                })
+                .filter(|e| f.matches(e))
+                .collect();
+            v.sort_by_key(|e| std::cmp::Reverse((e.created_at, e.id)));
+            v.dedup_by_key(|e| e.id);
+            v.truncate(limit);
+            return v;
+        }
         // tag conditions the database does not index (longer names) are checked
         // here, over a wider read
         let exact = f.tags.iter().all(|(n, _)| n.chars().count() == 1);

@@ -63,6 +63,11 @@ message Filter {
   uint64 until = 6;
   uint32 limit = 7;
   string search = 8;            // NIP-50 full-text query; results ranked by relevance
+  // Posts directly under these (their parent is one of them), not deeper ones:
+  // what a client watching some threads subscribes to. The all-zero id stands
+  // for "no parent": top-level topics. (Nodes that predate it ignore it and send
+  // more; clients check the parent themselves.)
+  repeated bytes parents = 9;
 }
 
 // ---------------------------------------------------------------- gossip
@@ -194,7 +199,9 @@ message Mention { string pubkey = 1; string npub = 2; string name = 3; }
 // A machine-readable part of a body. kind: "code" | "math" | "inline-math".
 message Block { string kind = 1; string lang = 2; string text = 3; }
 
-message Items { repeated Item items = 1; }
+// more: how many further items match beyond these, in the page's direction
+// (so a client knows whether it holds a thread's tail).
+message Items { repeated Item items = 1; uint32 more = 2; }
 
 // ---------------------------------------------------------------- api: tools
 
@@ -237,13 +244,16 @@ message FollowRequest { bytes id = 1; }
 
 message FeedRequest {
   bytes parent = 1;   // empty: top-level topics; else the children of this post
-  string sort = 2;    // "top" (default) | "new"
+  string sort = 2;    // "top" (default) | "new" (newest first) | "old" (oldest first: a thread in order)
   uint32 limit = 3;   // default 30
+  bytes after = 4;    // "old"/"new": continue after this post (the last one you have)
+  bytes before = 5;   // "old": only posts before this one (earlier pages)
 }
 
 message IdRequest {
   bytes id = 1;
   bool thread = 2;    // pin/unpin: include all replies
+  bool shallow = 3;   // thread: the post, its path and citations, without the replies (load those a page at a time with feed)
 }
 
 message ThreadResponse {

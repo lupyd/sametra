@@ -356,7 +356,7 @@ pub fn under(k: &Keys, parent: &Event, content: &str) -> Event {
 pub fn id(i: &(impl AsId + ?Sized)) -> pb::IdRequest {
     pb::IdRequest {
         id: uid(i),
-        thread: false,
+        ..Default::default()
     }
 }
 /// Anything that names an event in a test: its text form (a UUID), the 16 bytes an

@@ -15,7 +15,7 @@ const STAMP = at('src/lib/proto/.hash');
 const IDS = at('src/lib/proto/ids.js');
 
 /** Bytes fields that hold event ids (the same names as crates/proto/build.rs). */
-const ID_NAMES = new Set(['id', 'ids', 'event_id', 'parent', 'root', 'refs', 'following', 'pins', 'builds_on', 'focus', 'within', 'event', 'near', 'post', 'result_id', 'request']);
+const ID_NAMES = new Set(['id', 'ids', 'event_id', 'parent', 'root', 'refs', 'following', 'pins', 'builds_on', 'focus', 'within', 'event', 'near', 'post', 'result_id', 'request', 'after', 'before', 'parents']);
 
 /** { Message: { ids: [field], msgs: { field: Message } } } for messages that hold ids, directly or below. */
 function idShapes(src) {
