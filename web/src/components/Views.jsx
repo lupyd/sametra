@@ -324,9 +324,9 @@ function NodePanel() {
   return (
     <div class="panel">
       <h3>This node</h3>
-      <p class="small">Keeps {plural(i.events_cached, 'event', 'events')}, {i.pinned} pinned{i.disk_limit
-        ? <>: {bytes(i.disk_bytes)} of its {bytes(i.disk_limit)} disk cache, {plural(i.events_in_memory, 'event', 'events')} in memory</>
-        : <>, in memory only</>}. Relaying {i.relay_all ? 'everything' : 'only what it follows'}.{i.public_addr && <> Reachable at <code>{i.public_addr}</code>.</>}</p>
+      <p class="small">Keeps {plural(i.events_cached, 'event', 'events')}, {i.pinned} pinned: {bytes(i.disk_bytes)} of its {bytes(i.disk_limit)} {i.store_in_memory
+        ? <>store, in memory only</>
+        : <>store on disk</>}{i.memory_limit > 0 && <>, with {bytes(i.memory_bytes)} of {bytes(i.memory_limit)} cached in memory</>}. Relaying {i.relay_all ? 'everything' : 'only what it follows'}.{i.public_addr && <> Reachable at <code>{i.public_addr}</code>.</>}</p>
       {(i.ipfs_uploads.length > 0 || i.ipfs_gateways.length > 0) && <p class="small">Files: {i.ipfs_uploads.length
         ? <>uploaded to IPFS through {i.ipfs_uploads.join(', ')}.{i.upload_error && <span class="neg"> The last upload failed: {i.upload_error}</span>}</>
         : <>no IPFS upload endpoint, so files cannot be attached here (<code>--ipfs-upload</code>).</>} {i.ipfs_gateways.length
