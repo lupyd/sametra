@@ -96,11 +96,13 @@ async fn spa_renders_node_data() {
     assert!(feed.contains("2 posts under it"));
     assert!(feed.contains("Dr Browser"));
 
+    // the topic and its own thread load at once; threads under its messages
+    // load as they near the screen (which a page dump never reports), so the
+    // reply under the first message is checked on its own page below
     let thread = run(&format!("/t/{}", hexid(&root.id))).await.unwrap();
     for s in [
         "Looking for cohort data.",
         "We saw it in 40 patients.",
-        "Which assay did you use?",
         "class=\"replies\"",
     ] {
         assert!(thread.contains(s), "thread view missing {s:?}");

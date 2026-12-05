@@ -305,3 +305,13 @@ button.link.done { background: none; }
 .cited-head .meta { flex: 1; min-width: 0; }
 button.failed { border-color: var(--neg); color: var(--neg); background: var(--neg-soft); }
 .icon.failed { color: var(--neg); }
+
+/* threads: a page at a time, live at the tail */
+.thread { margin-top: 6px; }
+.tail { height: 1px; }
+.more-page, .branch, .add-to-thread { display: inline-block; margin: 6px 0 2px; }
+.add-box { margin-left: 0; }
+.add-box textarea { min-height: 70px; }
+button.fresh { display: block; margin: 0 auto 12px; padding: 5px 14px; border-radius: 999px; font-size: 13px; }
+/* a watched thread's tail drifted off screen: the way back to it */
+button.drift { position: sticky; bottom: 14px; display: block; margin: 8px auto 0; border-radius: 999px; padding: 6px 16px; font-size: 13px; box-shadow: 0 4px 14px rgb(0 0 0 / .18); z-index: 4; }

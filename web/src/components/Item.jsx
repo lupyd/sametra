@@ -57,7 +57,7 @@ export function Refs({ e }) {
 
 const done = (msg) => { flash(msg); tick.value++; };
 
-export function Actions({ e }) {
+export function Actions({ e, onPosted }) {
   const [box, setBox] = useState(null); // 'reply' | 'rate' | null
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
@@ -93,7 +93,7 @@ export function Actions({ e }) {
                 <option value="">markdown</option>
               </select>
             )}
-            <button disabled={busy || !text.trim()} onClick={() => run(async () => { await call('post', { parent: e.id, title, content: text, format }); setTitle(''); done('Replied'); })}>Reply</button>
+            <button disabled={busy || !text.trim()} onClick={() => run(async () => { await call('post', { parent: e.id, title, content: text, format }); setTitle(''); onPosted?.(); done('Replied'); })}>Reply</button>
             <button class="ghost" onClick={() => setBox(null)}>Cancel</button>
           </div>
         </div>

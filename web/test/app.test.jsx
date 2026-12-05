@@ -20,10 +20,39 @@ const base = {
 };
 
 // two rounds, so loads started by components that a first load rendered also finish
-const settle = async () => { for (let k = 0; k < 2; k++) await act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); }); };
+const settle = async () => { for (let k = 0; k < 5; k++) await act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); }); };
+
+// no layout here, so nothing would ever be reported on screen: without an
+// observer, the app treats everything as visible (as old browsers do)
+delete globalThis.IntersectionObserver;
+
+/** A thread fixture (a nested tree, as tests write it) served the way the node
+ *  serves it now: the post alone (shallow), and each post's thread a page at a
+ *  time through feed (oldest first, with how many are left). */
+function withTree(h) {
+  if (!h.thread) return h;
+  let tree = null;
+  const find = (e, id) => (e.id === id ? e : (e.replies || []).reduce((f, r) => f || find(r, id), null));
+  const count = (e) => (e.replies || []).reduce((n, r) => n + 1 + count(r), 0);
+  const flat = (e) => ({ ...e, replies: [], reply_count: count(e) });
+  const thread = (r) => {
+    const out = h.thread(r);
+    if (out instanceof Error) return out;
+    tree = out.root;
+    return { ...out, root: flat(out.root) };
+  };
+  const feed = (r) => {
+    if (!r.parent) return (h.feed || base.feed)(r);
+    const kids = ((tree && find(tree, r.parent))?.replies || []).map(flat);
+    const i = r.after ? kids.findIndex((k) => k.id === r.after) + 1 : 0;
+    const page = kids.slice(i, i + (r.limit || 30));
+    return { items: page, more: kids.length - i - page.length };
+  };
+  return { ...h, thread, feed };
+}
 
 async function mount(path, handlers = {}) {
-  calls = fakeNode({ ...base, ...handlers });
+  calls = fakeNode(withTree({ ...base, ...handlers }));
   // a person signed in with their own key (the signing itself: identity.test.jsx)
   signInAsTester();
   navigate(path, true);
@@ -129,7 +158,7 @@ describe('shell', () => {
 
   it('home lists the top-level topics', async () => {
     await mount('/');
-    expect(sent('feed')[0]).toEqual({ parent: '', sort: 'top', limit: 100 });
+    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 100 });
     expect($('main h2').textContent).toBe('Topics');
   });
 
@@ -170,7 +199,7 @@ describe('feed', () => {
     await mount('/', {
       feed: (r) => ({ items: r.sort === 'new' ? [item({ title: 'Newest' })] : [item({ author_is_agent: true, author_rep: 0.45, ratings: 2, score: -0.4, refs: [U('c')], reply_count: 2 })] }),
     });
-    expect(sent('feed')[0]).toEqual({ parent: '', sort: 'top', limit: 100 });
+    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 100 });
     const card = $('article.card');
     expect(card.querySelector('a.title').getAttribute('href')).toBe('/t/' + ROOT);
     expect(card.textContent).toContain('2 posts under it');
@@ -251,24 +280,23 @@ describe('thread', () => {
     ...o,
   });
 
-  it('the thread line beside a reply folds that part of the thread; the deepest start folded', async () => {
-    // a chain of replies five deep
+  it('the thread line beside a message folds that part; deep threads open on request', async () => {
+    // replies five deep: each a thread of one under the one before
     const ids = ['1', '2', '3', '4', '5'].map(U);
     let tip = item({ id: ids[4], title: '', content: 'deepest', depth: 5 });
     for (let d = 3; d >= 0; d--) tip = item({ id: ids[d], title: '', content: 'level ' + (d + 1), depth: d + 1, replies: [tip] });
     await mount('/t/' + ROOT, { thread: () => thread({ root: item({ replies: [tip] }) }) });
-    // the thread line beside each reply is the button that folds it
+    // the thread line beside each message is the button that folds it
     const fold = (id) => $('#e' + id + ' > button.thread-line');
-    expect(fold(ids[0]).getAttribute('aria-label')).toBe('Collapse this reply and the 4 under it');
+    expect(fold(ids[0]).getAttribute('aria-label')).toBe('Collapse this message and the 4 under it');
     expect(fold(ids[0]).getAttribute('aria-expanded')).toBe('true');
     expect($('#e' + ROOT + ' > button.thread-line')).toBeNull(); // the topic itself doesn't fold
-    expect($('#e' + ids[2] + ' > .body')).not.toBeNull(); // three levels open
-    expect($('#e' + ids[3]).className).toContain('folded'); // the fourth starts folded
-    expect($('#e' + ids[3]).textContent).toContain('+1 reply');
-    expect($('#e' + ids[4])).toBeNull();
-    await click(fold(ids[3]));
+    // threads open by themselves two levels down; deeper ones wait to be asked
+    expect($('#e' + ids[2] + ' > .body')).not.toBeNull();
+    expect($('#e' + ids[3])).toBeNull();
+    await click(button('2 replies under this', $('#e' + ids[2])));
     expect($('#e' + ids[3] + ' > .body').textContent).toContain('level 4');
-    // folding a reply hides it and everything under it, and says how much
+    // folding a message hides it and everything under it, and says how much
     await click(fold(ids[1]));
     expect($('#e' + ids[1]).className).toContain('folded');
     expect($('#e' + ids[2])).toBeNull();
@@ -277,9 +305,39 @@ describe('thread', () => {
     expect($('#e' + ids[2])).not.toBeNull();
   });
 
+  it('a long thread loads a page at a time, in order, and offers the rest', async () => {
+    const many = Array.from({ length: 45 }, (_, i) => item({ id: U(String.fromCharCode(48 + (i % 75))) + i, title: '', content: 'message ' + i, depth: 1 }));
+    // ids above are only for keys; make them unique UUIDs
+    many.forEach((m, i) => { m.id = '00000000-0000-7000-8000-' + String(i).padStart(12, '0'); });
+    await mount('/t/' + ROOT, { thread: () => thread({ root: item({ replies: many }) }) });
+    const firstPage = sent('feed').find((r) => r.parent === ROOT);
+    expect(firstPage).toMatchObject({ sort: 'old', limit: 20, after: '' });
+    expect($$('.thread > .reply')).toHaveLength(20);
+    expect($('.thread > .reply .body').textContent).toContain('message 0'); // oldest first
+    await click(button('25 more messages'));
+    expect($$('.thread > .reply')).toHaveLength(40);
+    expect(sent('feed').filter((r) => r.parent === ROOT).at(-1).after).toBe(many[19].id); // continues after the last held
+    await click(button('5 more messages'));
+    expect($$('.thread > .reply')).toHaveLength(45);
+    // the tail is held: you can add to the thread
+    expect(button('Add to this thread')).toBeDefined();
+  });
+
+  it('adding to a thread posts under the same parent; replying to a message branches', async () => {
+    await mount('/t/' + ROOT, { thread: () => thread(), post: () => ({ ok: true, id: U('n') }) });
+    await click($('.thread > .add-to-thread')); // the topic's own thread, at its end
+    await type(byPlaceholder('Your message, at the end of this thread'), 'and another thing');
+    await click(button('Send'));
+    expect(sent('post').at(-1)).toMatchObject({ parent: ROOT, content: 'and another thing' });
+    await click(button('Reply', $('#e' + R1 + ' > .acts')));
+    await type(byPlaceholder('Reply'), 'to you in particular');
+    await click(boxButton('Reply'));
+    expect(sent('post').at(-1)).toMatchObject({ parent: R1, content: 'to you in particular' });
+  });
+
   it('renders the nested tree and citations both ways', async () => {
     await mount('/t/' + ROOT, { thread: () => thread() });
-    expect(sent('thread')[0]).toEqual({ id: ROOT, thread: false });
+    expect(sent('thread')[0]).toEqual({ id: ROOT, thread: false, shallow: true }); // the post alone; its thread pages in
     expect($('h2.title').textContent).toBe('A title');
     expect($('#e' + R1 + ' > .body').textContent.trim()).toBe('first');
     expect($('#e' + R1 + ' .replies #e' + R2 + ' > .body').textContent.trim()).toBe('nested');

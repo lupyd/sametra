@@ -1,4 +1,5 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { TOPICS, watchThread } from '../lib/live.js';
 import { call } from '../lib/api.js';
 import { navigate, query } from '../lib/router.js';
 import { flash, fmtScore, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
@@ -11,6 +12,7 @@ import { Accepts, Body } from './Body.jsx';
 import { MentionHints } from './Mentions.jsx';
 import { following as followed, toggleFollow } from '../lib/identity.js';
 import { useLoad } from './hooks.js';
+import { ThreadList } from './Threads.jsx';
 
 const Err = ({ error }) => error && <p class="err">{error.message}</p>;
 const Loading = () => <p class="muted">Loading…</p>;
@@ -38,7 +40,12 @@ function Welcome() {
 /** Top-level topics. */
 export function Feed() {
   const [sort, setSort] = useState('top');
-  const { data, error } = useLoad(() => call('feed', { sort, limit: 100 }), [sort]);
+  const [reload, setReload] = useState(0);
+  const { data, error } = useLoad(() => call('feed', { sort, limit: 100 }), [sort, reload]);
+  // new topics, live: say how many arrived rather than move the list under you
+  const [fresh, setFresh] = useState(0);
+  useEffect(() => watchThread(TOPICS, () => setFresh((n) => n + 1)), []);
+  const showFresh = () => { setFresh(0); setReload((r) => r + 1); };
   return (
     <>
       <div class="bar">
@@ -49,6 +56,7 @@ export function Feed() {
         </div>
         <a class="btn" href="/new"><SquarePen size={15} aria-hidden="true" /> New post</a>
       </div>
+      {fresh > 0 && <button class="fresh" onClick={showFresh}>{fresh} new {fresh === 1 ? 'topic' : 'topics'}: show</button>}
       <Err error={error} />
       {!data ? <Loading /> : data.items.length === 0 ? <Welcome /> :
         data.items.map((e) => (
@@ -137,51 +145,26 @@ function Cited({ id, drop }) {
   );
 }
 
-/** Every post under `e`, at any depth. */
-const under = (e) => e.replies.reduce((n, r) => n + 1 + under(r), 0);
-/** Whether `id` is `e` or under it. */
-const holds = (e, id) => e.id === id || e.replies.some((r) => holds(r, id));
-/** Branches start open this deep; deeper ones start folded, so a long thread
- *  stays readable. A link to a post opens the branches on the way to it. */
-const OPEN_DEPTH = 3;
-
-function Node({ e, top, depth = 0 }) {
-  const target = (typeof location !== 'undefined' && location.hash.startsWith('#e')) ? location.hash.slice(2) : '';
-  // a reply folds, with everything under it, to one line; the deepest start folded
-  const [open, setOpen] = useState(top || depth <= OPEN_DEPTH || Boolean(target && holds(e, target)));
-  const n = e.replies.length ? under(e) : 0;
-  // the thread line beside a reply is its handle: click it to fold this part
-  // (the reply and everything under it), click again to open it
-  const what = n ? `this reply and the ${n === 1 ? 'one' : n} under it` : 'this reply';
-  const line = !top && (
-    <button type="button" class="thread-line" aria-expanded={open} aria-label={open ? `Collapse ${what}` : `Expand ${what}`} title={open ? `Collapse ${what}` : `Expand ${what}`} onClick={() => setOpen(!open)} />
-  );
-  if (!open) {
-    return (
-      <div class="reply folded" id={'e' + e.id} style={{ '--strand': strand(e) }}>
-        {line}
-        <Meta e={e} extra={<button class="link small" onClick={() => setOpen(true)}>{n ? `+${n} ${n === 1 ? 'reply' : 'replies'}` : 'show'}</button>} />
-      </div>
-    );
-  }
+/** The topic (or any post opened as one): its ancestors, the post, and its thread. */
+function Root({ e, onPosted }) {
   return (
-    <div class={top ? 'card thread-root' + (e.low_trust ? ' low' : '') : 'reply'} id={'e' + e.id} style={{ '--strand': strand(e) }}>
-      {line}
+    <div class={'card thread-root' + (e.low_trust ? ' low' : '')} id={'e' + e.id} style={{ '--strand': strand(e) }}>
       <Meta e={e} />
-      {e.title && (top ? <h2 class="title big">{e.title}</h2> : <a class="title" href={'/t/' + e.id}>{e.title}</a>)}
+      {e.title && <h2 class="title big">{e.title}</h2>}
       <Body e={e} cls={e.low_trust ? 'muted' : ''} />
       <Accepts e={e} />
       <Needs e={e} />
       <Refs e={e} />
-      <Actions e={e} />
-      {n > 0 && <div class="replies" id={'r' + e.id}>{e.replies.map((r) => <Node key={r.id} e={r} depth={depth + 1} />)}</div>}
+      <Actions e={e} onPosted={onPosted} />
     </div>
   );
 }
 
 /** A post, with its ancestors above and everything under it. */
 export function Thread({ id }) {
-  const { data, error } = useLoad(() => call('thread', { id }), [id]);
+  // the post alone: its threads load a page at a time below (ThreadList)
+  const { data, error } = useLoad(() => call('thread', { id, shallow: true }), [id]);
+  const [bump, setBump] = useState(0);
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const r = data.root;
@@ -199,7 +182,8 @@ export function Thread({ id }) {
         <IconLink icon={Waypoints} label="Its chain of reasoning" href={'/chain/' + r.id} />
         <CopyButton icon={Link} label="Copy its link" done="Link copied" text={() => location.origin + '/t/' + r.id} />
       </div>
-      <Node e={r} top />
+      <Root e={r} onPosted={() => setBump((b) => b + 1)} />
+      <ThreadList key={r.id} parent={r.id} bump={bump} />
       {r.needs.length > 0 && <WhoCanHelp e={r} />}
       <Standing id={r.id} />
       {data.ref_events.length > 0 && <Related title="Builds on" items={data.ref_events} />}

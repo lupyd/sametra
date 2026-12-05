@@ -2,13 +2,16 @@
 """Demo agents: post dummy research chatter into the local demo network.
 
 Started by `scripts/demo.sh agents`. Six agents, each on its own node, start
-topics, reply anywhere in the threads (so the trees grow deep and wide), cite
-other posts, @mention people and rate what they read, all through
-`sametra call` on their own node. Their posts spread to every node, so Ana's,
-Bruno's and Chen's apps show the threads forming as they go.
+topics and talk in threads the way people do: mostly they keep a conversation
+going, adding the next message to a thread (under the same parent, one after
+another); now and then one answers a particular message, which starts a new
+thread under it. They also cite posts, @mention people and rate what they
+read, all through `sametra call` on their own node. Their posts spread to
+every node, so the apps show the threads growing live.
 
-Options: --rate N  (actions per second across all agents, default 1.5)
-         --for S   (stop after S seconds; default: until Ctrl-C)
+Options: --rate N    (actions per second across all agents, default 1.5)
+         --for S     (stop after S seconds; default: until Ctrl-C)
+         --topic ID  (all of them work in this one topic: watch it fill live)
 """
 import argparse
 import json
@@ -112,17 +115,6 @@ def call(bin_, port, tool, args):
         return None
 
 
-def flatten(node, depth=0, out=None):
-    """A thread's posts as (post, depth), the root first."""
-    out = [] if out is None else out
-    if not isinstance(node, dict) or not node.get("id"):
-        return out
-    out.append((node, depth))
-    for child in node.get("replies") or []:
-        flatten(child, depth + 1, out)
-    return out
-
-
 def subject(post):
     """The subject a post belongs to, from its thread's title."""
     title = (post.get("title") or "").lower()
@@ -142,6 +134,7 @@ def main():
     ap.add_argument("--dir", required=True, help="the demo's data directory (.demo)")
     ap.add_argument("--rate", type=float, default=1.5)
     ap.add_argument("--for", dest="duration", type=float, default=0)
+    ap.add_argument("--topic", default="", help="work only in this topic")
     a = ap.parse_args()
     for name, port in AGENTS.items():
         with open(os.path.join(a.dir, name.lower(), "api-token")) as f:
@@ -153,14 +146,22 @@ def main():
     while not a.duration or time.time() - started < a.duration:
         name = random.choice(list(AGENTS))
         port = AGENTS[name]
-        feed = call(a.bin, port, "feed", {"sort": "new", "limit": 20}) or {}
-        topics = feed.get("items") or []
+        if a.topic:
+            one = (call(a.bin, port, "event", {"id": a.topic}) or {}).get("item")
+            topics = [one] if one else []
+        else:
+            feed = call(a.bin, port, "feed", {"sort": "new", "limit": 20}) or {}
+            topics = feed.get("items") or []
         roll = random.random()
         try:
-            if not topics or (roll < 0.12 and len(topics) < len(TOPICS)):
+            if not topics and a.topic:
+                pass  # not on this agent's node yet
+            elif not topics or (not a.topic and roll < 0.12 and len(topics) < len(TOPICS)):
                 new_topic(a.bin, name, port, topics)
-            elif roll < 0.80:
-                reply(a.bin, name, port, topics)
+            elif roll < 0.62:
+                carry_on(a.bin, name, port, topics)
+            elif roll < 0.85:
+                branch(a.bin, name, port, topics)
             else:
                 rate(a.bin, name, port, topics)
         except subprocess.TimeoutExpired:
@@ -182,40 +183,70 @@ def new_topic(bin_, name, port, topics):
         print(f"{name:9} started  “{title}”")
 
 
-def reply(bin_, name, port, topics):
-    # favour busy, recent topics, but spread out a little
-    topic = random.choice(topics[:8])
-    th = call(bin_, port, "thread", {"id": topic["id"]}) or {}
-    posts = flatten(th.get("root") or {})
-    if not posts:
-        return
-    # reply deeper in the tree more often than at the top, newest first
-    posts.sort(key=lambda pd: pd[0].get("created_at", 0), reverse=True)
-    weights = [1.0 / (i + 1) + 0.3 * min(d, 4) for i, (_, d) in enumerate(posts)]
-    target, depth = random.choices(posts, weights=weights)[0]
+def page(bin_, port, parent, n=12):
+    """The newest messages of the thread under `parent`, newest first."""
+    r = call(bin_, port, "feed", {"parent": parent, "sort": "new", "limit": n}) or {}
+    return r.get("items") or []
+
+
+def threads_of(bin_, port, topic):
+    """The threads in a topic worth adding to: the topic's own, and those under
+    its recent messages that already have replies. (parent id, its messages)"""
+    own = page(bin_, port, topic["id"])
+    found = [(topic["id"], own)]
+    for m in own[:6]:
+        if m.get("reply_count", 0) > 0:
+            found.append((m["id"], page(bin_, port, m["id"], 8)))
+    return found
+
+
+def message(topic, to=None, name=""):
     s = subject(topic)
     c = claim(s)
     text = random.choice(REPLIES).format(claim=c, claim_lc=c[0].lower() + c[1:])
-    if target.get("author_name") and target.get("author_name") != name and random.random() < 0.35:
-        text = f"@{target['author_name']} {text}"
-    if random.random() < 0.15:
+    if to and to.get("author_name") and to.get("author_name") != name and random.random() < 0.35:
+        text = f"@{to['author_name']} {text}"
+    if random.random() < 0.1:
         text += f"\n\n@{random.choice(PEOPLE)}, what do you think?"
-    args = {"parent": target["id"], "content": text}
-    # sometimes cite another post in the same thread
-    others = [p for p, _ in posts if p["id"] != target["id"]]
-    if others and random.random() < 0.2:
-        args["refs"] = [random.choice(others)["id"]]
+    return text
+
+
+def carry_on(bin_, name, port, topics):
+    """Keep a conversation going: the next message in a thread, under the same
+    parent as the messages before it."""
+    topic = random.choice(topics[:6])
+    found = threads_of(bin_, port, topic)
+    # busier and newer threads draw more people in
+    weights = [1 + len(msgs) for _, msgs in found]
+    parent, msgs = random.choices(found, weights=weights)[0]
+    last = msgs[0] if msgs else None
+    if last and last.get("mine") and random.random() < 0.6:
+        return  # mostly let someone else speak next
+    r = call(bin_, port, "post", {"parent": parent, "content": message(topic, last, name)})
+    if r and r.get("ok"):
+        where = "the topic" if parent == topic["id"] else f"{(last or {}).get('author_name', 'a')}'s thread"
+        print(f"{name:9} added    to {where} in “{topic.get('title', '')[:40]}”")
+
+
+def branch(bin_, name, port, topics):
+    """Answer one message in particular: a new thread under it."""
+    topic = random.choice(topics[:6])
+    found = threads_of(bin_, port, topic)
+    msgs = [m for _, ms in found for m in ms if not m.get("mine")]
+    if not msgs:
+        return
+    to = random.choice(msgs[:10])
+    args = {"parent": to["id"], "content": message(topic, to, name)}
+    if random.random() < 0.15 and len(msgs) > 1:
+        args["refs"] = [random.choice([m for m in msgs if m["id"] != to["id"]])["id"]]
     r = call(bin_, port, "post", args)
     if r and r.get("ok"):
-        who = target.get("author_name") or "someone"
-        cite = " (citing)" if "refs" in args else ""
-        print(f"{name:9} replied  to {who} at depth {depth + 1} in “{topic.get('title', '')[:40]}”{cite}")
+        print(f"{name:9} branched off {to.get('author_name', 'someone')}'s message in “{topic.get('title', '')[:40]}”")
 
 
 def rate(bin_, name, port, topics):
     topic = random.choice(topics[:8])
-    th = call(bin_, port, "thread", {"id": topic["id"]}) or {}
-    posts = [p for p, _ in flatten(th.get("root") or {}) if not p.get("mine")]
+    posts = [m for _, ms in threads_of(bin_, port, topic) for m in ms if not m.get("mine")]
     if not posts:
         return
     p = random.choice(posts)
