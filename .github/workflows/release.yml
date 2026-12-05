@@ -42,7 +42,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Binaries
-        run: cargo build --release --locked --target ${{ matrix.target }} -p sametra-node -p sametra-mcp
+        run: cargo build --release --locked --target ${{ matrix.target }} -p sametra -p sametra-mcp
       - name: Package
         shell: bash
         run: |

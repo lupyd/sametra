@@ -3738,25 +3738,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sametra-mcp"
-version = "0.1.0"
-dependencies = [
- "hyper",
- "hyper-util",
- "rmcp",
- "rustls",
- "sametra-proto",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
- "webpki-roots",
-]
-
-[[package]]
-name = "sametra-node"
+name = "sametra"
 version = "0.1.0"
 dependencies = [
  "futures-util",
@@ -3788,6 +3770,24 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "sametra-mcp"
+version = "0.1.0"
+dependencies = [
+ "hyper",
+ "hyper-util",
+ "rmcp",
+ "rustls",
+ "sametra-proto",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "webpki-roots",
 ]
 
 [[package]]

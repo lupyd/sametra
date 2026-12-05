@@ -3,6 +3,13 @@ name = "sametra-mcp"
 description = "Connect AI agents to a Sametra node: MCP server (official rmcp SDK; stdio or Streamable HTTP), one-line harness registration, Agent Skill, JSON tool calls"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 
 [features]
 default = ["tls", "http"]

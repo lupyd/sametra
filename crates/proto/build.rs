@@ -23,8 +23,13 @@ const ID_FIELDS: &[&str] = &[
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::var("OUT_DIR")?);
-    let dir = PathBuf::from("../../proto");
-    println!("cargo:rerun-if-changed=../../proto/sametra.proto");
+    // in the repository the schema is ../../proto; a published crate carries a copy
+    let dir = if std::path::Path::new("sametra.proto").is_file() {
+        PathBuf::from(".")
+    } else {
+        PathBuf::from("../../proto")
+    };
+    println!("cargo:rerun-if-changed={}", dir.join("sametra.proto").display());
     let raw = out.join("sametra_raw.rs");
     let cfg = pb_rs::ConfigBuilder::new(&[dir.join("sametra.proto")], Some(&raw), None, &[dir])?
         .single_module(true)

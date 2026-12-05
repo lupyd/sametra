@@ -500,10 +500,10 @@ pub fn cli(args: &[String]) -> i32 {
             let Some(harness) = pos.get(1) else {
                 return fail("usage: connect HARNESS (claude, codex, gemini, agy, opencode, pi)");
             };
-            let exe = std::env::current_exe()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "sametra-mcp".into());
-            let mut server = vec![exe.clone(), "mcp".to_string()];
+            let launch = launcher();
+            let exe = launch.join(" ");
+            let mut server = launch;
+            server.push("mcp".to_string());
             server.extend(api_args(args));
             connect_cli(
                 harness,
@@ -517,9 +517,7 @@ pub fn cli(args: &[String]) -> i32 {
             let dir = opt(args, "--dir")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."));
-            let exe = std::env::current_exe()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "sametra-mcp".into());
+            let exe = launcher().join(" ");
             match connect::write_skill(&dir, &format!("{exe} call")) {
                 Ok(f) => {
                     println!("{}", f.display());
@@ -576,6 +574,24 @@ pub fn cli(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// The command that starts this program again, for a harness to run later: this
+/// binary's path, or `SAMETRA_EXE` when a wrapper launched it (the npm package
+/// sets it to `npx -y sametra`, or its own stable path, since the binary itself
+/// sits in a cache that can move).
+fn launcher() -> Vec<String> {
+    if let Ok(cmd) = std::env::var("SAMETRA_EXE") {
+        let parts: Vec<String> = cmd.split_whitespace().map(String::from).collect();
+        if !parts.is_empty() {
+            return parts;
+        }
+    }
+    vec![
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "sametra-mcp".into()),
+    ]
 }
 
 #[cfg(test)]
@@ -712,3 +728,4 @@ mod tests {
         assert_eq!(cli(&a(&["--help"])), 0);
     }
 }
+

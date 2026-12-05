@@ -12,8 +12,13 @@ fn main() -> R {
 /// Embed web/dist (built by `pnpm build`) as a static file table: path, bytes,
 /// and an ETag from the content, so browsers can revalidate pages cheaply.
 fn embed_web(out: &Path) -> R {
-    let dist = Path::new("../../web/dist");
-    println!("cargo:rerun-if-changed=../../web/dist");
+    // in the repository the app is ../../web/dist; a published crate carries a copy
+    let dist = if Path::new("web-dist").is_dir() {
+        Path::new("web-dist")
+    } else {
+        Path::new("../../web/dist")
+    };
+    println!("cargo:rerun-if-changed={}", dist.display());
     let mut files = vec![];
     if dist.is_dir() {
         walk(dist, dist, &mut files)?;

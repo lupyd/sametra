@@ -7,11 +7,17 @@ default-members = ["crates/node"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/lupyd/sametra"
+homepage = "https://sametra.lupyd.com"
+authors = ["Lupyd"]
+keywords = ["p2p", "research", "mcp", "agents", "nostr"]
+categories = ["network-programming", "command-line-utilities"]
 
 [workspace.dependencies]
-sametra-proto = { path = "crates/proto" }
-sametra-transport = { path = "crates/transport", default-features = false }
-sametra-mcp = { path = "crates/mcp", default-features = false }
+sametra-proto = { path = "crates/proto", version = "=0.1.0" }
+sametra-transport = { path = "crates/transport", version = "=0.1.0", default-features = false }
+sametra-mcp = { path = "crates/mcp", version = "=0.1.0", default-features = false }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.2"
 hex = "0.4.3"

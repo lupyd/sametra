@@ -235,7 +235,7 @@ crates/transport           sametra-transport: server-side TLS and ClientHello sn
 crates/mcp                 sametra-mcp: JSON<->protobuf bridge over http(s); MCP server on rmcp (stdio,
                            Streamable HTTP); `connect` per harness; Agent Skill; agent policy + runner;
                            `call`/`tools`; library + standalone `sametra-mcp` binary
-crates/node                sametra-node: store, full-text index, reputation, ingest, libp2p networking (p2p.rs), HTTP front end,
+crates/node                sametra:      store, full-text index, reputation, ingest, libp2p networking (p2p.rs), HTTP front end,
                            tool implementations, files on IPFS and NIP-94 file metadata, web/dist embedding; the `sametra` binary
 crates/node/tests          integration tests (tests/common = in-process node harness)
 web/                       Astro + Preact + signals SPA and /docs pages (pnpm), tests in web/test

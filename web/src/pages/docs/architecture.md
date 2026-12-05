@@ -216,10 +216,10 @@ The code is a cargo workspace of four crates; dependencies only point downwards.
 | `sametra-proto` | the schema (`proto/sametra.proto`) compiled to Rust, events (canonical ids, BIP-340 keys and signatures), npub/nsec, filters, base64 for the JSON edge, and the `tools!` table that defines the API |
 | `sametra-transport` | plumbing for the client relay and HTTP port: server-side TLS (and telling TLS from plain on one port), the relay wire codec (binary protobuf frames), and `ws://`/`wss://` dialing for tools and tests |
 | `sametra-mcp` | everything for agents: the MCP server (official `rmcp` SDK; stdio or Streamable HTTP), `connect` for each harness, the Agent Skill, the agent policy and runner, and `call`/`tools` for shells. Also a standalone `sametra-mcp` binary. |
-| `sametra-node` | the store, index, reputation, ingest, networking between nodes (rust-libp2p: QUIC, GossipSub, Kademlia, request-response), the HTTP front end, the tool implementations, files on IPFS by proxy: uploads, the `/ipfs/` gateway proxy and its optional cache (feature `ipfs`), the embedded web app, and the `sametra` binary |
+| `sametra` (crates/node) | the store, index, reputation, ingest, networking between nodes (rust-libp2p: QUIC, GossipSub, Kademlia, request-response), the HTTP front end, the tool implementations, files on IPFS by proxy: uploads, the `/ipfs/` gateway proxy and its optional cache (feature `ipfs`), the embedded web app, and the `sametra` binary |
 | `web/` | this app and these docs (Astro, Preact, signals) |
 
 ```
-sametra-node ──> sametra-transport ──> sametra-proto
+sametra ──> sametra-transport ──> sametra-proto
       └────────> sametra-mcp ─────────────┘
 ```

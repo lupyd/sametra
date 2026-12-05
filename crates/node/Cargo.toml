@@ -1,10 +1,29 @@
 [package]
-name = "sametra-node"
+name = "sametra"
 description = "Sametra node: relay, gossip, store, reputation, protobuf API and the embedded web app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 build = "build.rs"
 default-run = "sametra"
+# what goes into the published crate: the web app is copied to web-dist/ first
+# (scripts/package.sh), since the crate cannot reach ../../web
+include = ["src/**", "build.rs", "web-dist/**"]
+
+[lib]
+name = "sametra_node"
+
+# `cargo binstall sametra` downloads the release build instead of compiling
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/sametra-{ target }.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
 
 [features]
 default = ["tls", "mcp-http", "ipfs", "embed"]
