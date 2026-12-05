@@ -83,7 +83,9 @@ A few event kinds take a different branch:
 
 Nodes talk to each other over [libp2p](https://libp2p.io): QUIC on the UDP port with the same number as the node's HTTP port (`--listen 0.0.0.0:42424` also listens on `udp/42424`). A node's libp2p peer id comes from its own secp256k1 key, the same key as its npub. QUIC is encrypted end to end (TLS 1.3 with those keys), so no certificate is needed between nodes.
 
-Once a connection is up it works the same both ways, whoever dialed: both sides gossip, answer lookups and ask for what they missed. Many nodes sit behind NAT and cannot be dialed; they dial out and take full part all the same.
+Once a connection is up it works the same both ways, whoever dialed: both sides gossip, answer lookups and ask for what they missed. Many nodes sit behind NAT and cannot be dialed; they dial out and take full part all the same. What they write travels out over their own links and is kept by the nodes that receive it, so they add to what the network holds even while nobody can reach them.
+
+To be reachable too, they use **relays**. Every public node (`--public`) is a libp2p [circuit relay](https://github.com/libp2p/specs/blob/master/relay/circuit-v2.md). Every other node keeps a slot on up to two relaying peers and announces its address through them (`/…/p2p/<relay>/p2p-circuit/p2p/<node>`), so the DHT points others there. Requests then reach it through the relay; where both sides can, [hole punching](https://github.com/libp2p/specs/blob/master/relay/DCUtR.md) turns the relayed link into a direct one. A relay passes up to 64 circuits at a time, each for up to 10 minutes and 32 MiB, and a new one is opened when needed. `--outbound-only` makes a node take no inbound connections at all: it only dials out, and is reached only through its relays.
 
 <figure>
 <svg class="dg" viewBox="0 0 760 250" role="img" aria-label="Five nodes; public nodes A, B and C are dialed by others; D and E are behind NAT and only dial out.">

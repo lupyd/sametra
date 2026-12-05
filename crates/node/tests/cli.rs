@@ -23,6 +23,8 @@ fn cmd(data: &Path) -> Command {
     c.env_remove("SAMETRA_KEY")
         .env_remove("SAMETRA_API")
         .env_remove("SAMETRA_TOKEN")
+        // tests never join the public network
+        .env("SAMETRA_PEERS", "none")
         .env("SAMETRA_DATA", data);
     c
 }

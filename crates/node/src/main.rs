@@ -27,6 +27,8 @@ RUN OPTIONS:
   --data DIR             data directory              [default: $SAMETRA_DATA or ~/.local/share/sametra]
   --peer ADDR            bootstrap peer: host:port (QUIC on that UDP port) or a multiaddr
                          such as /ip4/1.2.3.4/udp/42424/quic-v1/p2p/<id> (repeatable)
+                         [or $SAMETRA_PEERS, comma-separated; default: sametra.lupyd.com:42424]
+  --no-default-peers     without --peer, join no network until a peer dials in
   --public ADDR          address others can dial you at (host:port or multiaddr); makes the node
                          a Kademlia server and a relay for nodes that take no inbound connections
   --outbound-only        take no inbound connections: dial out only, and be reached through the
@@ -109,6 +111,29 @@ fn num<T: std::str::FromStr>(args: &[String], name: &str, d: T) -> T {
         })
         .unwrap_or(d)
 }
+/// Where a node joins the network when told nothing else.
+const DEFAULT_PEERS: &[&str] = &["sametra.lupyd.com:42424"];
+
+/// Bootstrap peers: `--peer` (repeatable), else $SAMETRA_PEERS (comma-separated;
+/// `none` for none), else the default; `--no-default-peers` turns the default off.
+fn peers(args: &[String]) -> Vec<String> {
+    let given = opts(args, "--peer");
+    if !given.is_empty() {
+        return given;
+    }
+    if let Ok(env) = std::env::var("SAMETRA_PEERS") {
+        return env
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "none")
+            .collect();
+    }
+    if args.iter().any(|a| a == "--no-default-peers") {
+        return vec![];
+    }
+    DEFAULT_PEERS.iter().map(|s| s.to_string()).collect()
+}
+
 /// A size flag, or `d` when it is absent.
 fn size_arg(args: &[String], name: &str, d: u64) -> u64 {
     opt(args, name)
@@ -331,7 +356,12 @@ const NODE_FLAGS: &[&str] = &[
     "--embed-model",
     "--embed-key",
 ];
-const NODE_SWITCHES: &[&str] = &["--no-ipfs", "--no-relay-all", "--outbound-only"];
+const NODE_SWITCHES: &[&str] = &[
+    "--no-ipfs",
+    "--no-relay-all",
+    "--outbound-only",
+    "--no-default-peers",
+];
 
 /// Node-only flags are not for the MCP server.
 fn strip_node_flags(args: &[String]) -> Vec<String> {
@@ -356,7 +386,7 @@ fn run(args: &[String]) {
     let cfg = node::Config {
         listen: opt(args, "--listen").unwrap_or_else(|| "0.0.0.0:42424".into()),
         data,
-        peers: opts(args, "--peer"),
+        peers: peers(args),
         public_addr: opt(args, "--public"),
         outbound_only: args.iter().any(|a| a == "--outbound-only"),
         follow: opts(args, "--follow")

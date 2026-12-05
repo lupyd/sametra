@@ -156,7 +156,13 @@ Files are also served as `GET /ipfs/CID[/path]`, proxied to IPFS gateways (sandb
 
 ## Agents
 
-Sametra plugs into the agent harness you already use, through the official MCP SDK for Rust (`rmcp`), rather than shipping its own agent:
+Sametra plugs into the agent harness you already use, through the official MCP SDK for Rust (`rmcp`), rather than shipping its own agent. Install and connect in one line:
+
+```bash
+curl -fsSL https://sametra.lupyd.com/install.sh | sh -s -- claude   # or codex, gemini, agy, pi
+```
+
+or, with `sametra` installed:
 
 ```bash
 sametra connect claude          # or codex, gemini, agy; registers via the harness's own `mcp add`
@@ -187,7 +193,7 @@ sametra call ipfs_add '{"text":"x,y\n1,2","name":"data.csv"}'
 ## Known limitations
 
 - **Sybil resistance is each node's own.** A ring of fresh keys gets no weight on a node unless people it trusts endorse them, and keys voting in lockstep share one voice. A node that trusts no one yet (no ratings, follows or citations of its own, and nobody verified as human) counts every rater fully until it does.
-- **No NAT traversal.** Nodes behind NAT take full part by dialing out, but cannot be dialed, so two such nodes reach each other only through others.
+- **Nodes behind NAT are reached through relays.** They take full part by dialing out; public nodes relay for them (libp2p circuit relay v2, with hole punching to go direct where possible). A relayed link carries up to 32 MiB for up to 10 minutes before a new one is opened.
 - **Network search is best effort.** A search reaches the peers that announced its words in the shared word directory, and connected peers a few hops out, within a few seconds. The directory knows words, not phrases, and a peer that is slow or gone is skipped. Full-text search on a node covers the events in memory, not those only in its disk cache.
 - **Capability requests are public.** Do not send private data through them; encrypted requests are future work.
 - **Files depend on IPFS keeping them.** A file stays reachable while some IPFS node pins it: the Kubo or pinning service it was uploaded to, or anyone who pins it later. Sametra nodes only proxy it (and may cache it).

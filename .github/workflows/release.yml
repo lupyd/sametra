@@ -1,0 +1,69 @@
+# Release builds: on a version tag (v1.2.3), build the web app and both binaries
+# for each target, and attach sametra-<target>.tar.gz to the GitHub release. The
+# installer (web/public/install.sh, served at https://sametra.lupyd.com/install.sh)
+# downloads these.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds on the oldest supported runner, for the widest glibc reach
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-14, target: aarch64-apple-darwin }
+          - { os: macos-13, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Web app (embedded in the binary)
+        run: |
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Binaries
+        run: cargo build --release --locked --target ${{ matrix.target }} -p sametra-node -p sametra-mcp
+      - name: Package
+        shell: bash
+        run: |
+          dir=target/${{ matrix.target }}/release
+          tar -czf sametra-${{ matrix.target }}.tar.gz -C "$dir" sametra sametra-mcp
+          shasum -a 256 sametra-${{ matrix.target }}.tar.gz > sametra-${{ matrix.target }}.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sametra-${{ matrix.target }}
+          path: sametra-${{ matrix.target }}.tar.gz*
+
+  release:
+    needs: build
+    runs-on: ubuntu-22.04
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
