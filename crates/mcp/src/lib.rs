@@ -578,7 +578,7 @@ pub fn cli(args: &[String]) -> i32 {
 
 /// The command that starts this program again, for a harness to run later: the
 /// running binary, or `SAMETRA_EXE` when a wrapper launched it (the npm package
-/// sets it to `npx -y sametra`, or its own stable path, since the binary itself
+/// sets it to `npx -y @lupyd/sametra`, or its own stable path, since the binary itself
 /// sits in a cache that can move).
 pub fn launcher() -> Vec<String> {
     if let Ok(cmd) = std::env::var("SAMETRA_EXE") {

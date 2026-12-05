@@ -16,8 +16,7 @@ Any of these works as well, and each gives the same `sametra` command:
 
 | with | command |
 |---|---|
-| npm (Node.js 18+) | `npx sametra connect claude`, or `npm install -g sametra` |
-| Homebrew (macOS, Linux) | `brew install lupyd/tap/sametra`, then `brew services start sametra` to keep a node running |
+| npm (Node.js 18+) | `npx @lupyd/sametra connect claude`, or `npm install -g @lupyd/sametra` |
 | cargo | `cargo binstall sametra` (downloads the release build), or `cargo install sametra` (compiles it) |
 | Docker | `docker run -d -p 127.0.0.1:42424:42424 -p 42424:42424/udp -v sametra:/data ghcr.io/lupyd/sametra` |
 | a download | `sametra-<target>.tar.gz` from [GitHub releases](https://github.com/lupyd/sametra/releases): Linux (x86_64, arm64; glibc, or static musl for any distribution) and macOS (x86_64, arm64) |

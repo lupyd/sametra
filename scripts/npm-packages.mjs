@@ -4,9 +4,9 @@
 //   node scripts/npm-packages.mjs DIST OUT VERSION
 //
 // DIST holds sametra-<target>.tar.gz (from the release build). OUT gets one
-// directory per platform package (@sametra/<os>-<arch>, holding the binary) and
-// `sametra` (the launcher from npm/sametra), all at VERSION. Publish the platform
-// packages first, then `sametra`, which depends on them.
+// directory per platform package (@lupyd/sametra-<os>-<arch>, holding the
+// binary) and `sametra` (the @lupyd/sametra launcher, from npm/sametra), all at
+// VERSION. Publish the platform packages first, then the launcher.
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -44,8 +44,8 @@ for (const p of PLATFORMS) {
   execFileSync('tar', ['-xzf', tarball, '-C', join(dir, 'bin'), 'sametra']);
   chmodSync(join(dir, 'bin', 'sametra'), 0o755);
   const pkg = {
-    name: `@sametra/${p.name}`,
-    description: `The sametra binary for ${p.os} ${p.cpu}; installed by the sametra package`,
+    name: `@lupyd/sametra-${p.name}`,
+    description: `The sametra binary for ${p.os} ${p.cpu}; installed by @lupyd/sametra`,
     ...common,
     os: [p.os],
     cpu: [p.cpu],
@@ -61,4 +61,4 @@ cpSync(join(root, 'npm/sametra'), main, { recursive: true });
 launcher.version = version;
 for (const k of Object.keys(launcher.optionalDependencies)) launcher.optionalDependencies[k] = version;
 writeFileSync(join(main, 'package.json'), JSON.stringify(launcher, null, 2) + '\n');
-console.log(`sametra@${version}`);
+console.log(`${launcher.name}@${version}`);

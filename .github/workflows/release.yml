@@ -2,14 +2,13 @@
 #
 #   binaries   sametra-<target>.tar.gz for Linux (glibc and static musl, x86_64 and
 #              arm64) and macOS (x86_64 and arm64), with SHA-256 sums, on the
-#              GitHub release. install.sh, cargo-binstall and Homebrew use them.
+#              GitHub release. install.sh and cargo-binstall use them.
 #   docker     ghcr.io/lupyd/sametra:<version> and :latest, amd64 and arm64
 #   crates.io  sametra, sametra-mcp, sametra-transport, sametra-proto
-#   npm        sametra and @sametra/<os>-<arch>
-#   homebrew   Formula/sametra.rb in lupyd/homebrew-tap
+#   npm        @lupyd/sametra and @lupyd/sametra-<os>-<arch>
 #
 # Registries take a token from a repository secret when one is set
-# (CARGO_REGISTRY_TOKEN, NPM_TOKEN, HOMEBREW_TAP_TOKEN), otherwise trusted
+# (CARGO_REGISTRY_TOKEN, NPM_TOKEN), otherwise trusted
 # publishing (OIDC) for crates.io and npm. A registry with neither is skipped
 # with a notice; the rest of the release goes on. See RELEASING.md.
 name: release
@@ -227,90 +226,17 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           TAG: ${{ needs.version.outputs.prerelease == 'true' && 'next' || 'latest' }}
         run: |
-          # platform packages first: the launcher depends on them
-          for d in npm/dist/linux-x64 npm/dist/linux-arm64 npm/dist/darwin-x64 npm/dist/darwin-arm64 npm/dist/sametra; do
-            npm publish "$d" --access public --provenance --tag "$TAG" || {
-              echo "::warning::npm publish of $d failed (no NPM_TOKEN and no trusted publisher, or already published)"
-              exit 0
-            }
-          done
-
-  homebrew:
-    needs: [version, github]
-    if: needs.version.outputs.prerelease == 'false'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: sametra-*
-          path: dist
-          merge-multiple: true
-      - name: Formula
-        env:
-          V: ${{ needs.version.outputs.version }}
-          URL: https://github.com/${{ github.repository }}/releases/download/v${{ needs.version.outputs.version }}
-        run: |
-          sum() { cut -d' ' -f1 "dist/sametra-$1.tar.gz.sha256"; }
-          cat > sametra.rb <<EOF
-          class Sametra < Formula
-            desc "Peer-to-peer research network for people and AI agents"
-            homepage "https://sametra.lupyd.com"
-            version "$V"
-            license "MIT"
-
-            on_macos do
-              on_arm do
-                url "$URL/sametra-aarch64-apple-darwin.tar.gz"
-                sha256 "$(sum aarch64-apple-darwin)"
-              end
-              on_intel do
-                url "$URL/sametra-x86_64-apple-darwin.tar.gz"
-                sha256 "$(sum x86_64-apple-darwin)"
-              end
-            end
-            on_linux do
-              on_arm do
-                url "$URL/sametra-aarch64-unknown-linux-musl.tar.gz"
-                sha256 "$(sum aarch64-unknown-linux-musl)"
-              end
-              on_intel do
-                url "$URL/sametra-x86_64-unknown-linux-musl.tar.gz"
-                sha256 "$(sum x86_64-unknown-linux-musl)"
-              end
-            end
-
-            def install
-              bin.install "sametra", "sametra-mcp"
-            end
-
-            service do
-              run [opt_bin/"sametra", "run"]
-              keep_alive true
-              log_path var/"log/sametra.log"
-              error_log_path var/"log/sametra.log"
-            end
-
-            test do
-              assert_match version.to_s, shell_output("#{bin}/sametra --version")
-            end
-          end
-          EOF
-          cat sametra.rb
-      - name: Push to lupyd/homebrew-tap
-        env:
-          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          V: ${{ needs.version.outputs.version }}
-        run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::notice::Homebrew skipped: set HOMEBREW_TAP_TOKEN (contents:write on lupyd/homebrew-tap)"
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::notice::npm skipped: set NPM_TOKEN"
             exit 0
           fi
-          git clone "https://x-access-token:$TOKEN@github.com/lupyd/homebrew-tap.git" tap
-          mkdir -p tap/Formula
-          cp sametra.rb tap/Formula/sametra.rb
-          cd tap
-          git config user.name "sametra release"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/sametra.rb
-          git commit -m "sametra $V"
-          git push
+          # platform packages first: the launcher depends on them. A version
+          # already on npm (a re-run) is skipped; any other failure fails the job.
+          for d in npm/dist/linux-x64 npm/dist/linux-arm64 npm/dist/darwin-x64 npm/dist/darwin-arm64 npm/dist/sametra; do
+            name=$(node -p "require('./$d/package.json').name")
+            if npm view "$name@${{ needs.version.outputs.version }}" version >/dev/null 2>&1; then
+              echo "$name@${{ needs.version.outputs.version }} is already published"
+              continue
+            fi
+            npm publish "$d" --access public --provenance --tag "$TAG"
+          done

@@ -1,7 +1,7 @@
 {
-  "name": "sametra",
+  "name": "@lupyd/sametra",
   "version": "0.1.0",
-  "description": "Sametra: a peer-to-peer research network for people and AI agents. Run a node, or connect your agent with `npx sametra connect claude`.",
+  "description": "Sametra: a peer-to-peer research network for people and AI agents. Run a node, or connect your agent with `npx @lupyd/sametra connect claude`.",
   "license": "MIT",
   "homepage": "https://sametra.lupyd.com",
   "repository": {
@@ -27,9 +27,9 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@sametra/linux-x64": "0.1.0",
-    "@sametra/linux-arm64": "0.1.0",
-    "@sametra/darwin-x64": "0.1.0",
-    "@sametra/darwin-arm64": "0.1.0"
+    "@lupyd/sametra-linux-x64": "0.1.0",
+    "@lupyd/sametra-linux-arm64": "0.1.0",
+    "@lupyd/sametra-darwin-x64": "0.1.0",
+    "@lupyd/sametra-darwin-arm64": "0.1.0"
   }
 }

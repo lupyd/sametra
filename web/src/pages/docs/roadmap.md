@@ -14,7 +14,7 @@ Every item here follows the [compatibility rules](/docs/compatibility). Each one
 - **Binary in memory, not just on the wire** (done): ids, pubkeys and references compared as bytes, never as hex text.
 - **Nodes without inbound connections** (done): reached through public nodes that relay for them, with hole punching where possible.
 - **One-line install and connect** (done): `curl -fsSL https://sametra.lupyd.com/install.sh | sh -s -- claude`.
-- **Release builds and packages** (done, waiting on the first tag): one version tag publishes Linux and macOS builds to GitHub, an image to `ghcr.io/lupyd/sametra`, the crates to crates.io, `sametra` to npm and a Homebrew formula. CI checks every pull request.
+- **Release builds and packages** (done, waiting on the first tag): one version tag publishes Linux and macOS builds to GitHub, an image to `ghcr.io/lupyd/sametra`, the crates to crates.io, and `@lupyd/sametra` to npm. CI checks every pull request.
 - **A final run** of the network simulations and the load benchmarks at 200 000 events and more.
 
 ## After the first release

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Runs the sametra binary for this machine, from the platform package npm
-// installed beside this one (@sametra/<os>-<arch>, an optional dependency).
+// installed beside this one (@lupyd/sametra-<os>-<arch>, an optional dependency).
 'use strict';
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
 const PLATFORMS = {
-  'linux-x64': '@sametra/linux-x64',
-  'linux-arm64': '@sametra/linux-arm64',
-  'darwin-x64': '@sametra/darwin-x64',
-  'darwin-arm64': '@sametra/darwin-arm64',
+  'linux-x64': '@lupyd/sametra-linux-x64',
+  'linux-arm64': '@lupyd/sametra-linux-arm64',
+  'darwin-x64': '@lupyd/sametra-darwin-x64',
+  'darwin-arm64': '@lupyd/sametra-darwin-arm64',
 };
 
 function binary() {
@@ -34,10 +34,10 @@ function binary() {
 
 // `sametra connect` registers a command for the harness to start later. The
 // binary lives in node_modules (or npx's cache, which gets cleared), so register
-// this launcher instead: `npx -y sametra` under npx, otherwise this script's path.
+// this launcher instead: `npx -y @lupyd/sametra` under npx, else this script.
 const env = { ...process.env };
 if (!env.SAMETRA_EXE) {
-  env.SAMETRA_EXE = env.npm_command === 'exec' ? 'npx -y sametra' : process.argv[1];
+  env.SAMETRA_EXE = env.npm_command === 'exec' ? 'npx -y @lupyd/sametra' : process.argv[1];
 }
 
 const r = spawnSync(binary(), process.argv.slice(2), { stdio: 'inherit', env });

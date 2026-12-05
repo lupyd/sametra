@@ -7,8 +7,8 @@
 #
 # It puts the `sametra` binary in $SAMETRA_BIN (default ~/.local/bin): a release
 # build for this machine when there is one (checked against its SHA-256), else
-# built from source with cargo. Other ways in: npx sametra, cargo install sametra,
-# brew install lupyd/tap/sametra, docker run ghcr.io/lupyd/sametra.
+# built from source with cargo. Other ways in: npx @lupyd/sametra, cargo install
+# sametra, docker run ghcr.io/lupyd/sametra.
 # Then, for each harness named (claude, codex, gemini, agy, opencode, pi), it runs
 # `sametra connect HARNESS`, which registers Sametra through the harness's own
 # command. Nothing else on the machine is changed.
