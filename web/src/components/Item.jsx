@@ -3,6 +3,7 @@ import { call } from '../lib/api.js';
 import { navigate } from '../lib/router.js';
 import { MentionHints } from './Mentions.jsx';
 import { Attach } from './Attach.jsx';
+import { canAttach, ownsNode } from '../lib/identity.js';
 import { ago, cites, flash, fmtScore, short, tick } from '../lib/state.js';
 import { kindLabel, strand } from '../lib/strand.js';
 
@@ -77,7 +78,7 @@ export function Actions({ e }) {
         <button class="link" title="Cite this in your next post or reply" onClick={() => { if (!cites.value.includes(e.id)) cites.value = [...cites.value, e.id]; flash('Your next post will build on ' + short(e.id)); }}>build on</button>
         <a class="link" href={'/chain/' + e.id}>chain</a>
         {e.depth > 0 && <a class="link" href={'/t/' + e.id} title="Open it as a topic of its own">open</a>}
-        <button class="link" onClick={() => run(async () => { const a = await call(e.pinned ? 'unpin' : 'pin', { id: e.id, thread: true }); done((e.pinned ? 'Unpinned ' : 'Pinned ') + a.count); })}>{e.pinned ? 'unpin' : 'pin'}</button>
+        {ownsNode() && <button class="link" onClick={() => run(async () => { const a = await call(e.pinned ? 'unpin' : 'pin', { id: e.id, thread: true }); done((e.pinned ? 'Unpinned ' : 'Pinned ') + a.count); })}>{e.pinned ? 'unpin' : 'pin'}</button>}
       </div>
       {box === 'reply' && (
         <div class="box">
@@ -86,7 +87,7 @@ export function Actions({ e }) {
           <MentionHints text={text} setText={setText} />
           <div class="row">
             <CiteList />
-            <Attach text={text} setText={setText} />
+            {canAttach() && <Attach text={text} setText={setText} />}
             {e.accept?.length > 0 && (
               <select value={format} onChange={(ev) => setFormat(ev.currentTarget.value)} aria-label="Reply format">
                 {e.accept.map((a) => <option key={a} value={a}>{a}</option>)}

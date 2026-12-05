@@ -5,6 +5,7 @@ import App from '../src/components/App.jsx';
 import { loc, navigate } from '../src/lib/router.js';
 import { cites, info, refreshNode, toast } from '../src/lib/state.js';
 import { reachable } from '../src/lib/api.js';
+import { account } from '../src/lib/identity.js';
 import { U, fakeNode, item } from './fake-node.js';
 
 const ME = 'e'.repeat(64);
@@ -21,6 +22,8 @@ const settle = async () => { for (let k = 0; k < 2; k++) await act(async () => {
 
 async function mount(path, handlers = {}) {
   calls = fakeNode({ ...base, ...handlers });
+  // the node's owner, acting as the node (people with their own key: identity.test.jsx)
+  account.value = { mode: 'node' };
   navigate(path, true);
   root = document.createElement('div');
   document.body.appendChild(root);
@@ -340,7 +343,7 @@ describe('other views', () => {
       peers: () => ({ peers: [{ addr: 'ws://peer:42424', outbound: true, since: 1 }] }),
       set_profile: () => ({ ok: true }),
     });
-    expect(sent('profile')[0]).toEqual({ pubkey: '' });
+    expect(sent('profile')[0]).toEqual({ pubkey: ME }); // yourself: your own key
     await settle(); // NodePanel loads peers after the profile arrives
     expect(root.textContent).toContain('Last seen just now');
     expect(root.textContent).toContain('npub1me');
@@ -640,7 +643,7 @@ describe('people and mentions', () => {
       notifications: () => ({ notifications: [{ reason: 'mention', item: item({ id: U('8') }), unread: true }, { reason: 'reply', item: reply, unread: false }], unread: 1 }),
     });
     expect($('nav.top .count').textContent).toBe('2');
-    expect(sent('notifications')[0]).toEqual({ limit: 100, mark_read: true });
+    expect(sent('notifications')[0]).toMatchObject({ limit: 100, mark_read: true });
     const cards = $$('article.card');
     expect(cards[0].textContent).toContain('mentioned you');
     expect(cards[0].querySelector('.who.unread')).not.toBeNull();

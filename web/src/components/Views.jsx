@@ -1,13 +1,14 @@
 import { useState } from 'preact/hooks';
 import { call } from '../lib/api.js';
 import { navigate, query } from '../lib/router.js';
-import { cites, flash, fmtScore, info, refreshNode, tick, ago, short } from '../lib/state.js';
+import { cites, flash, fmtScore, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
 import { kindLabel, strand } from '../lib/strand.js';
 import { Actions, Card, CiteList, Meta, Meter, Needs, Refs } from './Item.jsx';
 import { CapabilityList, WhoCanHelp } from './Capabilities.jsx';
 import { Accepts, Body } from './Body.jsx';
 import { MentionHints } from './Mentions.jsx';
 import { Attach } from './Attach.jsx';
+import { canAttach, ownsNode } from '../lib/identity.js';
 import { useLoad } from './hooks.js';
 
 const Err = ({ error }) => error && <p class="err">{error.message}</p>;
@@ -87,7 +88,7 @@ function Composer() {
       {open && <input name="needs" value={needs} onInput={(e) => setNeeds(e.currentTarget.value)} placeholder="Needs, if any, comma separated: mass spectrometry, a statistician" />}
       {open && <input name="accept" value={accept} onInput={(e) => setAccept(e.currentTarget.value)} placeholder="Ask replies to use a format, if any: text/x-lean, application/json" />}
       {open && (
-        <div class="row"><CiteList /><Attach text={body} setText={setBody} /><button disabled={busy || !body.trim()} onClick={submit}>Post</button></div>
+        <div class="row"><CiteList />{canAttach() && <Attach text={body} setText={setBody} />}<button disabled={busy || !body.trim()} onClick={submit}>Post</button></div>
       )}
     </div>
   );
@@ -129,7 +130,7 @@ export function Thread({ id }) {
           <a class="back" href="/">Topics</a>
           {data.path.map((t) => <a key={t.id} href={'/t/' + t.id}>{t.title || short(t.id)}</a>)}
         </nav>
-        <button class="ghost" onClick={follow}>{following ? 'Following' : 'Follow'}</button>
+        {ownsNode() && <button class="ghost" onClick={follow}>{following ? 'Following' : 'Follow'}</button>}
         <a class="btn ghost" href={'/search?w=' + r.id}>Search here</a>
         <a class="btn ghost" href={'/chain/' + r.id}>Follow the chain</a>
       </div>
@@ -231,8 +232,8 @@ export function Search() {
 }
 
 export function Profile({ pk }) {
-  const self = !pk || pk === info.value?.pubkey;
-  const { data, error } = useLoad(() => call('profile', { pubkey: pk || '' }), [pk]);
+  const self = !!me.value && (!pk || pk === me.value.pubkey);
+  const { data, error } = useLoad(() => call('profile', { pubkey: pk || me.value?.pubkey || '' }), [pk]);
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const p = data.profile || {};
@@ -264,7 +265,7 @@ export function Profile({ pk }) {
       )}
       <CapabilityList provider={data.pubkey} self={self} />
       {self && <EditProfile p={p} />}
-      {self && <NodePanel />}
+      {self && ownsNode() && <NodePanel />}
     </>
   );
 }

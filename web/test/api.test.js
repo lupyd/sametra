@@ -1,13 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import * as P from '../src/lib/proto/sametra.ts';
 import { Offline, TOOLS, call, fromWire, idBytes, idText, reachable, toWire } from '../src/lib/api.js';
+import { account } from '../src/lib/identity.js';
 import { U, decode, encode, fakeNode } from './fake-node.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 
 describe('call()', () => {
+  // the node's owner, acting as the node (people with their own key: identity.test.jsx)
+  beforeEach(() => (account.value = { mode: 'node' }));
   it('POSTs the protobuf request and decodes the reply', async () => {
     const calls = fakeNode({ post: (r) => ({ ok: true, id: r.title === 'T' ? U('x') : '' }) });
     const a = await call('post', { parent: U('p'), title: 'T', content: 'c', refs: [U('1'), U('2')] });

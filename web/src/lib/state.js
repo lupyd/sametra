@@ -1,7 +1,10 @@
 import { effect, signal } from '@preact/signals';
 import { Offline, call, reachable } from './api.js';
+import { account } from './identity.js';
 
 export const info = signal(null);
+/** Who is signed in: { pubkey, npub, name, unread }, or null (reading only). */
+export const me = signal(null);
 export const cites = signal([]); // event ids to cite in the next post/reply
 export const tick = signal(0); // bumps on background refresh
 export const toast = signal('');
@@ -11,6 +14,7 @@ export async function refreshNode() {
     const prev = info.value;
     const i = await call('info');
     info.value = i;
+    me.value = await whoAmI(i);
     // back on the network after being cut off: say so, and reload what is shown
     // (the node catches up from its peers as it reconnects)
     if (prev && prev.peers === 0 && i.peers > 0) {
@@ -21,6 +25,27 @@ export async function refreshNode() {
     if (!(e instanceof Offline)) toast.value = e.message;
   }
 }
+
+async function whoAmI(i) {
+  const a = account.value;
+  if (a?.mode === 'node') return { pubkey: i.pubkey, npub: i.npub, name: i.name, unread: i.unread };
+  if (a?.mode !== 'key') return null;
+  const [p, n] = await Promise.all([
+    call('profile', { pubkey: a.pubkey }).catch(() => null),
+    call('notifications', { limit: 50 }).catch(() => null),
+  ]);
+  return { pubkey: a.pubkey, npub: a.npub, name: p?.profile?.name || '', unread: n?.unread || 0 };
+}
+
+// signing in or out changes what every view shows
+let lastAccount = account.value;
+effect(() => {
+  const a = account.value;
+  if (a === lastAccount) return;
+  lastAccount = a;
+  tick.value++;
+  refreshNode();
+});
 
 // While the node can't be reached: try again after 1 s, doubling up to 15 s, and
 // at once when the browser comes back online or the tab is shown again.
