@@ -3,6 +3,15 @@ name = "sametra-proto"
 description = "Sametra schema: generated protobuf types, the NIP-01 event model (keys, ids, filters) and the tool table"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+# the schema is copied next to the crate before publishing (scripts/package.sh)
+include = ["src/**", "build.rs", "sametra.proto"]
 
 [dependencies]
 getrandom.workspace = true
@@ -15,3 +24,6 @@ sha2.workspace = true
 
 [build-dependencies]
 pb-rs = "0.10.0"
+
+[lints]
+workspace = true

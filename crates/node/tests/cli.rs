@@ -1,5 +1,11 @@
 //! The real binary: CLI subcommands, the MCP stdio server, restart persistence
 //! and `--peer` bootstrapping between separate processes.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "tests fail by panicking"
+)]
 mod common;
 use common::tempdir;
 use serde_json::{Value, json};
@@ -9,17 +15,40 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sametra");
+/// A well-formed event id (a UUID) that names no event on the node.
+const UNKNOWN_ID: &str = "abababab-abab-7bab-abab-abababababab";
 
 fn cmd(data: &Path) -> Command {
     let mut c = Command::new(BIN);
-    c.env_remove("SAMETRA_KEY").env_remove("SAMETRA_API").env_remove("SAMETRA_TOKEN").env("SAMETRA_DATA", data);
+    c.env_remove("SAMETRA_KEY")
+        .env_remove("SAMETRA_API")
+        .env_remove("SAMETRA_TOKEN")
+        // tests never join the public network
+        .env("SAMETRA_PEERS", "none")
+        .env("SAMETRA_DATA", data);
     c
 }
 fn out(o: Output) -> (i32, String, String) {
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into(),
+        String::from_utf8_lossy(&o.stderr).into(),
+    )
 }
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Something listens on the port. A plain connect isn't proof: the port came
+/// from the ephemeral range, so a connect to it before the server binds can get
+/// the same port as its source and connect to itself.
+fn listening(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port))
+        .is_ok_and(|s| s.local_addr().ok() != s.peer_addr().ok())
 }
 
 struct Proc(Child);
@@ -32,7 +61,9 @@ impl Drop for Proc {
 impl Proc {
     /// Graceful stop (SIGINT, like Ctrl-C) so the node flushes its log.
     fn interrupt(mut self) {
-        let _ = Command::new("kill").args(["-INT", &self.0.id().to_string()]).status();
+        let _ = Command::new("kill")
+            .args(["-INT", &self.0.id().to_string()])
+            .status();
         let end = Instant::now() + Duration::from_secs(10);
         while Instant::now() < end {
             if self.0.try_wait().unwrap().is_some() {
@@ -51,7 +82,11 @@ fn run_node(data: &Path, port: u16, extra: &[&str]) -> (Proc, u16) {
         .args(["run", "--listen", &format!("127.0.0.1:{port}")])
         .args(extra)
         // IPFS only where a test is about it (it would join the public network)
-        .args(if extra.iter().any(|a| a.starts_with("--ipfs")) { &[][..] } else { &["--no-ipfs"][..] })
+        .args(if extra.iter().any(|a| a.starts_with("--ipfs")) {
+            &[][..]
+        } else {
+            &["--no-ipfs"][..]
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -62,7 +97,12 @@ fn run_node(data: &Path, port: u16, extra: &[&str]) -> (Proc, u16) {
         let mut sent = false;
         for line in BufReader::new(err).lines().map_while(Result::ok) {
             if !sent && let Some(addr) = line.trim().strip_prefix("listening ") {
-                let port: u16 = addr.split(' ').next().and_then(|a| a.rsplit(':').next()).and_then(|x| x.parse().ok()).unwrap_or(0);
+                let port: u16 = addr
+                    .split(' ')
+                    .next()
+                    .and_then(|a| a.rsplit(':').next())
+                    .and_then(|x| x.parse().ok())
+                    .unwrap_or(0);
                 let _ = tx.send(Ok(port));
                 sent = true;
             } else if !sent && line.starts_with("error:") {
@@ -77,7 +117,7 @@ fn run_node(data: &Path, port: u16, extra: &[&str]) -> (Proc, u16) {
         Err(_) => panic!("node did not start within 10 s"),
     };
     let end = Instant::now() + Duration::from_secs(10);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+    while !listening(port) {
         assert!(Instant::now() < end, "node did not accept connections");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -85,9 +125,36 @@ fn run_node(data: &Path, port: u16, extra: &[&str]) -> (Proc, u16) {
 }
 
 fn call(data: &Path, port: u16, tool: &str, args: Value) -> Result<Value, String> {
-    let o = cmd(data).args(["call", "--api", &format!("http://127.0.0.1:{port}"), tool, &args.to_string()]).output().unwrap();
+    let json = args.to_string();
+    // large arguments go on stdin (a command line holds about 128 KiB)
+    let big = json.len() > 64 << 10;
+    let mut p = cmd(data)
+        .args([
+            "call",
+            "--api",
+            &format!("http://127.0.0.1:{port}"),
+            tool,
+            if big { "-" } else { &json },
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = p.stdin.take().unwrap();
+        if big {
+            stdin.write_all(json.as_bytes()).unwrap();
+        }
+    }
+    let o = p.wait_with_output().unwrap();
     let (code, stdout, stderr) = out(o);
-    if code == 0 { Ok(serde_json::from_str(&stdout).unwrap()) } else { Err(stderr) }
+    if code == 0 {
+        Ok(serde_json::from_str(&stdout).unwrap())
+    } else {
+        Err(stderr)
+    }
 }
 
 fn wait(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
@@ -106,13 +173,23 @@ fn help_and_unknown_commands() {
     let d = tempdir("help");
     let (code, stdout, _) = out(cmd(&d.0).arg("--help").output().unwrap());
     assert_eq!(code, 0);
-    for s in ["sametra [run]", "sametra mcp", "sametra call", "--peer", "--api-token", "--no-relay-all"] {
+    for s in [
+        "sametra [run]",
+        "sametra mcp",
+        "sametra call",
+        "--peer",
+        "--api-token",
+        "--no-relay-all",
+    ] {
         assert!(stdout.contains(s), "{s}");
     }
     let (code, _, stderr) = out(cmd(&d.0).arg("frobnicate").output().unwrap());
     assert_eq!(code, 2);
     assert!(stderr.contains("USAGE"));
-    let (code, _, stderr) = out(cmd(&d.0).args(["run", "--max-peers", "lots"]).output().unwrap());
+    let (code, _, stderr) = out(cmd(&d.0)
+        .args(["run", "--max-peers", "lots"])
+        .output()
+        .unwrap());
     assert_eq!(code, 2);
     assert!(stderr.contains("--max-peers"));
 }
@@ -123,23 +200,44 @@ fn identity_is_created_once_and_private() {
     let (code, first, stderr) = out(cmd(&d.0).arg("id").output().unwrap());
     assert_eq!(code, 0);
     assert!(stderr.contains("generated a new identity"));
-    assert!(first.contains("npub:   npub1") && first.contains("pubkey: ") && !first.contains("nsec"));
+    assert!(
+        first.contains("npub:   npub1") && first.contains("pubkey: ") && !first.contains("nsec")
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(d.0.join("key")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(d.0.join("key"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
     let (_, again, stderr) = out(cmd(&d.0).arg("id").output().unwrap());
     assert_eq!(first, again, "stable across runs");
     assert!(!stderr.contains("generated"));
     let (_, secret, _) = out(cmd(&d.0).args(["id", "--show-secret"]).output().unwrap());
-    let nsec = secret.lines().find_map(|l| l.strip_prefix("nsec:   ")).unwrap().to_string();
+    let nsec = secret
+        .lines()
+        .find_map(|l| l.strip_prefix("nsec:   "))
+        .unwrap()
+        .to_string();
     // the same identity can be supplied by environment (e.g. a microVM secret)
     let other = tempdir("id-env");
-    let (_, via_env, _) = out(cmd(&other.0).arg("id").env("SAMETRA_KEY", &nsec).output().unwrap());
+    let (_, via_env, _) = out(cmd(&other.0)
+        .arg("id")
+        .env("SAMETRA_KEY", &nsec)
+        .output()
+        .unwrap());
     assert_eq!(via_env, first);
     assert!(!other.0.join("key").exists());
-    let (code, _, stderr) = out(cmd(&other.0).arg("id").env("SAMETRA_KEY", "garbage").output().unwrap());
+    let (code, _, stderr) = out(cmd(&other.0)
+        .arg("id")
+        .env("SAMETRA_KEY", "garbage")
+        .output()
+        .unwrap());
     assert_eq!(code, 2);
     assert!(stderr.contains("SAMETRA_KEY"));
 }
@@ -150,46 +248,102 @@ fn tools_lists_schemas() {
     let (code, stdout, _) = out(cmd(&d.0).arg("tools").output().unwrap());
     assert_eq!(code, 0);
     let v: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(v.as_array().unwrap().len(), sametra_mcp::tool_defs().as_array().unwrap().len());
-    assert!(v.as_array().unwrap().iter().any(|t| t["name"] == "rate" && t["inputSchema"]["required"] == json!(["score"])));
+    assert_eq!(
+        v.as_array().unwrap().len(),
+        sametra_mcp::tool_defs().as_array().unwrap().len()
+    );
+    assert!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "rate" && t["inputSchema"]["required"] == json!(["score"]))
+    );
 }
 
 #[test]
 fn call_subcommand_against_a_running_node() {
     let d = tempdir("call");
-    let followed = "ab".repeat(32);
-    let (_node, port) = run_node(&d.0, 0, &["--follow", &followed]);
+    let followed = UNKNOWN_ID;
+    let (_node, port) = run_node(&d.0, 0, &["--follow", followed]);
     let info = call(&d.0, port, "info", json!({})).unwrap();
     assert_eq!(info["following"], json!([followed]));
     let a = call(&d.0, port, "post", json!({"title": "Q", "content": "Why?"})).unwrap();
     let id = a["id"].as_str().unwrap().to_string();
-    call(&d.0, port, "post", json!({"parent": id, "content": "Because."})).unwrap();
+    call(
+        &d.0,
+        port,
+        "post",
+        json!({"parent": id, "content": "Because."}),
+    )
+    .unwrap();
     let f = call(&d.0, port, "feed", json!({})).unwrap();
     assert_eq!(f["items"][0]["title"], "Q");
     assert_eq!(f["items"][0]["reply_count"], 1);
     // default arguments: `call info` with no JSON
-    let o = cmd(&d.0).args(["call", "--api", &format!("http://127.0.0.1:{port}"), "peers"]).output().unwrap();
+    let o = cmd(&d.0)
+        .args([
+            "call",
+            "--api",
+            &format!("http://127.0.0.1:{port}"),
+            "peers",
+        ])
+        .output()
+        .unwrap();
     assert_eq!(out(o).0, 0);
     // SAMETRA_API env works like --api
-    let o = cmd(&d.0).args(["call", "info"]).env("SAMETRA_API", format!("http://127.0.0.1:{port}")).output().unwrap();
+    let o = cmd(&d.0)
+        .args(["call", "info"])
+        .env("SAMETRA_API", format!("http://127.0.0.1:{port}"))
+        .output()
+        .unwrap();
     assert_eq!(out(o).0, 0);
     // errors: node-side, bad JSON, bad arguments, unknown tool, missing tool
-    assert!(call(&d.0, port, "post", json!({"content": " "})).unwrap_err().contains("content"));
-    assert!(call(&d.0, port, "rate", json!({"score": "ten"})).unwrap_err().contains("bad arguments"));
-    assert!(call(&d.0, port, "nope", json!({})).unwrap_err().contains("unknown tool"));
-    let (code, _, stderr) = out(cmd(&d.0).args(["call", "--api", &format!("http://127.0.0.1:{port}"), "info", "{oops"]).output().unwrap());
+    assert!(
+        call(&d.0, port, "post", json!({"content": " "}))
+            .unwrap_err()
+            .contains("content")
+    );
+    assert!(
+        call(&d.0, port, "rate", json!({"score": "ten"}))
+            .unwrap_err()
+            .contains("bad arguments")
+    );
+    assert!(
+        call(&d.0, port, "nope", json!({}))
+            .unwrap_err()
+            .contains("unknown tool")
+    );
+    let (code, _, stderr) = out(cmd(&d.0)
+        .args([
+            "call",
+            "--api",
+            &format!("http://127.0.0.1:{port}"),
+            "info",
+            "{oops",
+        ])
+        .output()
+        .unwrap());
     assert!(code == 2 && stderr.contains("bad JSON"));
     let (code, _, stderr) = out(cmd(&d.0).arg("call").output().unwrap());
     assert!(code == 2 && stderr.contains("usage"));
     let dead = free_port();
-    assert!(call(&d.0, dead, "info", json!({})).unwrap_err().contains("unreachable"));
+    assert!(
+        call(&d.0, dead, "info", json!({}))
+            .unwrap_err()
+            .contains("unreachable")
+    );
 }
 
 #[test]
 fn mcp_stdio_server() {
     let d = tempdir("mcp");
     let (_node, port) = run_node(&d.0, 0, &[]);
-    let mut p = cmd(&d.0).args(["mcp", "--api", &format!("http://127.0.0.1:{port}")]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut p = cmd(&d.0)
+        .args(["mcp", "--api", &format!("http://127.0.0.1:{port}")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut stdin = p.stdin.take().unwrap();
     let mut stdout = BufReader::new(p.stdout.take().unwrap());
     let mut send = move |msg: Value| {
@@ -202,15 +356,24 @@ fn mcp_stdio_server() {
         serde_json::from_str(&line).unwrap()
     };
     // incomplete initialize requests are refused, as the MCP spec requires
-    send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}));
+    send(
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+    );
     assert_eq!(recv()["error"]["code"], -32602);
-    send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}));
+    send(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
+    );
     let init = recv();
     assert_eq!(init["id"], 1);
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(init["result"]["serverInfo"]["name"], "sametra");
     assert!(init["result"]["capabilities"]["tools"].is_object());
-    assert!(init["result"]["instructions"].as_str().unwrap().contains("public"));
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("public")
+    );
     // notifications get no reply; junk gets an "invalid request" error; then the ping
     send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     send(json!("not an object"));
@@ -220,21 +383,40 @@ fn mcp_stdio_server() {
 
     send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let list = recv();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), sametra_mcp::tool_defs().as_array().unwrap().len() + 1, "node tools and `policy`");
+    assert_eq!(
+        list["result"]["tools"].as_array().unwrap().len(),
+        sametra_mcp::tool_defs().as_array().unwrap().len() + 1,
+        "node tools and `policy`"
+    );
 
     let tool = |id: u32, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
-    let text = |v: &Value| -> Value { serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap_or(Value::Null) };
-    send(tool(3, "set_profile", json!({"name": "Agent Smith", "agent": true})));
+    let text = |v: &Value| -> Value {
+        serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap_or(Value::Null)
+    };
+    send(tool(
+        3,
+        "set_profile",
+        json!({"name": "Agent Smith", "agent": true}),
+    ));
     assert_eq!(text(&recv())["ok"], true);
-    send(tool(4, "follow", json!({"id": "ab".repeat(32)})));
+    send(tool(4, "follow", json!({"id": UNKNOWN_ID})));
     assert_eq!(text(&recv())["ok"], true);
-    send(tool(5, "post", json!({"title": "Hypothesis", "content": "..."})));
+    send(tool(
+        5,
+        "post",
+        json!({"title": "Hypothesis", "content": "..."}),
+    ));
     let id = text(&recv())["id"].as_str().unwrap().to_string();
     send(tool(6, "thread", json!({"id": id})));
     let t = text(&recv());
     assert_eq!(t["root"]["author_is_agent"], true);
     assert_eq!(t["root"]["author_name"], "Agent Smith");
-    send(tool(7, "memory_set", json!({"key": "todo", "value": "follow up"})));
+    send(tool(
+        7,
+        "memory_set",
+        json!({"key": "todo", "value": "follow up"}),
+    ));
     recv();
     send(tool(8, "memory_get", json!({})));
     assert_eq!(text(&recv())["entries"][0]["value"], "follow up");
@@ -242,7 +424,12 @@ fn mcp_stdio_server() {
     send(tool(9, "rate", json!({"score": 5, "target": "x"})));
     let e = recv();
     assert_eq!(e["result"]["isError"], true);
-    assert!(e["result"]["content"][0]["text"].as_str().unwrap().contains("-1..1"));
+    assert!(
+        e["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("-1..1")
+    );
     send(tool(10, "nope", json!({})));
     assert_eq!(recv()["result"]["isError"], true);
     // unknown methods are JSON-RPC errors
@@ -257,13 +444,19 @@ fn restart_keeps_events_state_and_identity() {
     let d = tempdir("restart");
     let (node, port) = run_node(&d.0, 0, &[]);
     let info = call(&d.0, port, "info", json!({})).unwrap();
-    let a = call(&d.0, port, "post", json!({"title": "Persist me", "content": "x"})).unwrap();
+    let a = call(
+        &d.0,
+        port,
+        "post",
+        json!({"title": "Persist me", "content": "x"}),
+    )
+    .unwrap();
     let id = a["id"].as_str().unwrap().to_string();
     call(&d.0, port, "pin", json!({"id": id})).unwrap();
     call(&d.0, port, "follow", json!({"id": id})).unwrap();
     call(&d.0, port, "memory_set", json!({"key": "k", "value": "v"})).unwrap();
     node.interrupt();
-    for f in ["key", "state.pb", "memory.pb", "store/events.pb"] {
+    for f in ["key", "state.pb", "memory.pb", "store/events.db"] {
         assert!(d.0.join(f).exists(), "{f}");
     }
     let (_node, port) = run_node(&d.0, 0, &[]);
@@ -274,7 +467,10 @@ fn restart_keeps_events_state_and_identity() {
     let t = call(&d.0, port, "thread", json!({"id": id})).unwrap();
     assert_eq!(t["root"]["title"], "Persist me");
     assert_eq!(t["root"]["pinned"], true);
-    assert_eq!(call(&d.0, port, "memory_get", json!({"key": "k"})).unwrap()["entries"][0]["value"], "v");
+    assert_eq!(
+        call(&d.0, port, "memory_get", json!({"key": "k"})).unwrap()["entries"][0]["value"],
+        "v"
+    );
 }
 
 #[test]
@@ -282,18 +478,58 @@ fn bootstrap_peer_and_gossip_between_processes() {
     let (da, db) = (tempdir("boot-a"), tempdir("boot-b"));
     let (pa, pb) = (free_port(), free_port());
     let (_a, _) = run_node(&da.0, pa, &["--public", &format!("127.0.0.1:{pa}")]);
-    let (_b, _) = run_node(&db.0, pb, &["--peer", &format!("127.0.0.1:{pa}"), "--threads", "1"]);
-    assert!(wait(Duration::from_secs(20), || call(&db.0, pb, "info", json!({})).unwrap()["peers"] == 1), "b dialed its bootstrap peer");
-    let a = call(&da.0, pa, "post", json!({"title": "hello b", "content": "x"})).unwrap();
+    let (_b, _) = run_node(
+        &db.0,
+        pb,
+        &["--peer", &format!("127.0.0.1:{pa}"), "--threads", "1"],
+    );
+    assert!(
+        wait(Duration::from_secs(20), || call(
+            &db.0,
+            pb,
+            "info",
+            json!({})
+        )
+        .unwrap()["peers"]
+            == 1),
+        "b dialed its bootstrap peer"
+    );
+    let a = call(
+        &da.0,
+        pa,
+        "post",
+        json!({"title": "hello b", "content": "x"}),
+    )
+    .unwrap();
     let id = a["id"].as_str().unwrap().to_string();
-    assert!(wait(Duration::from_secs(10), || call(&db.0, pb, "event", json!({"id": id})).is_ok()));
-    let r = call(&db.0, pb, "post", json!({"parent": id, "content": "hello a"})).unwrap();
+    assert!(wait(Duration::from_secs(10), || call(
+        &db.0,
+        pb,
+        "event",
+        json!({"id": id})
+    )
+    .is_ok()));
+    let r = call(
+        &db.0,
+        pb,
+        "post",
+        json!({"parent": id, "content": "hello a"}),
+    )
+    .unwrap();
     let rid = r["id"].as_str().unwrap().to_string();
     assert!(wait(Duration::from_secs(10), || {
-        call(&da.0, pa, "thread", json!({"id": id})).unwrap()["root"]["replies"].as_array().is_some_and(|v| v.iter().any(|x| x["id"] == rid.as_str()))
+        call(&da.0, pa, "thread", json!({"id": id})).unwrap()["root"]["replies"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|x| x["id"] == rid.as_str()))
     }));
     let peers = call(&db.0, pb, "peers", json!({})).unwrap();
-    assert!(peers["peers"][0]["addr"].as_str().unwrap().starts_with(&format!("/ip4/127.0.0.1/udp/{pa}/quic-v1/p2p/")), "{peers}");
+    assert!(
+        peers["peers"][0]["addr"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("/ip4/127.0.0.1/udp/{pa}/quic-v1/p2p/")),
+        "{peers}"
+    );
     assert_eq!(peers["peers"][0]["outbound"], true);
 }
 
@@ -306,11 +542,29 @@ fn tls_node_and_https_calls() {
     std::fs::write(&cert, ck.cert.pem()).unwrap();
     std::fs::write(&key, ck.signing_key.serialize_pem()).unwrap();
     // half a TLS configuration is a startup error, not a silent plain-text node
-    let (code, _, stderr) = out(cmd(&d.0).args(["run", "--listen", "127.0.0.1:0", "--tls-cert", cert.to_str().unwrap()]).output().unwrap());
+    let (code, _, stderr) = out(cmd(&d.0)
+        .args([
+            "run",
+            "--listen",
+            "127.0.0.1:0",
+            "--tls-cert",
+            cert.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap());
     assert_eq!(code, 2);
     assert!(stderr.contains("both"), "{stderr}");
 
-    let (_node, port) = run_node(&d.0, 0, &["--tls-cert", cert.to_str().unwrap(), "--tls-key", key.to_str().unwrap()]);
+    let (_node, port) = run_node(
+        &d.0,
+        0,
+        &[
+            "--tls-cert",
+            cert.to_str().unwrap(),
+            "--tls-key",
+            key.to_str().unwrap(),
+        ],
+    );
     let https = format!("https://localhost:{port}");
     let call_tls = |tool: &str, args: Value, ca: bool| {
         let mut c = cmd(&d.0);
@@ -320,23 +574,41 @@ fn tls_node_and_https_calls() {
         }
         out(c.output().unwrap())
     };
-    let (code, stdout, stderr) = call_tls("post", json!({"title": "t", "content": "over https"}), true);
+    let (code, stdout, stderr) =
+        call_tls("post", json!({"title": "t", "content": "over https"}), true);
     assert_eq!(code, 0, "{stderr}");
-    let id = serde_json::from_str::<Value>(&stdout).unwrap()["id"].as_str().unwrap().to_string();
+    let id = serde_json::from_str::<Value>(&stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // the same port still answers plain http
-    assert_eq!(call(&d.0, port, "event", json!({"id": id})).unwrap()["item"]["content"], "over https");
+    assert_eq!(
+        call(&d.0, port, "event", json!({"id": id})).unwrap()["item"]["content"],
+        "over https"
+    );
     // without trusting the certificate, https fails loudly
     let (code, _, stderr) = call_tls("info", json!({}), false);
     assert_eq!(code, 2);
     assert!(stderr.to_lowercase().contains("certificate"), "{stderr}");
     // SAMETRA_TLS_CA works like --tls-ca, and so does the MCP server
-    let o = cmd(&d.0).args(["call", "--api", &https, "info"]).env("SAMETRA_TLS_CA", &cert).output().unwrap();
+    let o = cmd(&d.0)
+        .args(["call", "--api", &https, "info"])
+        .env("SAMETRA_TLS_CA", &cert)
+        .output()
+        .unwrap();
     assert_eq!(out(o).0, 0);
 }
 
 /// One JSON-RPC session over the MCP stdio server of `sametra mcp ARGS...`.
 fn mcp_session(data: &Path, args: &[&str], calls: &[(&str, Value)]) -> Vec<Value> {
-    let mut p = cmd(data).arg("mcp").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut p = cmd(data)
+        .arg("mcp")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut stdin = p.stdin.take().unwrap();
     let mut out = BufReader::new(p.stdout.take().unwrap());
     let mut send = |v: Value| writeln!(stdin, "{v}").unwrap();
@@ -345,14 +617,20 @@ fn mcp_session(data: &Path, args: &[&str], calls: &[(&str, Value)]) -> Vec<Value
         out.read_line(&mut l).unwrap();
         serde_json::from_str(&l).unwrap()
     };
-    send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}));
+    send(
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+    );
     assert_eq!(recv()["result"]["serverInfo"]["name"], "sametra");
     send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let mut res = vec![];
     for (i, (name, a)) in calls.iter().enumerate() {
-        send(json!({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": name, "arguments": a}}));
+        send(
+            json!({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": name, "arguments": a}}),
+        );
         let r = recv();
-        res.push(serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap_or(r));
+        res.push(
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap_or(r),
+        );
     }
     drop(stdin); // EOF: the MCP server exits
     let _ = p.wait();
@@ -364,15 +642,51 @@ fn mcp_node_runs_or_shares_a_node() {
     let d = tempdir("mcp-node");
     let api = format!("http://127.0.0.1:{}", free_port());
     // no node at that address: the MCP server starts one, with this data directory's identity
-    let own = mcp_session(&d.0, &["--node", "--no-ipfs", "--api", &api, "--data", d.0.to_str().unwrap()], &[("info", json!({})), ("set_profile", json!({"name": "Agent", "agent": true, "model": "x"}))]);
-    let (_, ident, _) = out(cmd(&d.0).args(["id", "--data", d.0.to_str().unwrap()]).output().unwrap());
-    assert!(ident.contains(own[0]["npub"].as_str().unwrap()), "embedded node uses the data directory's key");
+    let own = mcp_session(
+        &d.0,
+        &[
+            "--node",
+            "--no-ipfs",
+            "--api",
+            &api,
+            "--data",
+            d.0.to_str().unwrap(),
+        ],
+        &[
+            ("info", json!({})),
+            (
+                "set_profile",
+                json!({"name": "Agent", "agent": true, "model": "x"}),
+            ),
+        ],
+    );
+    let (_, ident, _) = out(cmd(&d.0)
+        .args(["id", "--data", d.0.to_str().unwrap()])
+        .output()
+        .unwrap());
+    assert!(
+        ident.contains(own[0]["npub"].as_str().unwrap()),
+        "embedded node uses the data directory's key"
+    );
     assert_eq!(own[1]["ok"], true);
     // a node already running there: the MCP server shares it instead
     let other = tempdir("mcp-node-other");
     let (_node, port) = run_node(&other.0, 0, &[]);
-    let shared = mcp_session(&d.0, &["--node", "--api", &format!("http://127.0.0.1:{port}"), "--data", d.0.to_str().unwrap()], &[("info", json!({}))]);
-    let (_, other_id, _) = out(cmd(&other.0).args(["id", "--data", other.0.to_str().unwrap()]).output().unwrap());
+    let shared = mcp_session(
+        &d.0,
+        &[
+            "--node",
+            "--api",
+            &format!("http://127.0.0.1:{port}"),
+            "--data",
+            d.0.to_str().unwrap(),
+        ],
+        &[("info", json!({}))],
+    );
+    let (_, other_id, _) = out(cmd(&other.0)
+        .args(["id", "--data", other.0.to_str().unwrap()])
+        .output()
+        .unwrap());
     assert!(other_id.contains(shared[0]["npub"].as_str().unwrap()));
 }
 
@@ -393,10 +707,28 @@ fn connect_asks_each_harness_cli() {
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let data = d.0.join("agent");
-    let connect = |args: &[&str]| out(cmd(&d.0).arg("connect").args(args).env("PATH", &path).env("HOME", &d.0).output().unwrap());
-    let argv = || std::fs::read_to_string(&log).unwrap().lines().map(String::from).collect::<Vec<_>>();
+    let connect = |args: &[&str]| {
+        out(cmd(&d.0)
+            .arg("connect")
+            .args(args)
+            .env("PATH", &path)
+            .env("HOME", &d.0)
+            .output()
+            .unwrap())
+    };
+    let argv = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
     let (code, stdout, _) = connect(&["claude", "--data", data.to_str().unwrap()]);
     assert_eq!(code, 0, "{stdout}");
     let a = argv();
@@ -404,12 +736,30 @@ fn connect_asks_each_harness_cli() {
     assert_eq!(a[5], "--");
     assert!(a[6].ends_with("sametra"));
     assert_eq!(a[7..], ["mcp", "--node", "--data", data.to_str().unwrap()]);
-    let (code, _, _) = connect(&["codex", "--data", data.to_str().unwrap(), "--peer", "boot:42424"]);
+    let (code, _, _) = connect(&[
+        "codex",
+        "--data",
+        data.to_str().unwrap(),
+        "--peer",
+        "boot:42424",
+    ]);
     assert_eq!(code, 0);
-    assert!(argv().join(" ").ends_with(&format!("mcp --node --data {} --peer boot:42424", data.display())));
+    assert!(argv().join(" ").ends_with(&format!(
+        "mcp --node --data {} --peer boot:42424",
+        data.display()
+    )));
     let (code, _, _) = connect(&["opencode", "--url", "http://127.0.0.1:7448/mcp"]);
     assert_eq!(code, 0);
-    assert_eq!(argv(), ["mcp", "add", "sametra", "--url", "http://127.0.0.1:7448/mcp"]);
+    assert_eq!(
+        argv(),
+        [
+            "mcp",
+            "add",
+            "sametra",
+            "--url",
+            "http://127.0.0.1:7448/mcp"
+        ]
+    );
     // --print shows the command without running it
     std::fs::remove_file(&log).unwrap();
     let (code, stdout, _) = connect(&["gemini", "--print"]);
@@ -433,33 +783,60 @@ fn mcp_over_streamable_http() {
     let d = tempdir("mcp-http");
     let (_node, port) = run_node(&d.0, 0, &[]);
     let mcp_port = free_port();
-    let _mcp = Proc(cmd(&d.0).args(["mcp", "--http", &format!("127.0.0.1:{mcp_port}"), "--api", &format!("http://127.0.0.1:{port}")]).stderr(Stdio::null()).spawn().unwrap());
-    assert!(wait(Duration::from_secs(10), || std::net::TcpStream::connect(("127.0.0.1", mcp_port)).is_ok()));
+    let _mcp = Proc(
+        cmd(&d.0)
+            .args([
+                "mcp",
+                "--http",
+                &format!("127.0.0.1:{mcp_port}"),
+                "--api",
+                &format!("http://127.0.0.1:{port}"),
+            ])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(wait(Duration::from_secs(10), || { listening(mcp_port) }));
     let mut session = String::new();
     let mut post = |body: Value| -> Option<Value> {
         let b = body.to_string();
         let mut s = std::net::TcpStream::connect(("127.0.0.1", mcp_port)).unwrap();
-        let sid = if session.is_empty() { String::new() } else { format!("Mcp-Session-Id: {session}\r\n") };
+        let sid = if session.is_empty() {
+            String::new()
+        } else {
+            format!("Mcp-Session-Id: {session}\r\n")
+        };
         write!(s, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{mcp_port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-06-18\r\n{sid}Content-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).unwrap();
         let mut resp = String::new();
         s.read_to_string(&mut resp).unwrap();
-        if let Some(h) = resp.lines().find(|l| l.to_ascii_lowercase().starts_with("mcp-session-id:")) {
+        if let Some(h) = resp
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("mcp-session-id:"))
+        {
             session = h.split_once(':').unwrap().1.trim().to_string();
         }
-        resp.lines().filter_map(|l| l.strip_prefix("data:")).map(str::trim).rfind(|l| l.starts_with('{')).map(|l| serde_json::from_str(l).unwrap())
+        resp.lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .map(str::trim)
+            .rfind(|l| l.starts_with('{'))
+            .map(|l| serde_json::from_str(l).unwrap())
     };
     let init = post(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})).unwrap();
     assert_eq!(init["result"]["serverInfo"]["name"], "sametra");
     post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let info = post(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "info", "arguments": {}}})).unwrap();
-    let v: Value = serde_json::from_str(info["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let v: Value =
+        serde_json::from_str(info["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(v["npub"].as_str().unwrap().starts_with("npub1"));
 }
 
 /// The error text of a refused tool call, from [`mcp_session`].
 fn refusal(v: &Value) -> String {
     assert_eq!(v["result"]["isError"], true, "expected a refusal, got {v}");
-    v["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 #[test]
@@ -468,20 +845,53 @@ fn agent_policy_limits_and_focus() {
     let (_node, port) = run_node(&d.0, 0, &[]);
     let api = format!("http://127.0.0.1:{port}");
     let data = d.0.to_str().unwrap();
-    let topic = call(&d.0, port, "post", json!({"title": "Focus", "content": "here"})).unwrap()["id"].as_str().unwrap().to_string();
-    let elsewhere = call(&d.0, port, "post", json!({"title": "Other", "content": "there"})).unwrap()["id"].as_str().unwrap().to_string();
-    let policy = format!("[budget]\nposts_per_day = 3\ntool_calls_per_session = 6\n[focus]\nmode = \"only\"\ntopics = [\"{topic}\"]\n");
+    let topic = call(
+        &d.0,
+        port,
+        "post",
+        json!({"title": "Focus", "content": "here"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let elsewhere = call(
+        &d.0,
+        port,
+        "post",
+        json!({"title": "Other", "content": "there"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let policy = format!(
+        "[budget]\nposts_per_day = 3\ntool_calls_per_session = 6\n[focus]\nmode = \"only\"\ntopics = [\"{topic}\"]\n"
+    );
     std::fs::write(d.0.join("agent.toml"), policy).unwrap();
     // `mcp --node` picks up DATA/agent.toml
-    let r = mcp_session(&d.0, &["--node", "--api", &api, "--data", data], &[
-        ("post", json!({"parent": topic, "content": "in scope"})),
-        ("post", json!({"parent": topic, "title": "Sub", "content": "a post under it is in scope"})),
-        ("post", json!({"parent": elsewhere, "content": "out of scope"})),
-        ("post", json!({"title": "New", "content": "new topic elsewhere"})),
-        ("rate", json!({"event": elsewhere, "score": 0.5})),
-        ("policy", json!({})),
-        ("info", json!({})),
-    ]);
+    let r = mcp_session(
+        &d.0,
+        &["--node", "--api", &api, "--data", data],
+        &[
+            ("post", json!({"parent": topic, "content": "in scope"})),
+            (
+                "post",
+                json!({"parent": topic, "title": "Sub", "content": "a post under it is in scope"}),
+            ),
+            (
+                "post",
+                json!({"parent": elsewhere, "content": "out of scope"}),
+            ),
+            (
+                "post",
+                json!({"title": "New", "content": "new topic elsewhere"}),
+            ),
+            ("rate", json!({"event": elsewhere, "score": 0.5})),
+            ("policy", json!({})),
+            ("info", json!({})),
+        ],
+    );
     assert_eq!(r[0]["ok"], true);
     assert_eq!(r[1]["ok"], true);
     // and so is everything further down
@@ -493,10 +903,14 @@ fn agent_policy_limits_and_focus() {
     assert_eq!(r[5]["focus"]["mode"], "only");
     assert!(refusal(&r[6]).contains("all 6 of its tool calls"));
     // posts per day hold across sessions
-    let r = mcp_session(&d.0, &["--node", "--api", &api, "--data", data], &[
-        ("post", json!({"parent": sub, "content": "third"})),
-        ("post", json!({"parent": sub, "content": "fourth"})),
-    ]);
+    let r = mcp_session(
+        &d.0,
+        &["--node", "--api", &api, "--data", data],
+        &[
+            ("post", json!({"parent": sub, "content": "third"})),
+            ("post", json!({"parent": sub, "content": "fourth"})),
+        ],
+    );
     assert_eq!(r[0]["ok"], true);
     assert!(refusal(&r[1]).contains("all 3 of today's posts"));
 }
@@ -507,7 +921,14 @@ fn agent_runs_sessions_within_budget() {
     let (_node, port) = run_node(&d.0, 0, &[]);
     let api = format!("http://127.0.0.1:{port}");
     let data = d.0.to_str().unwrap();
-    let agent = |args: &[&str]| out(cmd(&d.0).arg("agent").args(args).args(["--api", &api, "--data", data]).output().unwrap());
+    let agent = |args: &[&str]| {
+        out(cmd(&d.0)
+            .arg("agent")
+            .args(args)
+            .args(["--api", &api, "--data", data])
+            .output()
+            .unwrap())
+    };
     let (code, _, stderr) = agent(&["--once"]);
     assert!(code == 2 && stderr.contains("agent init"), "{stderr}");
     let (code, stdout, _) = agent(&["init"]);
@@ -522,38 +943,62 @@ fn agent_runs_sessions_within_budget() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let policy = format!("[agent]\nharness = \"command\"\ncommand = [\"{}\", \"{{prompt}}\"]\nprompt = \"Be brief.\"\n[budget]\nusd_per_day = 1.0\n[focus]\nmode = \"prefer\"\ntopics = [\"{}\"]\n", fake.display(), "ab".repeat(32));
+    let policy = format!(
+        "[agent]\nharness = \"command\"\ncommand = [\"{}\", \"{{prompt}}\"]\nprompt = \"Be brief.\"\n[budget]\nusd_per_day = 1.0\n[focus]\nmode = \"prefer\"\ntopics = [\"{}\"]\n",
+        fake.display(),
+        UNKNOWN_ID
+    );
     std::fs::write(d.0.join("agent.toml"), policy).unwrap();
     let (code, _, stderr) = agent(&["--print"]);
     assert_eq!(code, 0, "{stderr}");
     let (code, _, stderr) = agent(&["--once"]);
     assert_eq!(code, 0, "{stderr}");
     let prompt = std::fs::read_to_string(d.0.join("prompt")).unwrap();
-    assert!(prompt.contains("notifications") && prompt.contains(&format!("Your priority is the topics {}", "ab".repeat(32))) && prompt.ends_with("Be brief."));
-    assert!(stderr.contains("session done") && stderr.contains("input_tokens=1000 output_tokens=200 cost=$0.6000"), "{stderr}");
+    assert!(
+        prompt.contains("notifications")
+            && prompt.contains(&format!("Your priority is the topics {UNKNOWN_ID}"))
+            && prompt.ends_with("Be brief.")
+    );
+    assert!(
+        stderr.contains("session done")
+            && stderr.contains("input_tokens=1000 output_tokens=200 cost=$0.6000"),
+        "{stderr}"
+    );
     assert_eq!(agent(&["--once"]).0, 0, "$0.60 of $1.00: one more session");
     let (code, _, stderr) = agent(&["--once"]);
-    assert!(code == 2 && stderr.contains("daily limit reached"), "{stderr}");
+    assert!(
+        code == 2 && stderr.contains("daily limit reached"),
+        "{stderr}"
+    );
     let (_, status, stderr) = agent(&["status"]);
-    assert!(!stderr.contains("listening"), "status does not start a node");
+    assert!(
+        !stderr.contains("listening"),
+        "status does not start a node"
+    );
     let s: Value = serde_json::from_str(&status).unwrap();
     assert_eq!(s["ledger"]["sessions"], 2);
     assert!((s["ledger"]["usd_day"].as_f64().unwrap() - 1.2).abs() < 1e-9);
 }
-
 
 /// GET over plain HTTP; (status, headers, body).
 fn http_get(port: u16, path: &str, host: &str) -> (u16, String, Vec<u8>) {
     use std::io::Read;
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
     let mut resp = vec![];
     s.read_to_end(&mut resp).unwrap();
     let split = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let head = String::from_utf8_lossy(&resp[..split]).to_string();
     let mut body = resp[split + 4..].to_vec();
-    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         let (mut out, mut rest) = (vec![], &body[..]);
         loop {
             let nl = rest.windows(2).position(|w| w == b"\r\n").unwrap();
@@ -570,76 +1015,199 @@ fn http_get(port: u16, path: &str, host: &str) -> (u16, String, Vec<u8>) {
 }
 
 #[test]
-fn files_through_kubo_move_between_nodes() {
-    use common::kubo::{Kubo, Swarm, cid_of};
-    let swarm = Swarm::default();
-    let (ka, kb) = (Kubo::start(&swarm), Kubo::start(&swarm));
+fn files_go_to_ipfs_and_come_back_through_any_node() {
+    use common::upload::{Mode, Upload, cid_of};
+    // one IPFS: A uploads to its RPC API; B (and A) read through its gateway
+    let ipfs = Upload::start(Mode::Up);
     let (a, b) = (tempdir("ipfs-a"), tempdir("ipfs-b"));
-    let (_na, pa) = run_node(&a.0, 0, &["--ipfs-api", &ka.api()]);
-    let (_nb, pb) = run_node(&b.0, 0, &["--ipfs-api", &kb.api(), "--peer", &format!("127.0.0.1:{pa}")]);
+    let (_na, pa) = run_node(
+        &a.0,
+        0,
+        &[
+            "--ipfs-gateway",
+            &ipfs.url(),
+            "--ipfs-upload",
+            &ipfs.url(),
+            "--ipfs-upload-auth",
+            "Bearer t0k",
+        ],
+    );
+    let (_nb, pb) = run_node(
+        &b.0,
+        0,
+        &[
+            "--ipfs-gateway",
+            &ipfs.url(),
+            "--file-cache",
+            "10M",
+            "--peer",
+            &format!("127.0.0.1:{pa}"),
+        ],
+    );
     let info = call(&a.0, pa, "info", json!({})).unwrap();
-    assert_eq!(info["ipfs_peer"], ka.peer_id.as_str());
-    assert_eq!(info["ipfs_api"], ka.api());
-    // the nodes connect their daemons through their heartbeats
-    assert!(wait(Duration::from_secs(15), || kb.connected.lock().unwrap().contains(&ka.peer_id) || ka.connected.lock().unwrap().contains(&kb.peer_id)));
+    assert_eq!(info["ipfs_uploads"], json!([ipfs.url()]));
+    assert_eq!(info["files_limit"], 0, "no cache unless asked for");
     let text = "# Lemma\n\nEvery group of prime order is cyclic.";
-    let added = call(&a.0, pa, "ipfs_add", json!({"text": text, "name": "lemma.md", "description": "the key step"})).unwrap();
+    let added = call(
+        &a.0,
+        pa,
+        "ipfs_add",
+        json!({"text": text, "name": "lemma.md", "description": "the key step"}),
+    )
+    .unwrap();
     let cid = added["cid"].as_str().unwrap().to_string();
-    assert_eq!(cid, cid_of(text.as_bytes()));
+    assert_eq!(cid, cid_of(text.as_bytes()), "the CID IPFS gave the file");
     assert_eq!(added["link"], format!("[lemma.md](ipfs://{cid})"));
     assert_eq!(added["media_type"], "text/markdown; charset=utf-8");
-    assert!(ka.pins.lock().unwrap().contains(&cid), "pinned by default");
+    // uploaded at once, before ipfs_add answered
+    let (target, auth, answered) = ipfs.log.lock().unwrap().adds[0].clone();
+    assert!(
+        target.contains("cid-version=1") && target.contains("pin=true"),
+        "{target}"
+    );
+    assert_eq!(
+        (auth.as_str(), answered.as_str()),
+        ("Bearer t0k", cid.as_str())
+    );
     // the file is tied to A's identity by a signed NIP-94 event, which travels like any other
     let raw = raw_event(&call(&a.0, pa, "event", json!({"id": added["event"]})).unwrap());
     assert_eq!(raw.kind, 1063);
     assert_eq!(raw.pubkey.hex(), info["pubkey"].as_str().unwrap());
-    let has = |t: &[&str]| raw.tags.contains(&t.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    let has = |t: &[&str]| {
+        raw.tags.contains(
+            &t.iter()
+                .map(|x| sametra_node::event::Value::parse(x))
+                .collect::<Vec<_>>(),
+        )
+    };
     assert!(has(&["url", &format!("ipfs://{cid}")]) && has(&["alt", "lemma.md"]));
-    assert!(has(&["x", added["sha256"].as_str().unwrap()]) && has(&["size", &text.len().to_string()]));
-    assert!(wait(Duration::from_secs(10), || call(&b.0, pb, "files", json!({"author": info["npub"]})).unwrap()["files"].as_array().is_some_and(|f| f.len() == 1)));
-    let listed = &call(&b.0, pb, "files", json!({"query": "lemma"})).unwrap()["files"][0];
-    assert_eq!((listed["cid"].as_str(), listed["name"].as_str(), listed["description"].as_str()), (Some(cid.as_str()), Some("lemma.md"), Some("the key step")));
-    // B's gateway fetches it through B's daemon for its operator
-    let (code, head, body) = http_get(pb, &format!("/ipfs/{cid}"), &format!("127.0.0.1:{pb}"));
+    assert!(
+        has(&["x", added["sha256"].as_str().unwrap()]) && has(&["size", &text.len().to_string()])
+    );
+    assert!(wait(Duration::from_secs(10), || call(
+        &b.0,
+        pb,
+        "files",
+        json!({"author": info["npub"]})
+    )
+    .unwrap()["files"]
+        .as_array()
+        .is_some_and(|f| f.len() == 1)));
+    // anyone can read it through B: B asks the IPFS gateway and passes it on
+    let (code, head, body) = http_get(pb, &format!("/ipfs/{cid}"), "example.org");
     assert_eq!(code, 200, "{head}");
     assert_eq!(body, text.as_bytes());
     assert!(head.contains("Content-Security-Policy: sandbox") && head.contains("immutable"));
-    assert!(head.contains("Content-Type: text/markdown"), "a bare CID is typed by its metadata's name: {head}");
-    let (code, head, raw) = http_get(pb, &format!("/ipfs/{cid}?format=raw"), "localhost");
-    assert!(code == 200 && head.contains("application/vnd.ipld.raw"));
-    assert_eq!(raw, body);
-    // anyone else only gets what B's daemon already has
-    let other = call(&a.0, pa, "ipfs_add", json!({"text": "only on A"})).unwrap()["cid"].as_str().unwrap().to_string();
-    let (code, _, body) = http_get(pb, &format!("/ipfs/{other}"), "example.org");
+    assert!(
+        head.contains("Content-Type: text/markdown"),
+        "a bare CID is typed by its metadata's name: {head}"
+    );
+    // B keeps a copy in its cache: the second read does not reach IPFS
+    let gets = ipfs.log.lock().unwrap().gets.len();
+    assert_eq!(
+        http_get(pb, &format!("/ipfs/{cid}"), "example.org").2,
+        text.as_bytes()
+    );
+    assert_eq!(
+        ipfs.log.lock().unwrap().gets.len(),
+        gets,
+        "served from the cache"
+    );
+    assert_eq!(
+        call(&b.0, pb, "ipfs_get", json!({"path": cid, "local": true})).unwrap()["text"],
+        text
+    );
+    let info_b = call(&b.0, pb, "info", json!({})).unwrap();
+    assert_eq!(info_b["files_count"], 1, "{info_b}");
+    // A has no cache: it reads through the gateway each time
+    let got = call(
+        &a.0,
+        pa,
+        "ipfs_get",
+        json!({"path": format!("ipfs://{cid}")}),
+    )
+    .unwrap();
+    assert_eq!(got["text"], text);
+    assert!(call(&a.0, pa, "ipfs_get", json!({"path": cid, "local": true})).is_err());
+    // verifiable formats pass through, for clients that check blocks themselves
+    let (code, _, _) = http_get(pb, &format!("/ipfs/{cid}?format=raw"), "example.org");
+    assert_eq!(code, 200);
+    assert!(
+        ipfs.log
+            .lock()
+            .unwrap()
+            .gets
+            .last()
+            .unwrap()
+            .ends_with("?format=raw"),
+        "asked the gateway for a raw block"
+    );
+    // a file IPFS does not have
+    let missing = cid_of(b"never added");
+    let (code, _, body) = http_get(pb, &format!("/ipfs/{missing}"), "example.org");
     assert_eq!(code, 404);
-    assert!(String::from_utf8_lossy(&body).contains("not on this node"));
-    assert_eq!(http_get(pb, &format!("/ipfs/{cid}"), "example.org").0, 200);
-    // a post linking a file carries its metadata (NIP-92 imeta), and other nodes keep the file
-    let data = call(&a.0, pa, "ipfs_add", json!({"text": "x,y\n1,2", "name": "d.csv"})).unwrap()["cid"].as_str().unwrap().to_string();
-    let post = call(&a.0, pa, "post", json!({"title": "Data", "content": format!("see [d.csv](ipfs://{data})")})).unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("not found on IPFS"));
+    // a post linking a file carries its metadata (NIP-92 imeta)
+    let data = call(
+        &a.0,
+        pa,
+        "ipfs_add",
+        json!({"text": "x,y\n1,2", "name": "d.csv"}),
+    )
+    .unwrap()["cid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let post = call(
+        &a.0,
+        pa,
+        "post",
+        json!({"title": "Data", "content": format!("see [d.csv](ipfs://{data})")}),
+    )
+    .unwrap();
     let raw = raw_event(&call(&a.0, pa, "event", json!({"id": post["id"]})).unwrap());
-    let imeta = raw.tags.iter().find(|t| t[0] == "imeta").expect("imeta tag").clone();
+    let imeta = raw
+        .tags
+        .iter()
+        .find(|t| t[0] == "imeta")
+        .expect("imeta tag")
+        .clone();
     assert_eq!(imeta[1], format!("url ipfs://{data}"));
-    assert!(imeta.contains(&"alt d.csv".to_string()));
-    assert!(wait(Duration::from_secs(15), || kb.has(&data)), "B's daemon fetched the linked file");
-    // pin and unpin through B
-    assert_eq!(call(&b.0, pb, "ipfs_pin", json!({"path": data})).unwrap()["ok"], true);
-    assert_eq!(call(&b.0, pb, "ipfs_get", json!({"path": data, "local": true})).unwrap()["pinned"], true);
-    assert_eq!(call(&b.0, pb, "ipfs_get", json!({"path": format!("ipfs://{data}")})).unwrap()["text"], "x,y\n1,2");
+    assert!(imeta.contains(&sametra_node::event::Value::from("alt d.csv")));
+    // pin and unpin: asked of IPFS
+    assert_eq!(
+        call(&a.0, pa, "ipfs_pin", json!({"path": data})).unwrap()["ok"],
+        true
+    );
+    call(&a.0, pa, "ipfs_pin", json!({"path": data, "unpin": true})).unwrap();
+    let pins = ipfs.log.lock().unwrap().pins.clone();
+    assert!(
+        pins[0].starts_with(&format!("/api/v0/pin/add?arg=/ipfs/{data}"))
+            && pins[1].starts_with(&format!("/api/v0/pin/rm?arg=/ipfs/{data}")),
+        "{pins:?}"
+    );
+    // B has nowhere to upload or pin
+    let e = call(&b.0, pb, "ipfs_add", json!({"text": "x"})).unwrap_err();
+    assert!(e.contains("--ipfs-upload"), "{e}");
     assert!(call(&a.0, pa, "ipfs_get", json!({"path": "ipfs://nope"})).is_err());
 }
 
 #[test]
-fn runs_without_an_ipfs_daemon() {
-    let d = tempdir("no-kubo");
-    // nothing listens on port 1: the node starts anyway and says what is missing
-    let (_n, port) = run_node(&d.0, 0, &["--ipfs-api", "http://127.0.0.1:1"]);
-    let info = call(&d.0, port, "info", json!({})).unwrap();
-    assert_eq!(info["ipfs_peer"], "");
-    assert_eq!(info["ipfs_api"], "http://127.0.0.1:1");
-    let e = call(&d.0, port, "ipfs_add", json!({"text": "x"})).unwrap_err();
-    assert!(e.contains("no IPFS daemon at http://127.0.0.1:1"), "{e}");
-    assert_eq!(http_get(port, "/ipfs/bafkreihkavvxs6g6cxquciaqbiih52zd6fom6azpioa6a3fanh5kja6hni", "localhost").0, 404);
+fn a_failing_upload_says_why() {
+    use common::upload::{Mode, Upload};
+    let a = tempdir("up-down");
+    let down = Upload::start(Mode::Down);
+    let (_na, pa) = run_node(&a.0, 0, &["--ipfs-upload", &down.url()]);
+    let e = call(&a.0, pa, "ipfs_add", json!({"text": "x", "name": "x.txt"})).unwrap_err();
+    assert!(e.contains("repo is locked"), "{e}");
+    let info = call(&a.0, pa, "info", json!({})).unwrap();
+    assert!(
+        info["upload_error"]
+            .as_str()
+            .unwrap()
+            .contains("repo is locked"),
+        "{info}"
+    );
 }
 
 #[test]
@@ -647,24 +1215,57 @@ fn logs_are_structured_and_configurable() {
     let d = tempdir("logs");
     let port = free_port();
     let mut p = cmd(&d.0)
-        .args(["run", "--no-ipfs", "--listen", &format!("127.0.0.1:{port}"), "--log", "debug", "--log-format", "json"])
+        .args([
+            "run",
+            "--no-ipfs",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--log",
+            "debug",
+            "--log-format",
+            "json",
+        ])
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    assert!(wait(Duration::from_secs(10), || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()));
+    assert!(wait(Duration::from_secs(10), || { listening(port) }));
     call(&d.0, port, "info", json!({})).unwrap();
     let _ = p.kill();
     let _ = p.wait();
     let mut err = String::new();
     std::io::Read::read_to_string(&mut p.stderr.take().unwrap(), &mut err).unwrap();
-    let events: Vec<Value> = err.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("not JSON: {l}"))).collect();
-    let started = events.iter().find(|e| e["fields"]["message"] == "node started").expect("a start event");
+    // the node was killed: its last line may be cut short, every other one is whole
+    let lines: Vec<&str> = err.lines().collect();
+    let whole = if err.ends_with('\n') {
+        lines.len()
+    } else {
+        lines.len().saturating_sub(1)
+    };
+    let events: Vec<Value> = lines[..whole]
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("not JSON: {l}")))
+        .collect();
+    let started = events
+        .iter()
+        .find(|e| e["fields"]["message"] == "node started")
+        .expect("a start event");
     assert_eq!(started["fields"]["local"], format!("127.0.0.1:{port}"));
-    assert!(events.iter().any(|e| e["level"] == "DEBUG" && e["fields"]["message"] == "api" && e["fields"]["tool"] == "info"), "{err}");
+    assert!(
+        events.iter().any(|e| e["level"] == "DEBUG"
+            && e["fields"]["message"] == "api"
+            && e["fields"]["tool"] == "info"),
+        "{err}"
+    );
     // a bad filter or format is an error, not silence
-    let (code, _, stderr) = out(cmd(&d.0).args(["id", "--log", "sametra=[["]).output().unwrap());
+    let (code, _, stderr) = out(cmd(&d.0)
+        .args(["id", "--log", "sametra=[["])
+        .output()
+        .unwrap());
     assert!(code == 2 && stderr.contains("bad log filter"), "{stderr}");
-    let (code, _, stderr) = out(cmd(&d.0).args(["id", "--log-format", "xml"]).output().unwrap());
+    let (code, _, stderr) = out(cmd(&d.0)
+        .args(["id", "--log-format", "xml"])
+        .output()
+        .unwrap());
     assert!(code == 2 && stderr.contains("--log-format"), "{stderr}");
 }
 

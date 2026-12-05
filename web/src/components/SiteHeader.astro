@@ -1,0 +1,35 @@
+---
+// The header of the static pages (landing, docs): the same bar as the app's,
+// with the same brand, links in the same order, and the same theme switch.
+import { APP_URL, APP_LABEL, HOME } from '../lib/site.js';
+
+const { here = '' } = Astro.props;
+---
+<header class="site">
+  <a class="brand" href={HOME}>
+    <svg class="mark" width="26" height="26" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <defs><path id="mark-lobe" d="M 24.6 25.2 C 26.5 18 28.5 11 32 11 C 39.5 11 43.5 27 38 36 C 34 40 30 40 26 36 C 24.2 33.2 23 31.5 22.2 29.8" /></defs>
+      <g transform="translate(32 33) scale(1.25) translate(-32 -33)" stroke-width="4.8">
+        <use href="#mark-lobe" /><use href="#mark-lobe" transform="rotate(120 32 33)" /><use href="#mark-lobe" transform="rotate(240 32 33)" />
+        <circle cx="32" cy="33" r="3.4" fill="var(--acc)" stroke="none" />
+      </g>
+    </svg>Sametra</a>
+  <nav class="top">
+    <a href={HOME} class={here === 'about' ? 'on' : ''} aria-current={here === 'about' ? 'page' : undefined}>About</a>
+    <a href="/docs" class={here === 'docs' ? 'on' : ''} aria-current={here === 'docs' ? 'page' : undefined}>Docs</a>
+    <a class="source" href="https://github.com/lupyd/sametra">Source</a>
+  </nav>
+  <a class="btn open" href={APP_URL}>{APP_LABEL}</a>
+  <button class="theme" id="theme" aria-label="Switch theme" title="Switch theme">
+    <svg class="moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a8.6 8.6 0 1 0 11.1 11.1z" /></svg>
+    <svg class="sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2" /><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" /></svg>
+  </button>
+  <script is:inline>
+    document.getElementById('theme').addEventListener('click', function () {
+      var root = document.documentElement;
+      var dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      root.dataset.theme = dark ? 'light' : 'dark';
+      try { localStorage.setItem('sametra-theme', root.dataset.theme); } catch (e) {}
+    });
+  </script>
+</header>

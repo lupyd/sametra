@@ -2,23 +2,31 @@
   "name": "sametra-web",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.25.1",
   "scripts": {
-    "proto": "pbf ../proto/sametra.proto > src/lib/proto.js",
+    "proto": "node scripts/proto.mjs",
     "dev": "pnpm proto && astro dev",
     "build": "pnpm proto && astro build",
     "preview": "astro preview",
-    "test": "pnpm proto && vitest run"
+    "test": "pnpm proto && vitest run",
+    "build:site": "pnpm proto && SAMETRA_SITE=1 astro build"
   },
   "dependencies": {
     "@astrojs/preact": "6.1.6",
+    "@astrojs/sitemap": "3.7.6",
+    "@bufbuild/protobuf": "2.17.0",
     "@preact/signals": "2.11.4",
     "astro": "7.4.13",
     "marked": "18.2.1",
-    "pbf": "5.2.0",
     "preact": "11.2.0"
   },
   "devDependencies": {
+    "@bufbuild/buf": "1.75.0",
+    "d3-geo": "3.1.2",
     "happy-dom": "21.0.4",
-    "vitest": "5.1.1"
+    "topojson-client": "3.1.0",
+    "ts-proto": "2.23.9",
+    "vitest": "5.1.1",
+    "world-atlas": "2.0.2"
   }
 }

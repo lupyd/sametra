@@ -12,8 +12,8 @@ export function navigate(to, replace = false) {
 
 addEventListener('popstate', () => (loc.value = location.pathname + location.search));
 
-// Static pages outside the app (the docs) load normally.
-const NATIVE = /^\/docs(\/|$|#)/;
+// Static pages outside the app (the docs, the landing page) load normally.
+const NATIVE = /^\/(docs|about)(\/|$|#|\?)/;
 
 // Intercept same-origin <a href="/..."> clicks.
 addEventListener('click', (e) => {

@@ -1,0 +1,242 @@
+# A release, from a version tag (scripts/release.sh 1.2.3 makes one):
+#
+#   binaries   sametra-<target>.tar.gz for Linux (glibc and static musl, x86_64 and
+#              arm64) and macOS (x86_64 and arm64), with SHA-256 sums, on the
+#              GitHub release. install.sh and cargo-binstall use them.
+#   docker     ghcr.io/lupyd/sametra:<version> and :latest, amd64 and arm64
+#   crates.io  sametra, sametra-mcp, sametra-transport, sametra-proto
+#   npm        @lupyd/sametra and @lupyd/sametra-<os>-<arch>
+#
+# Registries take a token from a repository secret when one is set
+# (CARGO_REGISTRY_TOKEN, NPM_TOKEN), otherwise trusted
+# publishing (OIDC) for crates.io and npm. A registry with neither is skipped
+# with a notice; the rest of the release goes on. See RELEASING.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # builds the binaries only, as a dry run
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: The tag matches Cargo.toml
+        run: |
+          v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$v" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version $v (use scripts/release.sh)"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          case "$v" in *-*) echo "prerelease=true" ;; *) echo "prerelease=false" ;; esac >> "$GITHUB_OUTPUT"
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm -C web install --frozen-lockfile
+      - run: pnpm -C web build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+  build:
+    needs: [version, web]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # glibc builds on the oldest supported runner, for the widest reach
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, tool: cargo }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, tool: cargo }
+          # static builds: any Linux, Alpine included; npm and Docker use these
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, tool: zigbuild }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, tool: zigbuild }
+          - { os: macos-14, target: aarch64-apple-darwin, tool: cargo }
+          - { os: macos-14, target: x86_64-apple-darwin, tool: cargo }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - if: matrix.tool == 'zigbuild'
+        uses: mlugg/setup-zig@v2
+      - if: matrix.tool == 'zigbuild'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Binaries
+        shell: bash
+        run: |
+          build=build
+          [ "${{ matrix.tool }}" = zigbuild ] && build=zigbuild
+          cargo $build --release --locked --target ${{ matrix.target }} -p sametra -p sametra-mcp
+      - name: Package
+        shell: bash
+        run: |
+          t=${{ matrix.target }}
+          dir=target/$t/release
+          "$dir/sametra" --version || echo "(built for another architecture, so not run here)"
+          tar -czf sametra-$t.tar.gz -C "$dir" sametra sametra-mcp
+          shasum -a 256 sametra-$t.tar.gz > sametra-$t.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sametra-${{ matrix.target }}
+          path: sametra-${{ matrix.target }}.tar.gz*
+
+  github:
+    needs: [version, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sametra-*
+          path: dist
+          merge-multiple: true
+      - run: cat dist/*.sha256 > dist/SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+
+  docker:
+    needs: [version, github]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sametra-*-linux-musl
+          path: dist
+          merge-multiple: true
+      - name: Build context from the static binaries
+        run: |
+          mkdir -p ctx/amd64 ctx/arm64 ctx/data
+          tar -xzf dist/sametra-x86_64-unknown-linux-musl.tar.gz -C ctx/amd64
+          tar -xzf dist/sametra-aarch64-unknown-linux-musl.tar.gz -C ctx/arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ needs.version.outputs.prerelease == 'false' }}
+            type=raw,value=latest,enable=${{ needs.version.outputs.prerelease == 'false' }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ctx
+          file: docker/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  crates:
+    needs: [version, github]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # trusted publishing
+    env:
+      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - id: oidc
+        if: env.HAS_TOKEN != 'true'
+        continue-on-error: true
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.oidc.outputs.token }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::notice::crates.io skipped: set CARGO_REGISTRY_TOKEN or configure trusted publishing"
+            exit 0
+          fi
+          scripts/package.sh publish
+
+  npm:
+    needs: [version, github]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sametra-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: node scripts/npm-packages.mjs dist npm/dist "${{ needs.version.outputs.version }}"
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ needs.version.outputs.prerelease == 'true' && 'next' || 'latest' }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::notice::npm skipped: set NPM_TOKEN"
+            exit 0
+          fi
+          # platform packages first: the launcher depends on them. A version
+          # already on npm (a re-run) is skipped; any other failure fails the job.
+          for d in npm/dist/linux-x64 npm/dist/linux-arm64 npm/dist/darwin-x64 npm/dist/darwin-arm64 npm/dist/sametra; do
+            name=$(node -p "require('./$d/package.json').name")
+            if npm view "$name@${{ needs.version.outputs.version }}" version >/dev/null 2>&1; then
+              echo "$name@${{ needs.version.outputs.version }} is already published"
+              continue
+            fi
+            npm publish "$d" --access public --provenance --tag "$TAG"
+          done

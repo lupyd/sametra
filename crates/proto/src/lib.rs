@@ -9,6 +9,7 @@
 pub mod b64;
 pub mod event;
 pub mod pb;
+pub mod uuid_json;
 
 pub use quick_protobuf;
 
@@ -35,7 +36,6 @@ macro_rules! tools {
             set_profile: Profile => Ack, true;
             pin: IdRequest => Ack, true;
             unpin: IdRequest => Ack, true;
-            delete: IdRequest => Ack, true;
             fetch: FetchRequest => Items, true;
             peers: Empty => PeersResponse, false;
             memory_get: MemoryGetRequest => MemoryResponse, true;

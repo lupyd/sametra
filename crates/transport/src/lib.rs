@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 pub use tokio_tungstenite::WebSocketStream;
-pub use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+pub use tokio_tungstenite::tungstenite::{self, Message};
 
 /// Per-connection limits for every WebSocket (inbound and outbound).
 pub const MAX_MESSAGE: usize = 256 * 1024;
@@ -43,9 +43,19 @@ pub fn parse_url(url: &str) -> Result<Target, String> {
         Some("wss") => true,
         _ => return Err(format!("bad address {url}: use ws:// or wss://")),
     };
-    let host = uri.host().filter(|h| !h.is_empty()).ok_or_else(|| format!("bad address {url}: no host"))?;
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
-    Ok(Target { secure, host, port: uri.port_u16().unwrap_or(if secure { 443 } else { 80 }) })
+    let host = uri
+        .host()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| format!("bad address {url}: no host"))?;
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    Ok(Target {
+        secure,
+        host,
+        port: uri.port_u16().unwrap_or(if secure { 443 } else { 80 }),
+    })
 }
 
 /// Opens outbound WebSocket connections; holds the TLS client configuration.
@@ -60,7 +70,9 @@ impl Dialer {
     /// bundled Mozilla roots (private networks, self-signed nodes).
     pub fn new(extra_ca: &[PathBuf]) -> Result<Dialer, String> {
         #[cfg(feature = "tls")]
-        return Ok(Dialer { tls: tls::client_config(extra_ca)? });
+        return Ok(Dialer {
+            tls: tls::client_config(extra_ca)?,
+        });
         #[cfg(not(feature = "tls"))]
         {
             if !extra_ca.is_empty() {
@@ -72,10 +84,18 @@ impl Dialer {
 
     pub async fn connect(&self, url: &str) -> Result<WebSocketStream<BoxIo>, String> {
         let t = parse_url(url)?;
-        let tcp = TcpStream::connect((t.host.as_str(), t.port)).await.map_err(|e| format!("{url}: {e}"))?;
+        let tcp = TcpStream::connect((t.host.as_str(), t.port))
+            .await
+            .map_err(|e| format!("{url}: {e}"))?;
         let _ = tcp.set_nodelay(true);
-        let io: BoxIo = if t.secure { self.secure(&t.host, tcp).await? } else { Box::new(tcp) };
-        let (ws, _) = tokio_tungstenite::client_async_with_config(url, io, Some(ws_config())).await.map_err(|e| format!("{url}: {e}"))?;
+        let io: BoxIo = if t.secure {
+            self.secure(&t.host, tcp).await?
+        } else {
+            Box::new(tcp)
+        };
+        let (ws, _) = tokio_tungstenite::client_async_with_config(url, io, Some(ws_config()))
+            .await
+            .map_err(|e| format!("{url}: {e}"))?;
         Ok(ws)
     }
 
@@ -91,7 +111,10 @@ impl Dialer {
 
 /// Finish a server-side WebSocket whose HTTP upgrade was already answered;
 /// `part` holds any bytes read past the request head.
-pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(stream: S, part: Vec<u8>) -> WebSocketStream<S> {
+pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    part: Vec<u8>,
+) -> WebSocketStream<S> {
     WebSocketStream::from_partially_read(stream, part, Role::Server, Some(ws_config())).await
 }
 
@@ -109,10 +132,38 @@ mod tests {
     #[test]
     fn urls() {
         let t = |s: &str| parse_url(s).unwrap();
-        assert_eq!(t("ws://a.example:42424"), Target { secure: false, host: "a.example".into(), port: 42424 });
-        assert_eq!(t("wss://relay.example"), Target { secure: true, host: "relay.example".into(), port: 443 });
-        assert_eq!(t("ws://host/path?x"), Target { secure: false, host: "host".into(), port: 80 });
-        assert_eq!(t("wss://[::1]:9"), Target { secure: true, host: "::1".into(), port: 9 });
+        assert_eq!(
+            t("ws://a.example:42424"),
+            Target {
+                secure: false,
+                host: "a.example".into(),
+                port: 42424
+            }
+        );
+        assert_eq!(
+            t("wss://relay.example"),
+            Target {
+                secure: true,
+                host: "relay.example".into(),
+                port: 443
+            }
+        );
+        assert_eq!(
+            t("ws://host/path?x"),
+            Target {
+                secure: false,
+                host: "host".into(),
+                port: 80
+            }
+        );
+        assert_eq!(
+            t("wss://[::1]:9"),
+            Target {
+                secure: true,
+                host: "::1".into(),
+                port: 9
+            }
+        );
         for bad in ["http://x", "x:1", "ws://", "", "wss:///p"] {
             assert!(parse_url(bad).is_err(), "{bad}");
         }

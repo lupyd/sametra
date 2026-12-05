@@ -1,9 +1,13 @@
 ---
+// In the node's build, the app (client-side routing for every non-static path).
+// In the website build (SAMETRA_SITE=1), the landing page: no node behind it.
 import App from '../components/App.jsx';
+import Landing from '../components/Landing.astro';
 import { THEME_BOOT } from '../lib/theme.js';
+import { SITE } from '../lib/site.js';
 import '../styles/global.css';
 ---
-<!doctype html>
+{SITE ? <Landing /> : (
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -17,3 +21,4 @@ import '../styles/global.css';
     <App client:only="preact" />
   </body>
 </html>
+)}

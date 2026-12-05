@@ -1,22 +1,43 @@
 [package]
-name = "sametra-node"
+name = "sametra"
 description = "Sametra node: relay, gossip, store, reputation, protobuf API and the embedded web app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 build = "build.rs"
 default-run = "sametra"
+# what goes into the published crate: the web app is copied to web-dist/ first
+# (scripts/package.sh), since the crate cannot reach ../../web
+include = ["src/**", "build.rs", "web-dist/**"]
+
+[lib]
+name = "sametra_node"
+
+# `cargo binstall sametra` downloads the release build instead of compiling
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/sametra-{ target }.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
 
 [features]
 default = ["tls", "mcp-http", "ipfs", "embed"]
 tls = ["sametra-transport/tls", "sametra-mcp/tls"]
 # `sametra mcp --http`: MCP over Streamable HTTP for harnesses that connect by URL
 mcp-http = ["sametra-mcp/http"]
-# files on IPFS through a Kubo daemon (its RPC API): /ipfs/CID, uploads, peering
-ipfs = ["dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+# files on IPFS, by proxy: uploads to IPFS RPC endpoints (a Kubo or a pinning
+# service), /ipfs/ read through IPFS HTTP gateways, an optional file cache
+ipfs = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:hyper-rustls", "dep:rustls"]
 # contextual standing from text embeddings, through an OpenAI-compatible /v1/embeddings service
 embed = ["dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 
 [dependencies]
+parking_lot = "0.12.5"
 sametra-proto.workspace = true
 sametra-transport.workspace = true
 sametra-mcp.workspace = true
@@ -32,17 +53,28 @@ sha2.workspace = true
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"], optional = true }
 http-body-util = { version = "0.1.5", optional = true }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"], optional = true }
+rustls = { workspace = true, optional = true }
 prost = "0.14"
 negentropy = "0.5.3"
-tantivy = { version = "0.27.0", default-features = false, features = ["stopwords", "stemmer", "lz4-compression"] }
-libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "dns", "kad", "gossipsub", "identify", "ping", "request-response", "macros", "secp256k1"] }
+tantivy = { version = "0.27.0", default-features = false, features = ["stopwords", "stemmer", "lz4-compression", "mmap"] }
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "dns", "kad", "gossipsub", "identify", "ping", "request-response", "macros", "secp256k1", "relay", "dcutr", "noise", "yamux"] }
 protox = "0.10"
 prost-reflect = { version = "0.16", features = ["serde"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+sieve-cache = { version = "1.2.0", default-features = false, features = ["weighted"] }
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 quick-protobuf.workspace = true
 rcgen = "0.14"
 
 [[bin]]
 name = "sametra"
 path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[build-dependencies]
+sha2.workspace = true

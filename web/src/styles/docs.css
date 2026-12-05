@@ -1,6 +1,4 @@
 /* Documentation pages (static, no JS). Builds on global.css tokens. */
-.docs header .here{color:var(--mute);font-weight:600}
-.docs header .open{margin-left:auto;font-size:13px;padding:5px 12px}
 .dwrap{display:grid;grid-template-columns:220px minmax(0,1fr);gap:40px;max-width:1120px;margin:0 auto;padding:28px 20px 60px}
 .dnav{position:sticky;top:76px;align-self:start;display:flex;flex-direction:column}
 .dnav h3{font-size:13px;font-weight:600;color:var(--mute);margin:20px 10px 6px}

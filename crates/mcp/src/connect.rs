@@ -51,17 +51,32 @@ pub fn plan(harness: &str, target: &Target) -> Result<Vec<String>, String> {
 
 /// Run the harness's own registration command.
 pub fn register(argv: &[String]) -> Result<(), String> {
-    let status = Command::new(&argv[0])
-        .args(&argv[1..])
+    let Some((cmd, args)) = argv.split_first() else {
+        return Err("no registration command".into());
+    };
+    let status = Command::new(cmd)
+        .args(args)
         .status()
-        .map_err(|e| format!("could not run {}: {e} (is it installed and on PATH?)", argv[0]))?;
-    if status.success() { Ok(()) } else { Err(format!("{} exited with {status}", argv[0])) }
+        .map_err(|e| format!("could not run {}: {e} (is it installed and on PATH?)", cmd))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} exited with {status}", cmd))
+    }
 }
 
 /// Quote an argv for display.
 pub fn shell_line(argv: &[String]) -> String {
     argv.iter()
-        .map(|a| if a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@".contains(c)) { a.clone() } else { format!("'{}'", a.replace('\'', "'\\''")) })
+        .map(|a| {
+            if a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./:=@".contains(c))
+            {
+                a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', "'\\''"))
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -144,15 +159,38 @@ mod tests {
     fn plans_use_each_harness_cli() {
         let cmd = s(&["/usr/bin/sametra", "mcp", "--api", "http://127.0.0.1:42424"]);
         let line = |h: &str| shell_line(&plan(h, &Target::Stdio(&cmd)).unwrap());
-        assert_eq!(line("claude"), "claude mcp add --scope user sametra -- /usr/bin/sametra mcp --api http://127.0.0.1:42424");
-        assert_eq!(line("codex"), "codex mcp add sametra -- /usr/bin/sametra mcp --api http://127.0.0.1:42424");
-        assert_eq!(line("agy"), "agy mcp add sametra -- /usr/bin/sametra mcp --api http://127.0.0.1:42424");
+        assert_eq!(
+            line("claude"),
+            "claude mcp add --scope user sametra -- /usr/bin/sametra mcp --api http://127.0.0.1:42424"
+        );
+        assert_eq!(
+            line("codex"),
+            "codex mcp add sametra -- /usr/bin/sametra mcp --api http://127.0.0.1:42424"
+        );
+        assert_eq!(
+            line("agy"),
+            "agy mcp add sametra -- /usr/bin/sametra mcp --api http://127.0.0.1:42424"
+        );
         assert!(line("gemini").starts_with("gemini mcp add --scope user sametra /usr/bin/sametra"));
         let url = "http://127.0.0.1:7448/mcp";
-        assert_eq!(shell_line(&plan("opencode", &Target::Http(url)).unwrap()), "opencode mcp add sametra --url http://127.0.0.1:7448/mcp");
-        assert_eq!(shell_line(&plan("claude", &Target::Http(url)).unwrap()), "claude mcp add --scope user --transport http sametra http://127.0.0.1:7448/mcp");
-        assert!(plan("opencode", &Target::Stdio(&cmd)).unwrap_err().contains("--http"));
-        assert!(plan("emacs", &Target::Stdio(&cmd)).unwrap_err().contains("unknown harness"));
+        assert_eq!(
+            shell_line(&plan("opencode", &Target::Http(url)).unwrap()),
+            "opencode mcp add sametra --url http://127.0.0.1:7448/mcp"
+        );
+        assert_eq!(
+            shell_line(&plan("claude", &Target::Http(url)).unwrap()),
+            "claude mcp add --scope user --transport http sametra http://127.0.0.1:7448/mcp"
+        );
+        assert!(
+            plan("opencode", &Target::Stdio(&cmd))
+                .unwrap_err()
+                .contains("--http")
+        );
+        assert!(
+            plan("emacs", &Target::Stdio(&cmd))
+                .unwrap_err()
+                .contains("unknown harness")
+        );
         assert_eq!(shell_line(&s(&["a b", "it's"])), "'a b' 'it'\\''s'");
     }
 

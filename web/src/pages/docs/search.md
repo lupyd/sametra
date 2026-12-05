@@ -136,7 +136,6 @@ On a node that does not relay everything, a reply written outside what the node 
 | tags (`p` person, `l` label, `t` topic word) | each node's event store | mentions, routing what peers send |
 | views, fetches, search hits | each node, saved with its state | popularity: what to keep longer |
 | file metadata (names, captions; NIP-94) | each node, in the same word index | `files`: who added what |
-| files (CIDs) | the IPFS DHT, through each node's Kubo daemon | finding who holds a file ([Files](/docs/files)) |
 
 There is no global index, and no node sees everything. A search is as good as how far it reaches; a mention reaches everyone because every node relays it.
 

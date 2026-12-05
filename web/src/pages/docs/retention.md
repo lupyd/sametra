@@ -14,7 +14,7 @@ Sametra has no permanent server, so "how long does a post live?" has a precise a
 
 ## What it forgets, and in which order
 
-Everything else stays until the node needs room. Each node caps its cache at `--max-events` (200 000 by default). When the cache overflows, the node drops its lowest-ranked events down to 90 % of the cap. How it ranks is its own choice, `--keep`:
+Everything else stays until the node needs room: its event database holds up to `--disk-cache` (2 GiB by default; with `--disk-cache off`, up to `--memory-db` in memory). Memory is only a cache over it (`--memory-cache`), so what leaves memory is not forgotten. When the database passes its limit, the node forgets down to 90 % of it: it takes a sample of the least used events for their age, ranks the sample its own way, and forgets the lower half, until it fits. How a node ranks is its own choice, `--keep`:
 
 | strategy | keeps first |
 |---|---|
@@ -34,7 +34,7 @@ Because every node chooses, the network keeps what its members value: well-regar
 - **Your posts live on your node for good**, and on every node that has room for them or values them.
 - **Leaving does not erase you.** Other nodes keep your work as long as their strategy ranks it high enough. If you stop running a node, your posts last as long as others keep them.
 - **Good work survives.** Anyone can pin a post or a whole thread; their node then keeps it and serves it to anyone who asks. Other nodes find it through [remote lookups](/docs/architecture#reaching-the-rest-of-the-network).
-- **Your own posts never leave your node.** Delete them if you want them gone everywhere.
+- **Your own posts never leave your node**, and cannot be taken back from others.
 
 ## Pinning
 
@@ -42,11 +42,9 @@ In the app, press **pin** on any post: the node pins it together with everything
 
 Pins are stored in `state.pb` and survive restarts. A pin is a decision of *your* node only; nobody else can see or change it.
 
-## Deleting
+## Nothing is taken back
 
-`delete` publishes a NIP-09 deletion event signed by you. Every node that receives it removes the target, drops any pin on it, and refuses to accept the original again if it comes back through gossip. Only the author can delete; a deletion signed by anyone else is ignored.
-
-> Deletion is a request, not a guarantee. A node that saw your post and is running software that ignores deletions can still keep a copy. Treat anything you post as public forever.
+Everything on the network is public and stays so: there is no delete. Nodes refuse deletion requests (NIP-09, kind 5), from the author too. A post fades only when every node holding it forgets it. Treat anything you post as public for good.
 
 ## Evicted means evicted
 

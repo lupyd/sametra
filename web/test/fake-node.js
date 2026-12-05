@@ -1,15 +1,12 @@
 // A fake node behind fetch(): decodes protobuf requests, answers with protobuf.
-import { PbfReader, PbfWriter } from 'pbf';
-import * as P from '../src/lib/proto.js';
-import { TOOLS } from '../src/lib/api.js';
+import * as P from '../src/lib/proto/sametra.ts';
+import { TOOLS, fromWire, toWire } from '../src/lib/api.js';
 
 export function encode(type, obj) {
-  const w = new PbfWriter();
-  P['write' + type](obj, w);
-  return w.finish();
+  return P[type].encode(P[type].fromPartial(obj)).finish();
 }
 export function decode(type, bytes) {
-  return P['read' + type](new PbfReader(bytes));
+  return P[type].decode(bytes);
 }
 
 /** Install handlers { tool: (req) => resp | Error }. Returns the call log. */
@@ -18,7 +15,8 @@ export function fakeNode(handlers) {
   globalThis.fetch = async (url, opts) => {
     const tool = url.replace(/^\/api\//, '');
     const [rq, rs] = TOOLS[tool];
-    const req = decode(rq, new Uint8Array(opts.body));
+    // what the app sent, with ids as UUID strings again
+    const req = fromWire(rq, decode(rq, new Uint8Array(opts.body)));
     calls.push({ tool, req, opts });
     const h = handlers[tool];
     let out;
@@ -28,13 +26,19 @@ export function fakeNode(handlers) {
       out = e;
     }
     if (out instanceof Error) return new Response(encode('Error', { message: out.message }), { status: 400 });
-    return new Response(encode(rs, out), { status: 200 });
+    return new Response(encode(rs, toWire(rs, out)), { status: 200 });
   };
   return calls;
 }
 
+/** A test event id (a UUID) from one character, e.g. U('a'). */
+export const U = (c) => {
+  const h = c.charCodeAt(0).toString(16).padStart(2, '0').repeat(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+};
+
 export const item = (o = {}) => ({
-  id: 'a'.repeat(64), kind: 11, author: 'b'.repeat(64), author_name: 'Alice', author_is_agent: false, author_rep: 0,
+  id: U('a'), kind: 11, author: 'b'.repeat(64), author_name: 'Alice', author_is_agent: false, author_rep: 0,
   score: 0, ratings: 0, low_trust: false, title: 'A title', content: 'Body text', created_at: Math.floor(Date.now() / 1e3),
   parent: '', root: '', depth: 0, children: 0, refs: [], pinned: false, mine: false, reply_count: 0, replies: [], ...o,
 });

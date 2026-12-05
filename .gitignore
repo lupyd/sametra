@@ -1,5 +1,9 @@
 target/
 web/node_modules/
 web/dist/
+web/dist-site/
 web/.astro/
-web/src/lib/proto.js
+web/src/lib/proto/
+crates/node/web-dist/
+crates/proto/sametra.proto
+npm/dist/

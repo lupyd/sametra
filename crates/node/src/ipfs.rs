@@ -1,75 +1,83 @@
-//! Files on IPFS, through a Kubo daemon (the reference IPFS implementation, in Go).
+//! Files on IPFS, through IPFS itself. The node runs no IPFS of its own: it is a
+//! proxy, so web apps can reach IPFS through any Sametra node they talk to (or
+//! through any other IPFS gateway; the files are the same).
 //!
-//! IPFS runs as its own server next to the node: `ipfs daemon` on the same
-//! machine, or the `kubo` service in `docker-compose.yml`. The node talks to it
-//! over Kubo's RPC API (`--ipfs-api`, default `http://127.0.0.1:5001`) and adds
-//! what makes files part of Sametra:
-//!
-//! - every file added through the node is announced as a NIP-94 file metadata
-//!   event (kind 1063) signed with the node's identity, so files belong to
-//!   people the way posts do, and anyone can list them;
-//! - nodes announce their Kubo peer in heartbeats (`["ipfs", peer id, addr…]`)
-//!   and connect their Kubos to each other, so files move directly;
-//! - files that posts link to (`ipfs://CID`) are fetched into the local Kubo,
-//!   which then serves them to the network;
-//! - `/ipfs/CID` on the node's HTTP port serves files to browsers (sandboxed) and
-//!   raw blocks to IPFS clients (`?format=raw`).
-//!
-//! If no daemon answers, the node runs without files and keeps checking.
+//! - **Adding** a file uploads it at once to IPFS RPC endpoints the operator
+//!   names (`--ipfs-upload`: their own Kubo, or a pinning service with Kubo's
+//!   API). The CID is the one IPFS answers with; nothing is computed here.
+//! - **Reading** `/ipfs/CID[/path]` (and `ipfs_get`) asks IPFS HTTP gateways
+//!   (`--ipfs-gateway`) and streams their answer back. `?format=raw` and
+//!   `?format=car` pass through too, for clients that check blocks themselves.
+//! - **Caching** is optional (`--file-cache SIZE`): recently read and added
+//!   files, evicted with SIEVE, to spare the gateways.
+//! - **Pinning** asks the upload endpoints to pin or unpin (`/api/v0/pin/*`).
 
-use http_body_util::{BodyExt, BodyStream, Full};
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
+use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
-use crate::files::parse_path;
-use std::collections::HashSet;
-use std::sync::Mutex;
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
+
+/// How an error starts when every gateway said the file does not exist.
+pub const NOT_FOUND: &str = "not found on IPFS";
+
+/// Public IPFS HTTP gateways (path gateways; redirects to subdomains are followed).
+pub const DEFAULT_GATEWAYS: &[&str] = &["https://ipfs.io", "https://dweb.link"];
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Kubo's RPC API, `http://host:port`.
-    pub api: String,
-    /// `Authorization` header for a Kubo whose RPC requires it (API.Authorizations).
-    pub auth: Option<String>,
-    /// Fetch at most this many bytes when keeping a file a post links to.
+    /// IPFS RPC endpoints to upload files to (`http(s)://host:port`, Kubo's API).
+    pub uploads: Vec<String>,
+    /// `Authorization` header for them (e.g. a pinning service's `Bearer` token).
+    pub upload_auth: Option<String>,
+    /// IPFS HTTP gateways to read files from.
+    pub gateways: Vec<String>,
+    /// The optional file cache's size limit in bytes; 0: no cache.
+    pub cache: u64,
+    /// The largest file the node proxies.
     pub max_file: u64,
-    /// Fetch from the network for anyone asking /ipfs/ over HTTP, not only the
-    /// node's operator (others get what the local Kubo already has).
-    pub open_gateway: bool,
-    /// Announce only public addresses (the node has a public address).
-    pub public: bool,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { api: "http://127.0.0.1:5001".into(), auth: None, max_file: 32 << 20, open_gateway: false, public: false }
+        Config {
+            uploads: vec![],
+            upload_auth: None,
+            gateways: DEFAULT_GATEWAYS.iter().map(|s| s.to_string()).collect(),
+            cache: 0,
+            max_file: 64 << 20,
+        }
     }
 }
 
-/// What the daemon says about itself.
-#[derive(Debug, Clone, Default)]
-pub struct Identity {
-    pub peer_id: String,
-    pub addrs: Vec<String>,
-    pub agent: String,
-}
+type Http = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
 pub struct Ipfs {
-    http: Client<HttpConnector, Full<Bytes>>,
+    http: Http,
     pub cfg: Config,
-    /// the daemon's identity, while it answers
-    pub identity: Mutex<Option<Identity>>,
-    /// Kubo peers learned from Sametra heartbeats
-    known: Mutex<HashSet<String>>,
-    /// files being fetched for the cache
-    fetching: Mutex<HashSet<String>>,
-    fetch_slots: tokio::sync::Semaphore,
+    pub cache: Option<Cache>,
+    /// the last upload failure, for `info`
+    pub upload_error: Mutex<Option<String>>,
 }
 
-/// Percent-encode a query value.
-fn enc(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+/// A file being read: from the cache, or streaming from a gateway.
+pub enum Body {
+    Cached(Vec<u8>),
+    Remote(Incoming),
+}
+
+pub struct Found {
+    /// the normalized path, `/ipfs/CID[/path]`
+    pub path: String,
+    pub body: Body,
+    /// the gateway's Content-Type (for raw blocks and CARs; files are typed here)
+    pub content_type: Option<String>,
+    pub len: Option<u64>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -77,214 +85,327 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 impl Ipfs {
-    pub fn new(cfg: Config) -> Result<Ipfs, String> {
-        if !cfg.api.starts_with("http://") {
-            return Err(format!("--ipfs-api must be http://host:port (got '{}'); put a TLS proxy in front of a remote Kubo", cfg.api));
-        }
-        let http = Client::builder(TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(30)).build_http();
-        Ok(Ipfs { http, cfg, identity: Mutex::default(), known: Mutex::default(), fetching: Mutex::default(), fetch_slots: tokio::sync::Semaphore::new(4) })
-    }
-
-    /// POST `/api/v0/{cmd}?{query}` to Kubo; the response if it succeeded.
-    async fn rpc(&self, cmd: &str, query: &[(&str, &str)], body: Option<(String, Vec<u8>)>, timeout: Duration) -> Result<hyper::Response<Incoming>, String> {
-        let q: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
-        let url = format!("{}/api/v0/{cmd}{}{}", self.cfg.api.trim_end_matches('/'), if q.is_empty() { "" } else { "?" }, q.join("&"));
-        let mut req = hyper::Request::post(&url);
-        if let Some(a) = &self.cfg.auth {
-            req = req.header("Authorization", a);
-        }
-        let (ct, bytes) = body.unwrap_or_default();
-        if !ct.is_empty() {
-            req = req.header("Content-Type", ct);
-        }
-        let req = req.body(Full::new(Bytes::from(bytes))).map_err(err)?;
-        let resp = tokio::time::timeout(timeout, self.http.request(req))
-            .await
-            .map_err(|_| format!("IPFS daemon at {} did not answer {cmd} in time", self.cfg.api))?
-            .map_err(|e| format!("no IPFS daemon at {} ({e}); start Kubo with `ipfs daemon`", self.cfg.api))?;
-        if resp.status().is_success() {
-            return Ok(resp);
-        }
-        let status = resp.status();
-        let body = resp.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
-        let msg = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["Message"].as_str().map(String::from)).unwrap_or_else(|| String::from_utf8_lossy(&body).trim().to_string());
-        Err(if msg.is_empty() { format!("IPFS {cmd}: HTTP {status}") } else { msg })
-    }
-
-    async fn json(&self, cmd: &str, query: &[(&str, &str)], timeout: Duration) -> Result<serde_json::Value, String> {
-        let resp = self.rpc(cmd, query, None, timeout).await?;
-        let body = tokio::time::timeout(timeout, resp.into_body().collect()).await.map_err(|_| format!("IPFS {cmd} timed out"))?.map_err(err)?.to_bytes();
-        serde_json::from_slice(&body).map_err(|e| format!("IPFS {cmd}: unexpected reply ({e})"))
-    }
-
-    /// Ask the daemon who it is; remembers the answer (None while it is down).
-    pub async fn refresh(&self) -> Option<Identity> {
-        let id = match self.json("id", &[], Duration::from_secs(5)).await {
-            Ok(v) => {
-                let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-                let mut addrs: Vec<String> = v["Addresses"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).map(String::from).collect();
-                if self.cfg.public {
-                    addrs.retain(|a| !(a.contains("/127.0.0.1/") || a.contains("/::1/") || a.contains("/10.") || a.contains("/192.168.") || a.contains("/172.")));
-                }
-                Some(Identity { peer_id: s("ID"), addrs, agent: s("AgentVersion") })
+    /// `dir`: where the optional file cache lives (`file-cache.db`); None keeps
+    /// it in memory.
+    pub fn new(cfg: Config, dir: Option<&Path>) -> Result<Ipfs, String> {
+        for u in cfg.uploads.iter().chain(&cfg.gateways) {
+            if !(u.starts_with("http://") || u.starts_with("https://")) {
+                return Err(format!(
+                    "'{u}': an IPFS endpoint is an http:// or https:// URL"
+                ));
             }
-            Err(e) => {
-                tracing::debug!(error = %e, "IPFS daemon not answering");
-                None
+        }
+        let cache = match (cfg.cache, dir) {
+            (0, _) => None,
+            (limit, Some(d)) => {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                Some(Cache::open(Some(&d.join("file-cache.db")), limit)?)
             }
+            (limit, None) => Some(Cache::open(None, limit)?),
         };
-        let was = std::mem::replace(&mut *self.identity.lock().unwrap(), id.clone());
-        match (&was, &id) {
-            (None, Some(i)) => tracing::info!(peer_id = %i.peer_id, agent = %i.agent, api = %self.cfg.api, "IPFS daemon connected"),
-            (Some(_), None) => tracing::warn!(api = %self.cfg.api, "IPFS daemon stopped answering; files are unavailable until it is back"),
-            _ => {}
+        let tls = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_provider_and_webpki_roots(Arc::new(rustls::crypto::ring::default_provider()))
+            .map_err(err)?
+            .https_or_http()
+            .enable_http1()
+            .build();
+        let http = Client::builder(TokioExecutor::new())
+            .pool_idle_timeout(Duration::from_secs(30))
+            .build(tls);
+        Ok(Ipfs {
+            http,
+            cfg,
+            cache,
+            upload_error: Mutex::default(),
+        })
+    }
+
+    // ---- adding ------------------------------------------------------------------
+
+    /// Upload a file to every upload endpoint; its CID, as IPFS made it.
+    pub async fn add(&self, data: Vec<u8>, pin: bool) -> Result<String, String> {
+        if self.cfg.uploads.is_empty() {
+            return Err(
+                "no IPFS to upload to: start the node with --ipfs-upload URL \
+                        (a Kubo RPC API, or a pinning service with that API)"
+                    .into(),
+            );
         }
-        id
-    }
-
-    /// Our heartbeat tag: `["ipfs", peer id, addr…]`, while the daemon is up.
-    pub fn heartbeat_tag(&self) -> Option<Vec<String>> {
-        let id = self.identity.lock().unwrap().clone()?;
-        let mut tag = vec!["ipfs".to_string(), id.peer_id];
-        tag.extend(id.addrs.into_iter().take(6));
-        Some(tag)
-    }
-
-    pub fn peer_id(&self) -> Option<String> {
-        self.identity.lock().unwrap().as_ref().map(|i| i.peer_id.clone())
-    }
-
-    pub async fn connected(&self) -> usize {
-        self.json("swarm/peers", &[], Duration::from_secs(5)).await.ok().and_then(|v| v["Peers"].as_array().map(|p| p.len())).unwrap_or(0)
-    }
-
-    /// Connect our daemon to a Sametra node's, from its heartbeat tag.
-    pub async fn learn(&self, tag: &[String]) {
-        let Some(peer) = tag.get(1).filter(|p| p.len() > 20 && p.chars().all(|c| c.is_ascii_alphanumeric())) else { return };
-        if self.peer_id().as_deref() == Some(peer.as_str()) {
-            return;
-        }
-        {
-            let mut k = self.known.lock().unwrap();
-            if k.len() > 5000 || !k.insert(peer.clone()) {
-                return;
-            }
-        }
-        for a in tag[2..].iter().take(6).filter(|a| a.starts_with('/')) {
-            let addr = if a.contains("/p2p/") { a.clone() } else { format!("{a}/p2p/{peer}") };
-            match self.json("swarm/connect", &[("arg", &addr)], Duration::from_secs(15)).await {
-                Ok(_) => {
-                    tracing::debug!(%peer, %addr, "connected to a Sametra node's IPFS daemon");
-                    return;
+        let data = Bytes::from(data);
+        let mut cid: Option<String> = None;
+        let mut errors = vec![];
+        for api in &self.cfg.uploads {
+            match self.rpc_add(api, &data, pin).await {
+                Ok(got) => {
+                    tracing::info!(cid = %got, to = %api, bytes = data.len(), "uploaded to IPFS");
+                    match &cid {
+                        Some(c) if *c != got => tracing::warn!(
+                            first = %c, other = %got, at = %api,
+                            "upload endpoints made different CIDs of the same file"
+                        ),
+                        Some(_) => {}
+                        None => cid = Some(got),
+                    }
                 }
-                Err(e) => tracing::debug!(%peer, %addr, error = %e, "IPFS swarm connect failed"),
+                Err(e) => errors.push(format!("{api}: {e}")),
             }
         }
-        // try again on a later heartbeat
-        self.known.lock().unwrap().remove(peer);
+        *self.upload_error.lock() = (!errors.is_empty()).then(|| errors.join("; "));
+        let cid = cid.ok_or_else(|| format!("upload to IPFS failed: {}", errors.join("; ")))?;
+        if let Some(c) = &self.cache {
+            c.put(&format!("/ipfs/{cid}"), &data);
+        }
+        Ok(cid)
     }
 
-    /// Add bytes as a file (CIDv1, raw leaves); its CID.
-    pub async fn add(&self, data: Vec<u8>, name: &str, pin: bool) -> Result<String, String> {
+    /// `POST /api/v0/add` (Kubo's RPC API, also offered by pinning services).
+    async fn rpc_add(&self, api: &str, data: &[u8], pin: bool) -> Result<String, String> {
         let boundary = format!("sametra{:016x}", rand_u64());
-        let fname: String = name.chars().filter(|c| !matches!(c, '"' | '\r' | '\n' | '/' | '\\')).collect();
-        let fname = if fname.is_empty() { "file".to_string() } else { fname };
-        let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
-        body.extend_from_slice(&data);
+        let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+        body.extend_from_slice(data);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let ct = format!("multipart/form-data; boundary={boundary}");
-        let resp = self.rpc("add", &[("cid-version", "1"), ("pin", if pin { "true" } else { "false" }), ("quieter", "true")], Some((ct, body)), Duration::from_secs(120)).await?;
-        let out = resp.into_body().collect().await.map_err(err)?.to_bytes();
+        let out = self
+            .rpc(
+                api,
+                &format!("add?cid-version=1&pin={pin}&quieter=true"),
+                Some((format!("multipart/form-data; boundary={boundary}"), body)),
+            )
+            .await?;
         // newline-delimited JSON; the last object with a Hash is the file
         String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .filter_map(|v| v["Hash"].as_str().map(String::from))
             .next_back()
-            .ok_or_else(|| "IPFS add: no CID in the reply".to_string())
+            .ok_or_else(|| "no CID in the reply".to_string())
     }
 
-    /// A file's bytes, at most `max` of them (true if cut short). `local`: only
-    /// what the daemon already has, never the network.
-    pub async fn cat(&self, path: &str, max: usize, local: bool, timeout: Duration) -> Result<(Vec<u8>, bool), String> {
-        let (_, p) = parse_path(path)?;
-        let mut s = Box::pin(self.cat_stream(&p, local, timeout).await?);
-        let mut out = vec![];
-        let read = async {
-            while let Some(chunk) = futures_util::StreamExt::next(&mut s).await {
-                let chunk = chunk?;
-                if out.len() + chunk.len() > max {
-                    out.extend_from_slice(&chunk[..max - out.len()]);
-                    return Ok(true);
-                }
-                out.extend_from_slice(&chunk);
+    /// `POST {api}/api/v0/{call}`; the reply's body.
+    async fn rpc(
+        &self,
+        api: &str,
+        call: &str,
+        body: Option<(String, Vec<u8>)>,
+    ) -> Result<Bytes, String> {
+        let url = format!("{}/api/v0/{call}", api.trim_end_matches('/'));
+        let mut req = hyper::Request::post(&url);
+        if let Some(a) = &self.cfg.upload_auth {
+            req = req.header("Authorization", a);
+        }
+        let req = match body {
+            Some((ct, b)) => req
+                .header("Content-Type", ct)
+                .body(Full::new(Bytes::from(b))),
+            None => req.body(Full::new(Bytes::new())),
+        }
+        .map_err(err)?;
+        let resp = tokio::time::timeout(Duration::from_secs(300), self.http.request(req))
+            .await
+            .map_err(|_| "no answer in time".to_string())?
+            .map_err(err)?;
+        let status = resp.status();
+        let out = resp.into_body().collect().await.map_err(err)?.to_bytes();
+        if !status.is_success() {
+            let msg = serde_json::from_slice::<serde_json::Value>(&out)
+                .ok()
+                .and_then(|v| v["Message"].as_str().map(String::from))
+                .unwrap_or_else(|| {
+                    String::from_utf8_lossy(&out)
+                        .trim()
+                        .chars()
+                        .take(200)
+                        .collect()
+                });
+            return Err(format!("HTTP {status}: {msg}"));
+        }
+        Ok(out)
+    }
+
+    /// Ask the upload endpoints to pin (or unpin) a file; its CID.
+    pub async fn pin(&self, path: &str, on: bool) -> Result<String, String> {
+        let (cid, full) = crate::files::parse_path(path)?;
+        if self.cfg.uploads.is_empty() {
+            return Err("no IPFS to pin on: start the node with --ipfs-upload URL".into());
+        }
+        let call = if on { "pin/add" } else { "pin/rm" };
+        let mut errors = vec![];
+        for api in &self.cfg.uploads {
+            match self
+                .rpc(api, &format!("{call}?arg={}", enc_path(&full)), None)
+                .await
+            {
+                Ok(_) => return Ok(cid),
+                Err(e) => errors.push(format!("{api}: {e}")),
             }
-            Ok::<_, String>(false)
+        }
+        Err(errors.join("; "))
+    }
+
+    // ---- reading -------------------------------------------------------------------
+
+    /// Open `path` (a CID, `ipfs://…` or `/ipfs/…`): from the cache, else (unless
+    /// `local`) from the first gateway that has it. `format`: `raw` or `car` to
+    /// pass a gateway's verifiable answer through (never cached).
+    pub async fn open(
+        &self,
+        path: &str,
+        local: bool,
+        format: Option<&str>,
+    ) -> Result<Found, String> {
+        let (_, full) = crate::files::parse_path(path)?;
+        if format.is_none()
+            && let Some(data) = self.cache.as_ref().and_then(|c| c.get(&full))
+        {
+            return Ok(Found {
+                path: full,
+                len: Some(data.len() as u64),
+                body: Body::Cached(data),
+                content_type: None,
+            });
+        }
+        if local {
+            return Err("not in this node's cache".into());
+        }
+        let mut errors = vec![];
+        let mut missing = 0;
+        for gw in &self.cfg.gateways {
+            match self.ask_gateway(gw, &full, format).await {
+                Ok(f) => return Ok(f),
+                Err(e) => {
+                    missing += usize::from(e.starts_with("HTTP 404"));
+                    errors.push(format!("{gw}: {e}"));
+                }
+            }
+        }
+        Err(if errors.is_empty() {
+            "no IPFS gateway to read from (--ipfs-gateway)".into()
+        } else if missing == errors.len() {
+            format!("{NOT_FOUND}: {}", errors.join("; "))
+        } else {
+            format!("IPFS gateways did not answer: {}", errors.join("; "))
+        })
+    }
+
+    async fn ask_gateway(
+        &self,
+        gw: &str,
+        full: &str,
+        format: Option<&str>,
+    ) -> Result<Found, String> {
+        let q = format.map(|f| format!("?format={f}")).unwrap_or_default();
+        let mut url = format!("{}{}{q}", gw.trim_end_matches('/'), enc_path(full));
+        // gateways may redirect (to a subdomain gateway, say): follow a few hops
+        let mut hops = 0;
+        let resp = loop {
+            let req = hyper::Request::get(&url)
+                .body(Full::new(Bytes::new()))
+                .map_err(err)?;
+            let resp = tokio::time::timeout(Duration::from_secs(60), self.http.request(req))
+                .await
+                .map_err(|_| "no answer in time".to_string())?
+                .map_err(err)?;
+            let location = resp
+                .headers()
+                .get(hyper::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .map(String::from);
+            match location {
+                Some(to) if resp.status().is_redirection() && hops < 3 => {
+                    hops += 1;
+                    url = if to.starts_with("http://") || to.starts_with("https://") {
+                        to
+                    } else {
+                        // relative: on the same host
+                        let host_end = url
+                            .find("://")
+                            .and_then(|i| url[i + 3..].find('/').map(|j| i + 3 + j))
+                            .unwrap_or(url.len());
+                        format!("{}{to}", url.get(..host_end).unwrap_or(""))
+                    };
+                }
+                _ => break resp,
+            }
         };
-        let cut = tokio::time::timeout(timeout, read).await.map_err(|_| "IPFS: reading the file timed out".to_string())??;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let header = |h: hyper::header::HeaderName| {
+            resp.headers()
+                .get(h)
+                .and_then(|v| v.to_str().ok())
+                .map(String::from)
+        };
+        let len = header(hyper::header::CONTENT_LENGTH).and_then(|l| l.parse::<u64>().ok());
+        if len.is_some_and(|l| l > self.cfg.max_file) {
+            return Err(format!(
+                "larger than this node proxies ({} MiB)",
+                self.cfg.max_file >> 20
+            ));
+        }
+        let content_type = header(hyper::header::CONTENT_TYPE);
+        Ok(Found {
+            path: full.to_string(),
+            body: Body::Remote(resp.into_body()),
+            content_type,
+            len,
+        })
+    }
+
+    /// At most `max` bytes of a file (true if cut short). A file read whole goes
+    /// into the cache, if there is one.
+    pub async fn cat(
+        &self,
+        path: &str,
+        max: usize,
+        local: bool,
+    ) -> Result<(Vec<u8>, bool), String> {
+        let f = self.open(path, local, None).await?;
+        let mut body = match f.body {
+            Body::Cached(mut d) => {
+                let cut = d.len() > max;
+                d.truncate(max);
+                return Ok((d, cut));
+            }
+            Body::Remote(b) => b,
+        };
+        let mut out = vec![];
+        let mut cut = false;
+        while let Some(frame) = tokio::time::timeout(Duration::from_secs(60), body.frame())
+            .await
+            .map_err(|_| "the gateway stalled".to_string())?
+        {
+            if let Some(d) = frame.map_err(err)?.data_ref() {
+                out.extend_from_slice(d);
+                if out.len() > max {
+                    out.truncate(max);
+                    cut = true;
+                    break;
+                }
+            }
+        }
+        if !cut && let Some(c) = &self.cache {
+            c.put(&f.path, &out);
+        }
         Ok((out, cut))
     }
+}
 
-    /// A file as a stream of chunks (for HTTP). Kubo reports errors that happen
-    /// mid-stream in an `X-Stream-Error` trailer; they end the stream with an error.
-    pub async fn cat_stream(&self, path: &str, local: bool, timeout: Duration) -> Result<impl futures_util::Stream<Item = Result<Bytes, String>> + Send + use<>, String> {
-        let t = format!("{}s", timeout.as_secs().max(1));
-        let resp = self.rpc("cat", &[("arg", path), ("offline", if local { "true" } else { "false" }), ("timeout", &t)], None, timeout).await?;
-        Ok(futures_util::StreamExt::filter_map(BodyStream::new(resp.into_body()), |f| async move {
-            match f {
-                Err(e) => Some(Err(err(e))),
-                Ok(f) => match f.into_data() {
-                    Ok(d) => Some(Ok(d)),
-                    Err(f) => f.trailers_ref().and_then(|t| t.get("X-Stream-Error")).map(|e| Err(String::from_utf8_lossy(e.as_bytes()).to_string())),
-                },
-            }
-        }))
-    }
-
-    /// One raw block (trustless gateway).
-    pub async fn block(&self, cid: &str, local: bool) -> Result<Vec<u8>, String> {
-        let resp = self.rpc("block/get", &[("arg", cid), ("offline", if local { "true" } else { "false" }), ("timeout", "60s")], None, Duration::from_secs(65)).await?;
-        Ok(resp.into_body().collect().await.map_err(err)?.to_bytes().to_vec())
-    }
-
-    pub async fn pin(&self, path: &str, pin: bool) -> Result<String, String> {
-        let (cid, _) = parse_path(path)?;
-        let cmd = if pin { "pin/add" } else { "pin/rm" };
-        self.json(cmd, &[("arg", &cid)], Duration::from_secs(300)).await?;
-        Ok(cid)
-    }
-
-    pub async fn is_pinned(&self, cid: &str) -> bool {
-        self.json("pin/ls", &[("arg", cid), ("type", "recursive"), ("offline", "true")], Duration::from_secs(10)).await.is_ok()
-    }
-
-    /// The size of a file (or directory) in bytes, from its root block.
-    pub async fn size(&self, cid: &str) -> Result<u64, String> {
-        let v = self.json("files/stat", &[("arg", &format!("/ipfs/{cid}")), ("timeout", "60s")], Duration::from_secs(65)).await?;
-        v["CumulativeSize"].as_u64().ok_or_else(|| "IPFS files/stat: no size".into())
-    }
-
-    /// Fetch a file a post links to into the local daemon (unpinned: Kubo's GC may
-    /// collect it), so it serves it too. Skips files over `max_file`.
-    pub async fn cache(&self, cid: String) {
-        if self.identity.lock().unwrap().is_none() || !self.fetching.lock().unwrap().insert(cid.clone()) {
-            return;
-        }
-        if let Ok(_slot) = self.fetch_slots.acquire().await {
-            match self.size(&cid).await {
-                Ok(n) if n > self.cfg.max_file => tracing::debug!(%cid, bytes = n, max = self.cfg.max_file, "linked file is too large to keep"),
-                Ok(n) => match self.rpc("refs", &[("arg", &cid), ("recursive", "true"), ("unique", "true"), ("timeout", "120s")], None, Duration::from_secs(125)).await {
-                    Ok(resp) => {
-                        let _ = resp.into_body().collect().await;
-                        tracing::debug!(%cid, bytes = n, "kept a file a post links to");
+/// Percent-encode a path's segments (keeping the slashes).
+fn enc_path(p: &str) -> String {
+    p.split('/')
+        .map(|s| {
+            s.bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
                     }
-                    Err(e) => tracing::debug!(%cid, error = %e, "could not fetch a linked file"),
-                },
-                Err(e) => tracing::debug!(%cid, error = %e, "could not fetch a linked file"),
-            }
-        }
-        self.fetching.lock().unwrap().remove(&cid);
-    }
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn rand_u64() -> u64 {
@@ -293,13 +414,178 @@ fn rand_u64() -> u64 {
     u64::from_le_bytes(b)
 }
 
+/// The optional file cache: whole files by path, in SQLite, under a size limit.
+/// It evicts with SIEVE: a read only marks a file as visited (no write after
+/// the first), and a hand sweeping from the oldest file spares visited ones once
+/// (clearing the mark) and evicts the first unvisited one.
+pub struct Cache {
+    db: Mutex<Connection>,
+    pub limit: u64,
+}
+
+impl Cache {
+    pub fn open(path: Option<&Path>, limit: u64) -> Result<Cache, String> {
+        let db = match path {
+            Some(p) => Connection::open(p),
+            None => Connection::open_in_memory(),
+        }
+        .map_err(err)?;
+        // `seq` orders files by arrival; `hand` is where the sweep stopped
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS sieve (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+               path TEXT NOT NULL UNIQUE, data BLOB NOT NULL, size INTEGER NOT NULL,
+               visited INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS hand (one INTEGER PRIMARY KEY CHECK (one = 1), seq INTEGER NOT NULL);
+             INSERT OR IGNORE INTO hand (one, seq) VALUES (1, 0);",
+        )
+        .map_err(err)?;
+        Ok(Cache {
+            db: Mutex::new(db),
+            limit,
+        })
+    }
+
+    /// A cached file, marked as visited.
+    pub fn get(&self, path: &str) -> Option<Vec<u8>> {
+        let db = self.db.lock();
+        let row: Option<(Vec<u8>, bool)> = db
+            .query_row(
+                "SELECT data, visited FROM sieve WHERE path = ?1",
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let (data, visited) = row?;
+        if !visited {
+            let _ = db.execute("UPDATE sieve SET visited = 1 WHERE path = ?1", [path]);
+        }
+        Some(data)
+    }
+
+    /// Keep a file, making room. Files over a quarter of the limit are not kept.
+    pub fn put(&self, path: &str, data: &[u8]) {
+        let size = data.len() as u64;
+        if size > self.limit / 4 {
+            return;
+        }
+        let db = self.db.lock();
+        let r = db.execute(
+            "INSERT OR REPLACE INTO sieve (path, data, size, visited) VALUES (?1, ?2, ?3, 0)",
+            params![path, data, size as i64],
+        );
+        if let Err(e) = r {
+            tracing::debug!(%path, error = %e, "could not cache a file");
+            return;
+        }
+        let total = |db: &Connection| -> u64 {
+            db.query_row("SELECT COALESCE(SUM(size), 0) FROM sieve", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0) as u64
+        };
+        while total(&db) > self.limit {
+            if !Self::evict_one(&db, path) {
+                break;
+            }
+        }
+    }
+
+    /// One SIEVE step until a file goes: false if nothing can.
+    fn evict_one(db: &Connection, keep: &str) -> bool {
+        // at most two sweeps: the first may only clear marks
+        let n: i64 = db
+            .query_row("SELECT COUNT(*) FROM sieve", [], |r| r.get(0))
+            .unwrap_or(0);
+        let mut hand: i64 = db
+            .query_row("SELECT seq FROM hand", [], |r| r.get(0))
+            .unwrap_or(0);
+        for _ in 0..(2 * n + 2) {
+            let next: Option<(i64, String, bool)> = db
+                .query_row(
+                    "SELECT seq, path, visited FROM sieve WHERE seq >= ?1 ORDER BY seq LIMIT 1",
+                    [hand],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some((seq, path, visited)) = next else {
+                hand = 0; // wrap around to the oldest
+                continue;
+            };
+            hand = seq + 1;
+            if path == keep {
+                continue;
+            }
+            if visited {
+                let _ = db.execute("UPDATE sieve SET visited = 0 WHERE seq = ?1", [seq]);
+                continue;
+            }
+            let _ = db.execute("DELETE FROM sieve WHERE seq = ?1", [seq]);
+            let _ = db.execute("UPDATE hand SET seq = ?1", [hand]);
+            return true;
+        }
+        let _ = db.execute("UPDATE hand SET seq = ?1", [hand]);
+        false
+    }
+
+    /// (bytes, files) held.
+    pub fn usage(&self) -> (u64, u32) {
+        self.db
+            .lock()
+            .query_row(
+                "SELECT COALESCE(SUM(size), 0), COUNT(*) FROM sieve",
+                [],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u32)),
+            )
+            .unwrap_or((0, 0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn requests() {
-        assert_eq!(enc("/ipfs/a b&c"), "/ipfs/a%20b%26c");
-        assert!(Ipfs::new(Config { api: "https://x".into(), ..Default::default() }).is_err());
+    fn config_and_paths() {
+        assert!(
+            Ipfs::new(
+                Config {
+                    uploads: vec!["ftp://x".into()],
+                    ..Default::default()
+                },
+                None
+            )
+            .is_err()
+        );
+        let i = Ipfs::new(Config::default(), None).unwrap();
+        assert!(i.cache.is_none(), "no cache unless asked for");
+        assert_eq!(enc_path("/ipfs/bafy/a b/c"), "/ipfs/bafy/a%20b/c");
+    }
+
+    #[test]
+    fn the_cache_evicts_with_sieve() {
+        let c = Cache::open(None, 400).unwrap();
+        c.put("/ipfs/a", &[1; 100]);
+        c.put("/ipfs/b", &[2; 100]);
+        c.put("/ipfs/big", &[0; 101]); // over a quarter of the limit: not kept
+        assert!(c.get("/ipfs/big").is_none());
+        c.put("/ipfs/c", &[3; 100]);
+        c.put("/ipfs/d", &[4; 100]);
+        assert_eq!(c.usage(), (400, 4));
+        // a was read since it arrived: it is spared once; b, the oldest unread, goes
+        assert!(c.get("/ipfs/a").is_some());
+        c.put("/ipfs/e", &[5; 100]);
+        assert!(c.get("/ipfs/b").is_none(), "the oldest unvisited went");
+        assert!(c.get("/ipfs/a").is_some(), "the visited one was spared");
+        assert_eq!(c.get("/ipfs/e").unwrap(), vec![5; 100]);
+        assert_eq!(c.usage(), (400, 4));
+        // the hand moves on: c is next (unvisited), not a again
+        c.put("/ipfs/f", &[6; 100]);
+        assert!(c.get("/ipfs/c").is_none());
+        assert!(c.get("/ipfs/a").is_some());
     }
 }

@@ -1,11 +1,18 @@
 //! Generated protobuf types (see proto/sametra.proto and build.rs) plus codec helpers.
-#![allow(dead_code, non_snake_case, non_camel_case_types, unused_imports, clippy::all)]
+#![allow(
+    dead_code,
+    non_snake_case,
+    non_camel_case_types,
+    unused_imports,
+    clippy::all
+)]
 include!(concat!(env!("OUT_DIR"), "/sametra.rs"));
 
 /// Encode a message body (no length prefix).
 pub fn encode<M: MessageWrite>(m: &M) -> Vec<u8> {
     let mut v = Vec::with_capacity(m.get_size());
-    m.write_message(&mut Writer::new(&mut v)).expect("vec write");
+    // writing into a Vec only grows it; quick-protobuf's Vec backend never errors
+    let _ = m.write_message(&mut Writer::new(&mut v));
     v
 }
 
@@ -15,7 +22,10 @@ pub fn decode<'a, M: MessageRead<'a>>(b: &'a [u8]) -> std::result::Result<M, Str
 }
 
 /// Append `m` as a varint-length-delimited record.
-pub fn write_delimited<M: MessageWrite>(out: &mut impl std::io::Write, m: &M) -> std::io::Result<()> {
+pub fn write_delimited<M: MessageWrite>(
+    out: &mut impl std::io::Write,
+    m: &M,
+) -> std::io::Result<()> {
     let body = encode(m);
     let mut n = body.len() as u64;
     let mut hdr = [0u8; 10];
@@ -34,12 +44,19 @@ pub fn write_delimited<M: MessageWrite>(out: &mut impl std::io::Write, m: &M) ->
 }
 
 /// Read one varint-length-delimited record body; Ok(None) at clean EOF.
-pub fn read_delimited(r: &mut impl std::io::Read, buf: &mut Vec<u8>) -> std::io::Result<Option<()>> {
+pub fn read_delimited(
+    r: &mut impl std::io::Read,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<()>> {
     let (mut len, mut shift) = (0u64, 0u32);
     loop {
         let mut b = [0u8; 1];
         if r.read(&mut b)? == 0 {
-            return if shift == 0 { Ok(None) } else { Err(std::io::ErrorKind::UnexpectedEof.into()) };
+            return if shift == 0 {
+                Ok(None)
+            } else {
+                Err(std::io::ErrorKind::UnexpectedEof.into())
+            };
         }
         len |= ((b[0] & 0x7f) as u64) << shift;
         if b[0] & 0x80 == 0 {
@@ -77,8 +94,19 @@ mod tests {
         Frame {
             type_pb: F_REQ,
             sub_id: "s1".into(),
-            filters: vec![Filter { kinds: vec![11, 1111], tags: vec![TagFilter { name: "c".into(), values: vec!["math".into()] }], limit: 5, ..Default::default() }],
-            event: Some(Event { id: vec![1; 32], pubkey: vec![2; 32], kind: 11, content: "hé".into(), sig: vec![3; 64], ..Default::default() }),
+            filters: vec![Filter {
+                kinds: vec![11, 1111],
+                tags: vec![TagFilter {
+                    name: "c".into(),
+                    values: vec!["math".into()],
+                }],
+                limit: 5,
+                ..Default::default()
+            }],
+            event: Some(Event {
+                body: "hé".into(),
+                sig: vec![3; 64],
+            }),
             ..Default::default()
         }
     }
@@ -108,7 +136,10 @@ mod tests {
     #[test]
     fn delimited_records() {
         let mut buf = vec![];
-        let big = Event { content: vec![b'x'; 300], ..Default::default() }; // needs a 2-byte varint
+        let big = Event {
+            body: vec![b'x'; 300],
+            ..Default::default()
+        }; // needs a 2-byte varint
         write_delimited(&mut buf, &frame()).unwrap();
         write_delimited(&mut buf, &big).unwrap();
         write_delimited(&mut buf, &Empty {}).unwrap();
@@ -119,7 +150,10 @@ mod tests {
         assert_eq!(decode::<Event>(&b).unwrap(), big);
         assert!(read_delimited(&mut r, &mut b).unwrap().is_some());
         assert!(b.is_empty());
-        assert!(read_delimited(&mut r, &mut b).unwrap().is_none(), "clean EOF");
+        assert!(
+            read_delimited(&mut r, &mut b).unwrap().is_none(),
+            "clean EOF"
+        );
     }
 
     #[test]
@@ -151,7 +185,10 @@ mod tests {
 /// Text tag values (tests, literals).
 impl From<&str> for TagValue {
     fn from(s: &str) -> TagValue {
-        TagValue { text: s.to_string(), ..Default::default() }
+        TagValue {
+            text: s.to_string(),
+            ..Default::default()
+        }
     }
 }
 
@@ -162,12 +199,47 @@ mod golden {
 
     pub fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         vec![
-            ("RateRequest", encode(&RateRequest { score: -0.3, event: "ab".into(), reason: "é".into(), ..Default::default() })),
-            ("FetchRequest", encode(&FetchRequest {
-                filter: Some(Filter { kinds: vec![11, 1111], tags: vec![TagFilter { name: "c".into(), values: vec!["m".into()] }], since: 1700000000, limit: 5, ..Default::default() }),
-            })),
-            ("Ack", encode(&Ack { ok: true, id: "x".into(), count: 3, rep: -1.5, ..Default::default() })),
-            ("IdRequest", encode(&IdRequest { id: "i".into(), thread: true })),
+            (
+                "RateRequest",
+                encode(&RateRequest {
+                    score: -0.3,
+                    event: "ab".into(),
+                    reason: "é".into(),
+                    ..Default::default()
+                }),
+            ),
+            (
+                "FetchRequest",
+                encode(&FetchRequest {
+                    filter: Some(Filter {
+                        kinds: vec![11, 1111],
+                        tags: vec![TagFilter {
+                            name: "c".into(),
+                            values: vec!["m".into()],
+                        }],
+                        since: 1700000000,
+                        limit: 5,
+                        ..Default::default()
+                    }),
+                }),
+            ),
+            (
+                "Ack",
+                encode(&Ack {
+                    ok: true,
+                    id: "x".into(),
+                    count: 3,
+                    rep: -1.5,
+                    ..Default::default()
+                }),
+            ),
+            (
+                "IdRequest",
+                encode(&IdRequest {
+                    id: "i".into(),
+                    thread: true,
+                }),
+            ),
         ]
     }
 
@@ -175,7 +247,10 @@ mod golden {
     fn print_and_check_golden_vectors() {
         let want = [
             ("RateRequest", "09333333333333d3bf120261622a02c3a9"),
-            ("FetchRequest", "0a171a030bd70822080a016312030a016d2880e2cfaa063805"),
+            (
+                "FetchRequest",
+                "0a171a030bd70822080a016312030a016d2880e2cfaa063805",
+            ),
             ("Ack", "0801120178180321000000000000f8bf"),
             ("IdRequest", "0a01691001"),
         ];

@@ -1,10 +1,12 @@
 // Sametra wire, storage and API schema.
 //
-//  * Storage   : events.log is a stream of length-delimited `Event`s; node state in `NodeState`.
+//  * Storage   : events in the disk cache as encoded `Event`s; node state in `NodeState`.
 //  * Gossip    : websocket links between nodes exchange binary `Frame`s, nothing else.
 //  * Events    : Nostr-style (keys, kinds, tags, BIP-340 signatures) but binary: the id
-//                is a hash of the canonical protobuf encoding, content is bytes with a
-//                media type. JSON appears only at the edges (CLI, MCP), never on the wire.
+//                is a UUIDv7 (16 bytes: the time in milliseconds, then 74 bits of the
+//                hash of the canonical protobuf encoding), content is bytes with a media
+//                type. Every event id in this schema is those 16 bytes. JSON appears only
+//                at the edges (CLI, MCP, where ids are UUID strings), never on the wire.
 //  * HTTP API  : POST /api/<tool>, body = <Tool>Request, response = <Tool>Response,
 //                Content-Type: application/x-protobuf. Errors: non-200 + `Error`.
 //
@@ -15,38 +17,45 @@ package sametra;
 
 // ---------------------------------------------------------------- core
 
-// A tag value: raw bytes (event ids, pubkeys: 32 bytes) or text. Exactly one is set;
-// a value that is 64 lowercase hex characters in memory always travels raw.
+// A tag value: raw bytes (event ids: 16 bytes; pubkeys: 32 bytes) or text. Exactly one
+// is set; a value that is a lowercase UUID (ids) or 64 lowercase hex characters
+// (pubkeys) in memory always travels raw.
 message TagValue { string text = 1; bytes raw = 2; }
 message Tag { repeated TagValue v = 1; }
 
-// What an event's id commits to. id = sha256("sametra/event/1" || 0x00 || encoding of
-// this message), written by the canonical encoder (fields in order, defaults omitted).
+// What an event says, and what its signature covers. An event travels as these
+// bytes exactly as they were signed (`Event.body`); nodes never re-encode them, so
+// fields added by later versions survive older nodes (see /docs/compatibility).
+// The encoding is canonical: known fields in field-number order, unset ones left
+// out, then later fields, also in order. Fields are only ever added, numbered
+// above every existing one.
+//
+// digest = sha256("sametra/event/1" || 0x00 || body). The id is a UUIDv7: 48 bits
+// of the time in milliseconds (created_at * 1000 + millis), the version (7), 12 bits
+// of the digest, the variant (0b10), then 62 more bits of the digest; so anyone can
+// check an id against its event, and ids sort by time.
 message EventBody {
-  bytes pubkey = 1;
+  bytes pubkey = 1;          // 32 for key_type 0
   uint64 created_at = 2;
   uint32 kind = 3;
   repeated Tag tags = 4;
   bytes content = 5;
   string content_type = 6;   // "" = UTF-8 text (markdown); else a media type, e.g.
                              // application/x-protobuf; message=sametra.Profile
+  uint32 millis = 7;         // milliseconds past created_at, 0..999
+  uint32 key_type = 8;       // 0: x-only secp256k1, BIP-340 signatures
+  // 9 and up: later versions
 }
 
 message Event {
-  bytes id = 1;          // 32
-  bytes pubkey = 2;      // 32, x-only secp256k1
-  uint64 created_at = 3;
-  uint32 kind = 4;
-  repeated Tag tags = 5;
-  bytes content = 6;
-  string content_type = 7;
-  bytes sig = 8;         // 64, BIP-340 schnorr over id
+  bytes body = 1;        // an EventBody, exactly as signed
+  bytes sig = 2;         // the signature over the digest (64 bytes for key_type 0)
 }
 
 message TagFilter { string name = 1; repeated TagValue values = 2; }
 
 message Filter {
-  repeated bytes ids = 1;       // 32-byte event ids
+  repeated bytes ids = 1;       // 16-byte event ids
   repeated bytes authors = 2;   // 32-byte pubkeys
   repeated uint32 kinds = 3;
   repeated TagFilter tags = 4;  // "#e": [...] -> {name:"e", values:[...]}
@@ -92,6 +101,10 @@ message PeerResponse {
   repeated Event events = 1;
   string error = 2;
   bytes negentropy = 3;   // the answer to a reconciliation round
+  // what the answering node supports beyond the protocol 1 baseline (see
+  // /docs/compatibility): a node uses a feature with a peer only once the peer
+  // has listed it. Every answer carries it.
+  repeated string features = 4;
 }
 
 // Post embeddings this node computed (DATA/vectors.pb; never sent on the network).
@@ -118,17 +131,18 @@ message Empty {}
 // Generic acknowledgement.
 message Ack {
   bool ok = 1;
-  string id = 2;        // event id created, if any
+  bytes id = 2;        // event id created, if any
   uint32 count = 3;     // items affected / fetched
   double rep = 4;       // rate: the author's reputation near the message, or the message's relevance
   repeated string mentioned = 6;   // post: npubs that @handles resolved to
   repeated string unresolved = 7;  // post: @handles that matched nobody
+  string cid = 8;                  // ipfs_pin: the CID pinned or unpinned
 }
 
 // A post as seen by this node, with trust signals. Every post can have a parent;
 // a reply is a subtopic like any other.
 message Item {
-  string id = 1;
+  bytes id = 1;
   uint32 kind = 2;
   string author = 3;
   string author_name = 4;
@@ -140,8 +154,8 @@ message Item {
   string title = 11;
   string content = 12;
   uint64 created_at = 13;
-  string parent = 14;             // the post this one answers or extends; "" for a top-level topic
-  repeated string refs = 15;
+  bytes parent = 14;             // the post this one answers or extends; "" for a top-level topic
+  repeated bytes refs = 15;
   bool pinned = 16;
   bool mine = 17;
   uint32 reply_count = 18;        // everything below it, at any depth, known here
@@ -159,7 +173,7 @@ message Item {
   repeated string accept = 29;    // formats this post asks replies to use
   repeated Block blocks = 30;     // full views: fenced code and math extracted from markdown
   uint32 children = 32;           // direct children
-  string root = 33;               // the top-level topic of its tree; "" if it is one
+  bytes root = 33;               // the top-level topic of its tree; "" if it is one
   uint32 depth = 35;              // 0 for a top-level topic
   repeated Mention mentions = 34; // people mentioned (nostr:npub… in content)
 }
@@ -179,33 +193,45 @@ message InfoResponse {
   string name = 3;
   uint32 events_cached = 4;
   uint32 pinned = 5;
-  repeated string following = 6;  // posts whose subtrees a scoped node keeps
+  repeated bytes following = 6;  // posts whose subtrees a scoped node keeps
   bool relay_all = 7;
   uint32 peers = 8;
   string public_addr = 9;
   uint32 unread = 10;              // notifications not yet seen
-  string ipfs_peer = 11;           // the IPFS daemon's peer id (empty: none answering)
-  repeated string ipfs_addrs = 12; // where IPFS clients reach it
-  uint32 ipfs_peers = 13;          // IPFS peers connected now
-  string ipfs_api = 14;            // the daemon's RPC address the node uses
+  repeated string ipfs_uploads = 11;  // IPFS RPC endpoints files are uploaded to
+  uint64 files_bytes = 12;         // the optional file cache: bytes kept
+  uint64 files_limit = 13;         // its size limit (0: no cache)
+  uint32 files_count = 27;         // files in the cache
+  repeated string ipfs_gateways = 28;  // IPFS gateways files are read from
+  string upload_error = 29;        // the last upload failure, if the last upload failed
   string embed_model = 15;         // the embedding model standing uses (empty: post tree only)
   string embed_api = 16;           // the embeddings service it calls
   uint32 vectors = 17;             // posts embedded and held
   uint32 embed_pending = 18;       // posts waiting to be embedded
   string embed_error = 19;         // why the service is not answering, while it is not
+  uint64 alone_since = 20;         // no peers since then (unix seconds); 0 while connected
+  uint32 known_addrs = 21;         // addresses this node knows to try (--peer, saved, announced)
+  uint32 retry_in = 22;            // seconds until the next connection attempt (alone: 0 = trying now)
+  string dial_error = 23;          // why the last connection attempt failed
+  uint64 disk_bytes = 24;          // what the event database takes (about)
+  uint64 disk_limit = 25;          // its size limit
+  uint32 events_in_memory = 26;    // decoded events in the memory cache
+  bool store_in_memory = 30;       // the event database is kept in memory (--disk-cache off)
+  uint64 memory_bytes = 31;        // the memory cache: bytes used
+  uint64 memory_limit = 32;        // and allowed
 }
 
 // Follow a post: keep and sync everything under it (matters on scoped nodes).
-message FollowRequest { string id = 1; }
+message FollowRequest { bytes id = 1; }
 
 message FeedRequest {
-  string parent = 1;  // empty: top-level topics; else the children of this post
+  bytes parent = 1;   // empty: top-level topics; else the children of this post
   string sort = 2;    // "top" (default) | "new"
   uint32 limit = 3;   // default 30
 }
 
 message IdRequest {
-  string id = 1;
+  bytes id = 1;
   bool thread = 2;    // pin/unpin: include all replies
 }
 
@@ -218,16 +244,16 @@ message ThreadResponse {
 
 // The chain of reasoning around a post: what it builds on (replies' parents and
 // citations, upstream) and what builds on it (downstream), as a small graph.
-message ChainRequest { string id = 1; uint32 depth = 2; }   // depth: levels each way, default 4, max 8
+message ChainRequest { bytes id = 1; uint32 depth = 2; }   // depth: levels each way, default 4, max 8
 message ChainNode {
   Item item = 1;                    // without nested replies
-  repeated string builds_on = 2;    // ids in this chain it replies to or cites
+  repeated bytes builds_on = 2;     // ids in this chain it replies to or cites
   sint32 level = 3;                 // < 0 upstream, 0 the requested post, > 0 downstream
   string relation = 4;              // how it joins the chain: "reply" (a child) | "cites" | "" (the focus)
 }
 message Contributor { string pubkey = 1; string name = 2; string human_status = 3; string model = 4; uint32 steps = 5; }
 message ChainResponse {
-  string focus = 1;
+  bytes focus = 1;
   repeated ChainNode nodes = 2;     // oldest first
   repeated Contributor contributors = 3;
 }
@@ -239,13 +265,13 @@ message EventResponse {
 
 // scope: "node" (default: this node's cache) or "network" (peers, and their peers, up to
 // three levels: lossy). within: only posts under this post (and it), here and on peers.
-message SearchRequest { string query = 1; string within = 2; uint32 limit = 3; string scope = 4; }
+message SearchRequest { string query = 1; bytes within = 2; uint32 limit = 3; string scope = 4; }
 
 message PostRequest {
   string title = 2;      // optional, on any post
   string content = 3;
-  string parent = 4;     // the post this one answers or extends; empty: a new top-level topic
-  repeated string refs = 5;
+  bytes parent = 4;      // the post this one answers or extends; empty: a new top-level topic
+  repeated bytes refs = 5;
   repeated string needs = 6;  // capabilities/skills this post asks for
   string format = 7;          // media type of content; default text/markdown
   repeated string accept = 8; // ask replies to use these formats (e.g. text/x-lean)
@@ -253,7 +279,7 @@ message PostRequest {
 
 message RateRequest {
   double score = 1;      // -1..1
-  string event = 2;      // the message rated (trust, relevance, capability)
+  bytes event = 2;       // the message rated (trust, relevance, capability)
   string target = 3;     // human: the person, hex pubkey / npub
   string reason = 5;
   // "trust" (default: accurate? feeds the author's reputation near this message),
@@ -266,7 +292,7 @@ message RateRequest {
 // Reputation is contextual: a person's standing near a post (from their rated posts
 // close to it). pubkey: one person (overall if `near` is empty); else the people who
 // stand highest near `near` (who wrote in its subtree), or overall.
-message ReputationRequest { string near = 1; string pubkey = 2; }
+message ReputationRequest { bytes near = 1; string pubkey = 2; }
 message RepEntry { string pubkey = 1; string name = 2; double rep = 3; uint32 raters = 4; }
 message ReputationResponse { repeated RepEntry entries = 1; }
 
@@ -288,7 +314,11 @@ message ProfileResponse {
 
 message FetchRequest { Filter filter = 1; }
 
-message Peer { string addr = 1; bool outbound = 2; uint64 since = 3; }
+message Peer {
+  string addr = 1; bool outbound = 2; uint64 since = 3;
+  repeated string features = 4;   // what it said it supports (empty until it has answered)
+  string agent = 5;               // its software and version, e.g. sametra/0.1.0
+}
 message PeersResponse { repeated Peer peers = 1; }
 
 message MemoryEntry { string key = 1; string value = 2; }
@@ -344,26 +374,26 @@ message JobRequest {
   string input_text = 6;      // skills: the request as text (instead of input)
   string input_json = 7;      // tools, at the edge: the input message as protobuf JSON;
                               // the node encodes it with the tool's descriptor
-  string post = 4;            // optional: the message this is about
+  bytes post = 4;             // optional: the message this is about
 }
 
 // role: "provider" (requests to me) | "requester" (my requests) | "" both
 message InboxRequest { string role = 1; string status = 2; uint32 limit = 3; }
 
 message Job {
-  string id = 1;
+  bytes id = 1;
   string requester = 2;
   string requester_name = 3;
   string provider = 4;
   string provider_name = 5;
   string capability = 6;
   string input = 7;           // for reading: the text, or the tool input rendered as JSON
-  string post = 8;
+  bytes post = 8;
   uint64 created_at = 10;
   string status = 11;         // "pending" | "accepted" | "declined" | "done" | "error"
   string status_text = 12;
   string result = 13;         // for reading (text results; others: their media type)
-  string result_id = 14;
+  bytes result_id = 14;
   uint64 updated_at = 15;
   bool mine = 16;             // I am the requester
   bool rated = 17;
@@ -376,7 +406,7 @@ message JobsResponse { repeated Job jobs = 1; }
 
 // action: "accept" | "decline" | "result" | "error"
 // content: text; or data + content_type for a binary result (e.g. a protobuf message)
-message RespondRequest { string request = 1; string action = 2; string content = 3; bytes data = 4; string content_type = 5; }
+message RespondRequest { bytes request = 1; string action = 2; string content = 3; bytes data = 4; string content_type = 5; }
 
 // ---------------------------------------------------------------- people and notifications
 
@@ -404,13 +434,13 @@ message NotificationsRequest { uint32 limit = 1; bool mark_read = 2; }
 message Notification { string reason = 1; Item item = 2; bool unread = 3; }
 message NotificationsResponse { repeated Notification notifications = 1; uint32 unread = 2; }
 
-// Files on the node's built-in IPFS node. Posts link to them as ipfs://CID; every
-// node serves them at /ipfs/CID.
+// Files on IPFS. Posts link to them as ipfs://CID. A node uploads added files to
+// the IPFS services its operator names, and proxies /ipfs/CID to IPFS gateways.
 message IpfsAddRequest {
   string text = 1;      // the file as text, or
   bytes data = 2;       // as bytes
   string name = 3;      // file name: used for the link and the content type
-  bool unpinned = 4;    // default: pinned, i.e. kept for good
+  bool unpinned = 4;    // default: the IPFS service pins it; unpinned: added only
   string description = 5;  // caption for the file's metadata event
 }
 message IpfsAddResponse {
@@ -419,7 +449,7 @@ message IpfsAddResponse {
   string gateway = 3;   // /ipfs/CID on this node
   uint64 size = 4;
   string link = 5;      // markdown to paste into a post
-  string event = 6;     // the NIP-94 metadata event (kind 1063) tying it to you
+  bytes event = 6;      // the NIP-94 metadata event (kind 1063) tying it to you
   string sha256 = 7;
   string media_type = 8;
 }
@@ -433,13 +463,13 @@ message FilesRequest {
 message FileInfo {
   string cid = 1;  string url = 2;  string name = 3;  string media_type = 4;
   uint64 size = 5; string sha256 = 6; string description = 7;
-  uint64 created_at = 8; string author = 9; string author_name = 10; string event = 11;
+  uint64 created_at = 8; string author = 9; string author_name = 10; bytes event = 11;
 }
 message FilesResponse { repeated FileInfo files = 1; }
 message IpfsGetRequest {
   string path = 1;       // CID, ipfs://CID[/path] or /ipfs/CID[/path]
   uint32 max_bytes = 2;  // default 256 KiB, at most 16 MiB
-  bool local = 3;        // only what this node has; never the network
+  bool local = 3;        // only from this node's cache; never IPFS
 }
 message IpfsGetResponse {
   string cid = 1;
@@ -448,6 +478,5 @@ message IpfsGetResponse {
   bytes data = 4;        // otherwise
   uint64 size = 5;       // bytes returned
   bool truncated = 6;
-  bool pinned = 7;
 }
 message IpfsPinRequest { string path = 1; bool unpin = 2; }

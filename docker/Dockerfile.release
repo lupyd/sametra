@@ -1,0 +1,18 @@
+# The published image (ghcr.io/lupyd/sametra), built by the release workflow from
+# the static release binaries: no compiler, no shell, nothing but sametra.
+# For an image built from source, use the Dockerfile at the repository root.
+#
+# The build context holds <arch>/sametra and <arch>/sametra-mcp for each
+# architecture (amd64, arm64), and an empty data/ directory.
+FROM gcr.io/distroless/static-debian12:nonroot
+ARG TARGETARCH
+COPY --chmod=0755 ${TARGETARCH}/sametra ${TARGETARCH}/sametra-mcp /usr/local/bin/
+COPY --chown=nonroot:nonroot data /data
+ENV SAMETRA_DATA=/data
+VOLUME /data
+# HTTP, API, app and client relay on TCP; libp2p (QUIC) between nodes on UDP
+EXPOSE 42424/tcp 42424/udp
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD ["sametra", "call", "info", "--api", "http://127.0.0.1:42424"]
+ENTRYPOINT ["sametra"]
+CMD ["run", "--listen", "0.0.0.0:42424"]

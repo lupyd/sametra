@@ -9,7 +9,9 @@ const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234
 pub fn encode(b: &[u8]) -> String {
     let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
     for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
             if i <= c.len() {
                 s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -65,7 +67,12 @@ pub mod many {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D::Error> {
-        Vec::<String>::deserialize(d)?.iter().map(|s| super::decode(s).ok_or_else(|| serde::de::Error::custom("bytes must be base64"))).collect()
+        Vec::<String>::deserialize(d)?
+            .iter()
+            .map(|s| {
+                super::decode(s).ok_or_else(|| serde::de::Error::custom("bytes must be base64"))
+            })
+            .collect()
     }
 }
 
@@ -75,7 +82,15 @@ mod tests {
 
     #[test]
     fn rfc4648_vectors() {
-        for (raw, b64) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (raw, b64) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(encode(raw.as_bytes()), b64);
             assert_eq!(decode(b64).unwrap(), raw.as_bytes());
         }
@@ -85,12 +100,32 @@ mod tests {
 
     #[test]
     fn json_uses_base64() {
-        let e = crate::pb::IpfsAddRequest { data: vec![0, 1, 2, 255], ..Default::default() };
+        let e = crate::pb::IpfsAddRequest {
+            data: vec![0, 1, 2, 255],
+            ..Default::default()
+        };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["data"], "AAEC/w==");
         let back: crate::pb::IpfsAddRequest = serde_json::from_value(v).unwrap();
         assert_eq!(back.data, [0, 1, 2, 255]);
-        let f: crate::pb::Filter = serde_json::from_value(serde_json::json!({"ids": ["q83v"]})).unwrap();
-        assert_eq!(f.ids, [vec![0xab, 0xcd, 0xef]]);
+        let f: crate::pb::Filter =
+            serde_json::from_value(serde_json::json!({"authors": ["q83v"]})).unwrap();
+        assert_eq!(f.authors, [vec![0xab, 0xcd, 0xef]]);
+        // event ids are the exception: UUID strings, so they can be read and pasted
+        let id = crate::event::Id([0x01; 16]);
+        let f: crate::pb::Filter =
+            serde_json::from_value(serde_json::json!({"ids": [id.hex()]})).unwrap();
+        assert_eq!(f.ids, [id.0.to_vec()]);
+        assert_eq!(serde_json::to_value(&f).unwrap()["ids"][0], id.hex());
+        let ack = crate::pb::Ack::default();
+        assert_eq!(
+            serde_json::to_value(&ack).unwrap()["id"],
+            "",
+            "no id: an empty string"
+        );
+        assert!(
+            serde_json::from_value::<crate::pb::IdRequest>(serde_json::json!({"id": "nope"}))
+                .is_err()
+        );
     }
 }

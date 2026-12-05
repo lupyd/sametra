@@ -1,0 +1,4 @@
+# pnpm runs dependency build scripts only when allowed here. @bufbuild/buf's
+# fetches the buf binary that generates the protobuf code (pnpm proto).
+allowBuilds:
+  "@bufbuild/buf": true

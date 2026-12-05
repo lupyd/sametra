@@ -40,13 +40,30 @@ fn toml_str(s: &str) -> String {
 
 /// The harness command for one session. `server`: the argv that starts Sametra's
 /// MCP server (stdio).
-pub fn harness_argv(policy: &Policy, server: &[String], prompt: &str, ledger: &Ledger) -> Result<Vec<String>, String> {
+pub fn harness_argv(
+    policy: &Policy,
+    server: &[String],
+    prompt: &str,
+    ledger: &Ledger,
+) -> Result<Vec<String>, String> {
     let a = &policy.agent;
+    let Some((server_cmd, server_args)) = server.split_first() else {
+        return Err("no command to start Sametra's MCP server".into());
+    };
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut argv = match a.harness.as_str() {
         "claude" | "claude-code" => {
-            let mcp = json!({"mcpServers": {"sametra": {"command": server[0], "args": &server[1..]}}});
-            let mut v = s(&["claude", "-p", prompt, "--output-format", "json", "--strict-mcp-config", "--mcp-config"]);
+            let mcp =
+                json!({"mcpServers": {"sametra": {"command": server_cmd, "args": server_args}}});
+            let mut v = s(&[
+                "claude",
+                "-p",
+                prompt,
+                "--output-format",
+                "json",
+                "--strict-mcp-config",
+                "--mcp-config",
+            ]);
             v.push(mcp.to_string());
             v.extend(s(&["--allowedTools", "mcp__sametra"]));
             if let Some(usd) = policy.session_usd(ledger) {
@@ -55,30 +72,71 @@ pub fn harness_argv(policy: &Policy, server: &[String], prompt: &str, ledger: &L
             v
         }
         "codex" => {
-            let args = toml::Value::Array(server[1..].iter().map(|x| toml::Value::String(x.clone())).collect());
-            let mut v = s(&["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "-c"]);
-            v.push(format!("mcp_servers.sametra.command={}", toml_str(&server[0])));
+            let args = toml::Value::Array(
+                server_args
+                    .iter()
+                    .map(|x| toml::Value::String(x.clone()))
+                    .collect(),
+            );
+            let mut v = s(&[
+                "codex",
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "-c",
+            ]);
+            v.push(format!(
+                "mcp_servers.sametra.command={}",
+                toml_str(server_cmd)
+            ));
             v.push("-c".into());
             v.push(format!("mcp_servers.sametra.args={args}"));
             v.push(prompt.into());
             v
         }
         // Gemini CLI reads MCP servers from its settings: run `sametra connect gemini` once
-        "gemini" => s(&["gemini", "-p", prompt, "--output-format", "json", "--allowed-mcp-server-names", "sametra", "--approval-mode", "yolo"]),
+        "gemini" => s(&[
+            "gemini",
+            "-p",
+            prompt,
+            "--output-format",
+            "json",
+            "--allowed-mcp-server-names",
+            "sametra",
+            "--approval-mode",
+            "yolo",
+        ]),
+        "command" if a.command.is_empty() => {
+            return Err("agent.harness 'command' needs agent.command, the argv to run".into());
+        }
         "command" => {
-            let mut v: Vec<String> = a.command.iter().map(|x| x.replace("{prompt}", prompt)).collect();
+            let mut v: Vec<String> = a
+                .command
+                .iter()
+                .map(|x| x.replace("{prompt}", prompt))
+                .collect();
             if !a.command.iter().any(|x| x.contains("{prompt}")) {
                 v.push(prompt.into());
             }
             v
         }
-        h => return Err(format!("agent.harness '{h}': use claude, codex, gemini, or command")),
+        h => {
+            return Err(format!(
+                "agent.harness '{h}': use claude, codex, gemini, or command"
+            ));
+        }
     };
     if let Some(m) = &a.model
         && a.harness != "command"
     {
         // the prompt is the last argument for codex; flags go before it
-        let at = if a.harness == "codex" { argv.len() - 1 } else { argv.len() };
+        let at = if a.harness == "codex" {
+            argv.len() - 1
+        } else {
+            argv.len()
+        };
         argv.splice(at..at, ["--model".to_string(), m.clone()]);
     }
     Ok(argv)
@@ -86,18 +144,35 @@ pub fn harness_argv(policy: &Policy, server: &[String], prompt: &str, ledger: &L
 
 /// Run one session; its stdout, or an error. Stopped after `limit`.
 pub fn run_session(argv: &[String], limit: Duration) -> Result<String, String> {
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
+    let Some((cmd, args)) = argv.split_first() else {
+        return Err("no harness command to run".into());
+    };
+    let mut child = Command::new(cmd)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("could not run {}: {e} (is it installed and on PATH?)", argv[0]))?;
-    let mut out = child.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
+        .map_err(|e| format!("could not run {}: {e} (is it installed and on PATH?)", cmd))?;
+    let Some(mut out) = child.stdout.take() else {
+        let _ = child.kill();
+        return Err(format!("could not read the output of {}", cmd));
+    };
+    // read as it comes, so what the harness printed before a stop is kept even
+    // if its own children still hold the pipe open (we don't wait for them)
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let (done_tx, done) = std::sync::mpsc::channel::<()>();
+    let sink = got.clone();
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let _ = tx.send(s);
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = out.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut g) = sink.lock() {
+                g.extend_from_slice(&chunk[..n]);
+            }
+        }
+        let _ = done_tx.send(());
     });
     let end = Instant::now() + limit;
     let status = loop {
@@ -111,28 +186,53 @@ pub fn run_session(argv: &[String], limit: Duration) -> Result<String, String> {
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    // a stopped harness's own children may still hold the pipe open: do not wait on them
-    let out = rx.recv_timeout(if status.is_some() { Duration::from_secs(30) } else { Duration::from_secs(2) }).unwrap_or_default();
+    let _ = done.recv_timeout(if status.is_some() {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(2)
+    });
+    let out = got
+        .lock()
+        .map(|g| String::from_utf8_lossy(&g).into_owned())
+        .unwrap_or_default();
     match status {
-        None => tracing::warn!(secs = limit.as_secs(), "session stopped at agent.max_session"),
-        Some(st) if !st.success() => tracing::warn!(harness = %argv[0], status = %st, "harness exited with an error"),
+        None => tracing::warn!(
+            secs = limit.as_secs(),
+            "session stopped at agent.max_session"
+        ),
+        Some(st) if !st.success() => {
+            tracing::warn!(harness = %cmd, status = %st, "harness exited with an error")
+        }
         _ => {}
     }
     Ok(out)
 }
 
 fn secs_to_next_utc_day() -> u64 {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     86400 - now % 86400 + 5
 }
 
 fn unread(client: &Client) -> u64 {
-    client.call_json("info", Value::Null).ok().and_then(|v| v["unread"].as_u64()).unwrap_or(0)
+    client
+        .call_json("info", Value::Null)
+        .ok()
+        .and_then(|v| v["unread"].as_u64())
+        .unwrap_or(0)
 }
 
 /// Run sessions until stopped (or one, with `once`). `print`: show the harness
 /// command for the next session instead of running it.
-pub fn run(policy: &Policy, server: &[String], client: &Client, once: bool, print: bool) -> Result<(), String> {
+pub fn run(
+    policy: &Policy,
+    server: &[String],
+    client: &Client,
+    once: bool,
+    print: bool,
+) -> Result<(), String> {
     let every = duration(&policy.agent.every)?;
     let poll = duration(&policy.agent.poll)?;
     let max_session = duration(&policy.agent.max_session)?;
@@ -168,7 +268,10 @@ pub fn run(policy: &Policy, server: &[String], client: &Client, once: bool, prin
         ledger = policy.ledger();
         policy.charge(&mut ledger, &usage);
         policy.save_ledger(&ledger);
-        let cost = usage.usd.map(|u| format!("${u:.4}")).unwrap_or_else(|| "cost not reported".into());
+        let cost = usage
+            .usd
+            .map(|u| format!("${u:.4}"))
+            .unwrap_or_else(|| "cost not reported".into());
         tracing::info!(input_tokens = usage.input, output_tokens = usage.output, cost = %cost, usd_today = ledger.usd_day, tokens_today = ledger.tokens_day, "session done");
         if once {
             return Ok(());
@@ -190,40 +293,80 @@ mod tests {
     fn harness_commands() {
         let server = s(&["/bin/sametra", "mcp", "--node", "--data", "/d"]);
         let l = Ledger::default();
-        let p = Policy::parse("[agent]\nmodel = \"m1\"\n[budget]\nusd_per_session = 0.5\nusd_per_day = 0.3").unwrap();
+        let p = Policy::parse(
+            "[agent]\nmodel = \"m1\"\n[budget]\nusd_per_session = 0.5\nusd_per_day = 0.3",
+        )
+        .unwrap();
         let a = harness_argv(&p, &server, "go", &l).unwrap();
         assert_eq!(a[..3], s(&["claude", "-p", "go"]));
-        let cfg: Value = serde_json::from_str(&a[a.iter().position(|x| x == "--mcp-config").unwrap() + 1]).unwrap();
-        assert_eq!(cfg["mcpServers"]["sametra"]["args"], json!(["mcp", "--node", "--data", "/d"]));
-        assert!(a.windows(2).any(|w| w == ["--max-budget-usd", "0.3000"]), "the smaller of session and what is left today");
+        let cfg: Value =
+            serde_json::from_str(&a[a.iter().position(|x| x == "--mcp-config").unwrap() + 1])
+                .unwrap();
+        assert_eq!(
+            cfg["mcpServers"]["sametra"]["args"],
+            json!(["mcp", "--node", "--data", "/d"])
+        );
+        assert!(
+            a.windows(2).any(|w| w == ["--max-budget-usd", "0.3000"]),
+            "the smaller of session and what is left today"
+        );
         assert!(a.ends_with(&s(&["--model", "m1"])));
 
         let p = Policy::parse("[agent]\nharness = \"codex\"\nmodel = \"m2\"").unwrap();
         let a = harness_argv(&p, &server, "go", &l).unwrap();
         assert_eq!(a[..2], s(&["codex", "exec"]));
         assert!(a.contains(&"mcp_servers.sametra.command=\"/bin/sametra\"".to_string()));
-        assert!(a.contains(&"mcp_servers.sametra.args=[\"mcp\", \"--node\", \"--data\", \"/d\"]".to_string()));
-        assert!(a.ends_with(&s(&["--model", "m2", "go"])), "the prompt stays last");
+        assert!(a.contains(
+            &"mcp_servers.sametra.args=[\"mcp\", \"--node\", \"--data\", \"/d\"]".to_string()
+        ));
+        assert!(
+            a.ends_with(&s(&["--model", "m2", "go"])),
+            "the prompt stays last"
+        );
 
-        let p = Policy::parse("[agent]\nharness = \"command\"\ncommand = [\"bot\", \"--ask={prompt}\"]").unwrap();
-        assert_eq!(harness_argv(&p, &server, "go", &l).unwrap(), s(&["bot", "--ask=go"]));
+        let p = Policy::parse(
+            "[agent]\nharness = \"command\"\ncommand = [\"bot\", \"--ask={prompt}\"]",
+        )
+        .unwrap();
+        assert_eq!(
+            harness_argv(&p, &server, "go", &l).unwrap(),
+            s(&["bot", "--ask=go"])
+        );
         let p = Policy::parse("[agent]\nharness = \"command\"\ncommand = [\"bot\"]").unwrap();
-        assert_eq!(harness_argv(&p, &server, "go", &l).unwrap(), s(&["bot", "go"]));
+        assert_eq!(
+            harness_argv(&p, &server, "go", &l).unwrap(),
+            s(&["bot", "go"])
+        );
         let p = Policy::parse("[agent]\nharness = \"emacs\"").unwrap();
         assert!(harness_argv(&p, &server, "go", &l).is_err());
     }
 
     #[test]
     fn prompt_carries_focus_and_standing_instructions() {
-        let p = Policy::parse(&format!("[agent]\nprompt = \"Be brief.\"\n[focus]\nmode = \"only\"\ntopics = [\"{}\"]", "b".repeat(64))).unwrap();
+        const T: &str = "bbbbbbbb-bbbb-7bbb-bbbb-bbbbbbbbbbbb";
+        let p = Policy::parse(&format!(
+            "[agent]\nprompt = \"Be brief.\"\n[focus]\nmode = \"only\"\ntopics = [\"{T}\"]"
+        ))
+        .unwrap();
         let t = session_prompt(&p, 3);
-        assert!(t.contains("3 are waiting") && t.contains("Work only in") && t.contains(&"b".repeat(64)) && t.ends_with("Be brief."));
+        assert!(
+            t.contains("3 are waiting")
+                && t.contains("Work only in")
+                && t.contains(T)
+                && t.ends_with("Be brief.")
+        );
     }
 
     #[test]
     fn sessions_are_stopped_at_the_limit() {
         let t = Instant::now();
-        let out = run_session(&s(&["sh", "-c", "echo hi; sleep 30"]), Duration::from_millis(300)).unwrap();
+        let out = run_session(
+            // `sleep` isn't last, so every shell runs it as a child that keeps
+            // the pipe open after the shell itself is stopped
+            &s(&["sh", "-c", "echo hi; sleep 30; echo late"]),
+            Duration::from_millis(300),
+        )
+        .unwrap();
         assert!(t.elapsed() < Duration::from_secs(5));
         assert_eq!(out, "hi\n");
     }

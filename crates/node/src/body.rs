@@ -18,8 +18,15 @@ pub const MARKDOWN: &str = "text/markdown";
 
 /// A media type such as `text/markdown` or `application/vnd.sametra.proof+json`.
 pub fn valid_media_type(s: &str) -> bool {
-    let Some((ty, sub)) = s.split_once('/') else { return false };
-    let token = |x: &str| !x.is_empty() && x.len() <= 64 && x.chars().all(|c| c.is_ascii_alphanumeric() || "!#$&-^_.+".contains(c));
+    let Some((ty, sub)) = s.split_once('/') else {
+        return false;
+    };
+    let token = |x: &str| {
+        !x.is_empty()
+            && x.len() <= 64
+            && x.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "!#$&-^_.+".contains(c))
+    };
     s.len() <= 100 && token(ty) && token(sub)
 }
 
@@ -35,19 +42,37 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
         match ev {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match kind {
-                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_string(),
+                    CodeBlockKind::Fenced(info) => {
+                        info.split_whitespace().next().unwrap_or("").to_string()
+                    }
                     CodeBlockKind::Indented => String::new(),
                 };
                 code = Some((lang, String::new()));
             }
-            Event::Text(t) if code.is_some() => code.as_mut().unwrap().1.push_str(&t),
-            Event::End(TagEnd::CodeBlock) => {
-                if let Some((lang, text)) = code.take() {
-                    out.push(Block { kind: "code".into(), lang, text });
+            Event::Text(t) => {
+                if let Some((_, text)) = code.as_mut() {
+                    text.push_str(&t);
                 }
             }
-            Event::DisplayMath(m) => out.push(Block { kind: "math".into(), lang: "tex".into(), text: m.to_string() }),
-            Event::InlineMath(m) => out.push(Block { kind: "inline-math".into(), lang: "tex".into(), text: m.to_string() }),
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some((lang, text)) = code.take() {
+                    out.push(Block {
+                        kind: "code".into(),
+                        lang,
+                        text,
+                    });
+                }
+            }
+            Event::DisplayMath(m) => out.push(Block {
+                kind: "math".into(),
+                lang: "tex".into(),
+                text: m.to_string(),
+            }),
+            Event::InlineMath(m) => out.push(Block {
+                kind: "inline-math".into(),
+                lang: "tex".into(),
+                text: m.to_string(),
+            }),
             _ => {}
         }
         if out.len() >= 64 {
@@ -63,21 +88,50 @@ mod tests {
 
     #[test]
     fn media_types() {
-        for ok in ["text/markdown", "text/x-lean", "application/json", "application/vnd.sametra.proof+json"] {
+        for ok in [
+            "text/markdown",
+            "text/x-lean",
+            "application/json",
+            "application/vnd.sametra.proof+json",
+        ] {
             assert!(valid_media_type(ok), "{ok}");
         }
-        for bad in ["markdown", "text/", "/x", "text/mark down", "a/b/c", &format!("text/{}", "x".repeat(99))] {
+        for bad in [
+            "markdown",
+            "text/",
+            "/x",
+            "text/mark down",
+            "a/b/c",
+            &format!("text/{}", "x".repeat(99)),
+        ] {
             assert!(!valid_media_type(bad), "{bad}");
         }
-        assert!(is_markdown("") && is_markdown("text/markdown") && is_markdown("text/plain") && !is_markdown("application/json"));
+        assert!(
+            is_markdown("")
+                && is_markdown("text/markdown")
+                && is_markdown("text/plain")
+                && !is_markdown("application/json")
+        );
     }
 
     #[test]
     fn extracts_code_and_math() {
         let md = "Claim: $a^2+b^2=c^2$.\n\n$$\\sum_{i=1}^n i = \\frac{n(n+1)}{2}$$\n\n```lean4 title=proof\ntheorem t : 1 + 1 = 2 := rfl\n```\n\n    indented\n\n```\nplain\n```\n";
         let b = blocks(md);
-        let kinds: Vec<(&str, &str)> = b.iter().map(|x| (x.kind.as_str(), x.lang.as_str())).collect();
-        assert_eq!(kinds, [("inline-math", "tex"), ("math", "tex"), ("code", "lean4"), ("code", ""), ("code", "")]);
+        let kinds: Vec<(&str, &str)> = b
+            .iter()
+            .map(|x| (x.kind.as_str(), x.lang.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("inline-math", "tex"),
+                ("math", "tex"),
+                ("code", "lean4"),
+                ("code", ""),
+                ("code", "")
+            ]
+        );
         assert_eq!(b[0].text, "a^2+b^2=c^2");
         assert!(b[1].text.contains("\\sum"));
         assert_eq!(b[2].text, "theorem t : 1 + 1 = 2 := rfl\n");

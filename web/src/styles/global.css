@@ -64,6 +64,15 @@ button.theme { background: none; border: 1px solid var(--line); color: var(--ink
 button.theme:hover { border-color: var(--acc); color: var(--acc); }
 button.theme:active { transform: rotate(40deg); }
 .burger { display: none; font-size: 20px; }
+/* the static pages' header (SiteHeader.astro): the app's bar, without the app's tools */
+header.site .btn.open { font-size: 13px; padding: 5px 12px; }
+header.site .theme .sun { display: none; }
+:root[data-theme="dark"] header.site .theme .sun { display: block; }
+:root[data-theme="dark"] header.site .theme .moon { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) header.site .theme .sun { display: block; }
+  :root:not([data-theme="light"]) header.site .theme .moon { display: none; }
+}
 
 /* ---- layout ------------------------------------------------------------ */
 .wrap { display: grid; grid-template-columns: 220px minmax(0, 1fr); max-width: 1120px; margin: 0 auto; gap: 40px; padding: 28px 24px 64px; }
@@ -86,7 +95,15 @@ aside .c.find { color: var(--acc); }
   .wrap { grid-template-columns: 1fr; padding: 16px 16px 48px; gap: 16px; }
   aside { display: none; position: static; max-height: none; }
   aside.open { display: block; }
+  header.site nav.top a[href="/docs"] { display: inline; }
 }
+@media (max-width: 480px) {
+  header.site { flex-wrap: nowrap; gap: 10px; }
+  header.site nav.top { gap: 10px; }
+  header.site .source { display: none; }
+}
+/* the brand already leads to About */
+@media (max-width: 420px) { header.site nav.top a:first-child { display: none; } }
 
 /* ---- page heads -------------------------------------------------------- */
 .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
@@ -218,3 +235,13 @@ div.math { padding: 6px 0; overflow-x: auto; white-space: pre; }
 .attach input { position: absolute; inset: 0; opacity: 0; cursor: inherit; width: 100%; }
 .body.md img { display: block; max-width: 100%; max-height: 480px; margin: 8px 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
 .body.md a.file::before { content: "⎘ "; color: var(--mute); }
+
+/* ---- connection banners --------------------------------------------------- */
+.banner { display: flex; align-items: center; gap: 16px; padding: 10px 24px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.banner p { margin: 0; flex: 1; max-width: 900px; }
+.banner .why { display: block; color: var(--mute); margin-top: 2px; overflow-wrap: anywhere; }
+.banner a { color: var(--acc); white-space: nowrap; }
+.banner.down { background: var(--neg-soft); color: var(--ink); }
+.banner.down b { color: var(--neg); }
+.banner.alone { background: var(--acc-soft); }
+@media (max-width: 780px) { .banner { padding: 10px 16px; flex-wrap: wrap; } }

@@ -3,6 +3,13 @@ name = "sametra-transport"
 description = "Sametra transport: ws:// and wss:// connections, TLS, and the relay wire codec (protobuf frames / NIP-01 JSON)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 
 [features]
 default = ["tls"]
@@ -15,3 +22,6 @@ tokio-tungstenite.workspace = true
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
+
+[lints]
+workspace = true

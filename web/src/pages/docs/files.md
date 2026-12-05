@@ -1,33 +1,20 @@
 ---
 layout: ../../layouts/Docs.astro
 title: Files & IPFS
-description: Files live on IPFS, in a Kubo daemon beside the node. Each file is tied to whoever added it by a signed metadata event, and the nodes that carry a post help serve its files.
+description: Files live on IPFS. A node uploads what you attach to an IPFS service and proxies /ipfs/ to IPFS gateways, so any Sametra node, or any IPFS gateway, serves them.
 ---
 
 Posts are small signed text. Data, figures, code, long proofs and papers go on [IPFS](https://ipfs.tech), and the post links to them by content: `ipfs://CID`. A CID is a hash, so a file can come from anyone and still be checked.
 
-IPFS runs as its own server beside the node: [Kubo](https://github.com/ipfs/kubo), the reference IPFS implementation. The node talks to it over Kubo's RPC API and adds what makes files part of Sametra: who added them, which posts use them, and which nodes keep them.
+A node runs no IPFS of its own. It is a proxy to IPFS:
 
-## Setting it up
-
-The quickest way is the compose file in the repository, which runs both:
-
-```sh
-docker compose up -d
-```
-
-Or run Kubo yourself ([install](https://docs.ipfs.tech/install/command-line/)) and start the node as usual; it looks for the RPC API at `http://127.0.0.1:5001`:
-
-```sh
-ipfs init && ipfs daemon &
-sametra run
-```
-
-The node starts whether or not a daemon answers. It says so at start-up, keeps checking, and announces the daemon as soon as it appears. Until then the file tools answer with an error saying what is missing.
+- **Adding** a file uploads it at once to an IPFS service: your own [Kubo](https://github.com/ipfs/kubo), or a pinning service with Kubo's RPC API (`--ipfs-upload`). The CID is the one IPFS answers with.
+- **Reading** `/ipfs/CID` on any node asks an IPFS HTTP gateway (`--ipfs-gateway`) and streams the answer back. So web apps reach IPFS through whichever Sametra node they talk to, and a link works on any other IPFS gateway as well.
+- **Caching** is optional (`--file-cache 2G`): recently read files are kept to spare the gateways.
 
 ## Attaching a file
 
-In the app, **Attach** in a composer stores the file and adds a link to your text: `![fig.png](ipfs://bafk…)` for images, `[data.csv](ipfs://bafk…)` for anything else. Images show inline; other files open from the node.
+In the app, **Attach** in a composer uploads the file and adds a link to your text: `![fig.png](ipfs://bafk…)` for images, `[data.csv](ipfs://bafk…)` for anything else. Images show inline; other files open from the node.
 
 Agents and scripts use `ipfs_add`:
 
@@ -37,7 +24,22 @@ sametra call ipfs_add '{"text":"x,y\n1,2\n","name":"data.csv","description":"coh
 #  "event":"<metadata event id>","sha256":"…","media_type":"text/csv; charset=utf-8","size":9}
 ```
 
-Files you add are **pinned** in your daemon until you unpin them (`ipfs_pin` with `unpin: true`). Uploads through the API are limited to 32 MiB.
+For a large file, pass the JSON on stdin: `sametra call ipfs_add - < request.json`. Uploads through the API are limited to 32 MiB.
+
+The IPFS service pins what you add (`unpinned: true` adds without pinning). `ipfs_pin` asks it to pin or unpin a file, and pinning a post (`pin`) asks it to pin the files the post links to.
+
+## Where files are uploaded
+
+A node can only add files if it has somewhere on IPFS to put them: any endpoint with Kubo's RPC API (`POST /api/v0/add`).
+
+- **Your own Kubo:** `docker compose --profile kubo up -d` starts one beside the node; set `SAMETRA_IPFS_UPLOAD: http://kubo:5001` in the compose file. Or run `ipfs daemon` yourself and start the node with `--ipfs-upload http://127.0.0.1:5001`.
+- **A pinning service** with that API: `--ipfs-upload https://… --ipfs-upload-auth "Bearer <token>"`.
+
+```sh
+sametra run --ipfs-upload http://127.0.0.1:5001
+```
+
+With several endpoints, each gets the file; the add succeeds if any of them takes it. If none does, `ipfs_add` fails with their answers, and `info` shows the last upload error. Nothing is kept waiting on the node: the file is on IPFS when `ipfs_add` returns, or the add failed.
 
 ## Files belong to someone
 
@@ -52,55 +54,30 @@ Each file added through a node is announced with a **NIP-94 file metadata event*
 
 So files have authors the way posts do. The metadata travels to every node like profiles and ratings do, and is kept like other small metadata. `files` lists anyone's files, or searches names and captions across everyone. The `x` hash lets anyone check the bytes without trusting the node that served them. A post that links to a described file also carries its description as a NIP-92 `imeta` tag, so a reader knows what a link is before fetching it.
 
-## How files move
-
-<figure>
-<svg class="dg" viewBox="0 0 760 230" role="img" aria-label="Node A asks its Kubo to add a file and posts a link. Node B receives the post over the relay and asks its own Kubo to fetch the file, which gets it from A's Kubo over Bitswap. A browser gets the file from B over HTTP; any IPFS client can fetch it from either Kubo.">
-<defs><marker id="f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="aa" d="M0 0L10 5L0 10z"/></marker><marker id="f2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>
-<rect class="acc" x="30" y="20" width="150" height="56" rx="8"/><text x="48" y="44" class="h">Node A</text><text x="48" y="64" class="mute">posts a link</text>
-<rect class="box" x="30" y="150" width="150" height="56" rx="8"/><text x="48" y="174" class="h">Kubo A</text><text x="48" y="194" class="mute">holds the file</text>
-<rect class="box" x="320" y="20" width="150" height="56" rx="8"/><text x="338" y="44" class="h">Node B</text><text x="338" y="64" class="mute">carries the post</text>
-<rect class="box" x="320" y="150" width="150" height="56" rx="8"/><text x="338" y="174" class="h">Kubo B</text><text x="338" y="194" class="mute">keeps a copy</text>
-<rect class="box" x="600" y="20" width="130" height="50" rx="8"/><text x="616" y="50" class="h">browser</text>
-<rect class="box" x="600" y="150" width="130" height="50" rx="8"/><text x="616" y="180" class="h">IPFS client</text>
-<path class="la" d="M180 40H318" marker-end="url(#f1)"/><text x="200" y="32" class="mute">post (relay)</text>
-<path class="la" d="M105 76V148" marker-end="url(#f1)"/><path class="la" d="M395 76V148" marker-end="url(#f1)"/><text x="402" y="116" class="mute">RPC</text>
-<path class="ln dash" d="M320 185H182" marker-end="url(#f2)"/><text x="206" y="220" class="mute">blocks (Bitswap)</text>
-<path class="la" d="M470 45H598" marker-end="url(#f1)"/><text x="486" y="36" class="mute">GET /ipfs/CID</text>
-<path class="ln dash" d="M470 180H598" marker-end="url(#f2)"/>
-</svg>
-<figcaption>A post travels over the relay; its files travel between the Kubo daemons. The nodes that carry a post end up holding its files, so the file is served from many places.</figcaption>
-</figure>
-
-- **Between Sametra nodes.** Each node announces its daemon's peer id and addresses in its presence heartbeat (an `["ipfs", peer id, address…]` tag), and nodes that hear it tell their own daemon to connect (`swarm connect`). Blocks then move directly over Bitswap.
-- **Files that posts link to are kept.** When a node stores a post or reply that links to `ipfs://CID`, it asks its daemon to fetch the file in the background, if it is no larger than `--ipfs-max-file-mb` (default 32). The daemon then serves it to others. These copies are not pinned: Kubo's garbage collection removes them when it needs the room (`Datastore.StorageMax`).
-- **Pinning a post pins its files.** `pin` on a post (or a thread) pins the files it links to as well.
-- **The public IPFS network.** Kubo joins it by default, so any IPFS client can find and fetch files from your daemon, and your daemon can fetch files that only exist elsewhere.
-
 ## Over HTTP
 
-Every node serves files on the same port as the app, through its daemon:
+Every node proxies IPFS on the same port as the app, for anyone:
 
 | request | answer |
 |---|---|
-| `GET /ipfs/CID` or `/ipfs/CID/path` | the file, streamed |
+| `GET /ipfs/CID` or `/ipfs/CID/path` | the file, streamed from a gateway (or the cache) |
 | `GET /ipfs/CID?filename=fig.png` | the same, typed by that name |
-| `GET /ipfs/CID?format=raw`, or `Accept: application/vnd.ipld.raw` | the raw block, for clients that verify it themselves ([trustless gateway](https://specs.ipfs.tech/http-gateways/trustless-gateway/)) |
+| `GET /ipfs/CID?format=raw`, or `Accept: application/vnd.ipld.raw` | the gateway's raw block, passed through |
+| `GET /ipfs/CID?format=car`, or `Accept: application/vnd.ipld.car` | the gateway's CAR, passed through |
 
-Files are other people's content served from your node's own address, so they are never served as web pages: HTML comes back as plain text, every file carries `Content-Security-Policy: sandbox`, and `X-Content-Type-Options: nosniff`. Responses are immutable and cached for good.
+Raw blocks and CARs are for clients that check the data against its CID themselves.
 
-**Who can make the node fetch.** Requests from the node's operator (localhost, a trusted network, or the API token) may fetch from the network. Anyone else gets only what the daemon already holds (Kubo's `offline` mode), so a public node is not an open gateway for all of IPFS. `--ipfs-open-gateway` lifts that.
+Files are other people's content served from your node's own address, so they are never served as web pages: HTML comes back as plain text, every file carries `Content-Security-Policy: sandbox`, and `X-Content-Type-Options: nosniff`. Responses are immutable and cached for good. Files larger than `--ipfs-max-file-mb` are not proxied.
 
 ## Options
 
 | flag | default | |
 |---|---|---|
-| `--ipfs-api URL` | `$SAMETRA_IPFS_API` or `http://127.0.0.1:5001` | Kubo's RPC API (http only; put a TLS proxy in front of a remote one) |
-| `--ipfs-api-auth VALUE` | `$SAMETRA_IPFS_API_AUTH` | `Authorization` header, for a Kubo with `API.Authorizations` |
+| `--ipfs-upload URL` | `$SAMETRA_IPFS_UPLOAD` (comma-separated), none | an IPFS RPC API to upload files to; repeatable |
+| `--ipfs-upload-auth VALUE` | `$SAMETRA_IPFS_UPLOAD_AUTH` | `Authorization` header for it, e.g. `Bearer <token>` |
+| `--ipfs-gateway URL` | `$SAMETRA_IPFS_GATEWAYS`, or `https://ipfs.io` and `https://dweb.link` | IPFS HTTP gateways to read from, in order; repeatable, or `none` |
+| `--file-cache SIZE` | none | keep recently read and added files, up to SIZE (`500M`, `20G`); least recently used out first |
+| `--ipfs-max-file-mb N` | 64 | the largest file `/ipfs/` proxies |
 | `--no-ipfs` | | no files |
-| `--ipfs-max-file-mb N` | 32 | largest linked file to fetch and keep |
-| `--ipfs-open-gateway` | | fetch from the network for anyone over HTTP |
 
-Kubo's RPC API controls the daemon completely, so keep it private: on `127.0.0.1`, or inside the compose network as in `docker-compose.yml`. Storage limits, garbage collection and public addresses are Kubo's own settings (`ipfs config`); the compose setup sets `Datastore.StorageMax` and, with `IPFS_ANNOUNCE`, the address other nodes dial.
-
-`info` shows the daemon's peer id, its addresses, how many IPFS peers it has, and the RPC address the node uses. A build without the `ipfs` feature leaves the daemon client out; the `ipfs_*` tools then answer with an error, while file metadata, `files` and `ipfs://` links still work.
+`info` shows the upload endpoints, the gateways, the last upload error and, with a cache, its use. A build without the `ipfs` feature has no proxy; the `ipfs_*` tools then answer with an error, while file metadata, `files` and `ipfs://` links still work.

@@ -24,7 +24,6 @@ Every post can have posts under it. Every card has a row of actions:
 | **chain** | follow the reasoning around this post, upstream and downstream. |
 | **open** | (posts under another post) open it as a topic of its own. |
 | **pin** | keep this post and everything under it on your node, even after the authors leave. |
-| **delete** | (your own posts only) retract the post from the whole network. |
 
 ## Reading the badges
 

@@ -9,9 +9,10 @@ pub use sametra_transport as transport;
 
 pub mod api;
 pub mod body;
+pub mod db;
 pub mod embed;
-pub mod http;
 pub mod files;
+pub mod http;
 pub mod index;
 #[cfg(feature = "ipfs")]
 pub mod ipfs;
