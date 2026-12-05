@@ -122,6 +122,20 @@ async fn spa_routes_and_assets() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_early_error_reaches_the_client_whole() {
+    // refused before its body is read: the node must not reset the connection
+    // (which would lose the response) while the client is still sending
+    let n = spawn(|_| {}).await;
+    let body = vec![b'x'; 512 * 1024];
+    for _ in 0..5 {
+        let r = n
+            .post_raw("/api/info", "Content-Type: text/plain\r\n", &body)
+            .await;
+        assert_eq!(r.status, 415);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn api_transport_rules() {
     let n = spawn(|_| {}).await;
     // method

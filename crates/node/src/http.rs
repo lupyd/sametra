@@ -83,6 +83,37 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(
     peer: SocketAddr,
     secure: bool,
 ) -> std::io::Result<()> {
+    let r = route(node, &mut sock, peer, secure).await;
+    if r.is_ok() {
+        linger(&mut sock).await;
+    }
+    r
+}
+
+/// After the response (whose end shut down our side), read and discard what the
+/// client still sends, briefly, until it closes. Closing a socket with unread
+/// bytes makes the kernel send a reset, which can destroy the response before
+/// the client reads it: an error answered before its body was read, say.
+async fn linger<S: AsyncRead + Unpin>(sock: &mut S) {
+    let mut chunk = [0u8; 4096];
+    let mut left: usize = 8 << 20;
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while left > 0 {
+            match sock.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => left = left.saturating_sub(n),
+            }
+        }
+    })
+    .await;
+}
+
+async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
+    node: Arc<Node>,
+    mut sock: &mut S,
+    peer: SocketAddr,
+    secure: bool,
+) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(2048);
     let head_end = loop {
         let mut chunk = [0u8; 2048];

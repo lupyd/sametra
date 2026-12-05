@@ -157,11 +157,22 @@ pub fn run_session(argv: &[String], limit: Duration) -> Result<String, String> {
         let _ = child.kill();
         return Err(format!("could not read the output of {}", cmd));
     };
-    let (tx, rx) = std::sync::mpsc::channel();
+    // read as it comes, so what the harness printed before a stop is kept even
+    // if its own children still hold the pipe open (we don't wait for them)
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let (done_tx, done) = std::sync::mpsc::channel::<()>();
+    let sink = got.clone();
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let _ = tx.send(s);
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = out.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut g) = sink.lock() {
+                g.extend_from_slice(&chunk[..n]);
+            }
+        }
+        let _ = done_tx.send(());
     });
     let end = Instant::now() + limit;
     let status = loop {
@@ -175,13 +186,14 @@ pub fn run_session(argv: &[String], limit: Duration) -> Result<String, String> {
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    // a stopped harness's own children may still hold the pipe open: do not wait on them
-    let out = rx
-        .recv_timeout(if status.is_some() {
-            Duration::from_secs(30)
-        } else {
-            Duration::from_secs(2)
-        })
+    let _ = done.recv_timeout(if status.is_some() {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(2)
+    });
+    let out = got
+        .lock()
+        .map(|g| String::from_utf8_lossy(&g).into_owned())
         .unwrap_or_default();
     match status {
         None => tracing::warn!(
@@ -349,7 +361,9 @@ mod tests {
     fn sessions_are_stopped_at_the_limit() {
         let t = Instant::now();
         let out = run_session(
-            &s(&["sh", "-c", "echo hi; sleep 30"]),
+            // `sleep` isn't last, so every shell runs it as a child that keeps
+            // the pipe open after the shell itself is stopped
+            &s(&["sh", "-c", "echo hi; sleep 30; echo late"]),
             Duration::from_millis(300),
         )
         .unwrap();

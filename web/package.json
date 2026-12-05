@@ -2,6 +2,7 @@
   "name": "sametra-web",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.25.1",
   "scripts": {
     "proto": "node scripts/proto.mjs",
     "dev": "pnpm proto && astro dev",

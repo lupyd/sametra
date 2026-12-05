@@ -208,19 +208,32 @@ impl request_response::Codec for Codec {
     }
 }
 
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    /// reaching nodes that take no inbound connections: public nodes relay for
-    /// them (server), every node can be reached through a relay (client), and a
-    /// relayed link becomes direct where hole punching works (dcutr)
-    relay: Toggle<relay::Behaviour>,
-    relay_client: relay::client::Behaviour,
-    dcutr: dcutr::Behaviour,
-    identify: identify::Behaviour,
-    ping: ping::Behaviour,
-    kad: kad::Behaviour<kad::store::MemoryStore>,
-    gossip: gossipsub::Behaviour,
-    req: request_response::Behaviour<Codec>,
+use behaviour::{Behaviour, BehaviourEvent};
+mod behaviour {
+    // The derive matches on every sub-behaviour's events, and some can't happen
+    // (their event type is uninhabited), which newer compilers call unreachable
+    // code. Attributes on the struct don't reach the generated impl, so the
+    // derive lives in this module, with nothing else in it.
+    #![allow(
+        unreachable_code,
+        reason = "inside the NetworkBehaviour derive's expansion"
+    )]
+    use super::*;
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct Behaviour {
+        /// reaching nodes that take no inbound connections: public nodes relay for
+        /// them (server), every node can be reached through a relay (client), and a
+        /// relayed link becomes direct where hole punching works (dcutr)
+        pub(super) relay: Toggle<relay::Behaviour>,
+        pub(super) relay_client: relay::client::Behaviour,
+        pub(super) dcutr: dcutr::Behaviour,
+        pub(super) identify: identify::Behaviour,
+        pub(super) ping: ping::Behaviour,
+        pub(super) kad: kad::Behaviour<kad::store::MemoryStore>,
+        pub(super) gossip: gossipsub::Behaviour,
+        pub(super) req: request_response::Behaviour<Codec>,
+    }
 }
 
 // ---- the handle the rest of the node uses ------------------------------------
