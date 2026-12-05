@@ -129,6 +129,17 @@ message Error { string message = 1; }
 message Empty {}
 
 // Generic acknowledgement.
+// Events signed elsewhere, typically by a browser holding its own key: each is
+// checked like any event from the network, then kept and relayed. Anyone may
+// publish to any node; nodes limit the rate.
+message PublishRequest { repeated Event events = 1; }
+
+// A write tool run for a key this node doesn't hold (POST /api/TOOL with
+// `Sametra-As: KEY` and `Sametra-Draft: 1`): the event bodies the tool would have
+// signed, each exactly as it must be signed, and the tool's own answer, encoded.
+// Sign each body's digest and send the events with `publish`.
+message Drafted { repeated bytes bodies = 1; bytes response = 2; }
+
 message Ack {
   bool ok = 1;
   bytes id = 2;        // event id created, if any
@@ -430,7 +441,9 @@ message PeopleResponse { repeated Person people = 1; }
 
 // Things addressed to you: mentions, replies to your posts,
 // citations of your posts, capability requests. mark_read: count them as seen.
-message NotificationsRequest { uint32 limit = 1; bool mark_read = 2; }
+// seen_until: for someone using the node with their own key (Sametra-As), the
+// newest notification time they have seen; their read state lives with them.
+message NotificationsRequest { uint32 limit = 1; bool mark_read = 2; uint64 seen_until = 3; }
 message Notification { string reason = 1; Item item = 2; bool unread = 3; }
 message NotificationsResponse { repeated Notification notifications = 1; uint32 unread = 2; }
 

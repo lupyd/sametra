@@ -106,7 +106,7 @@ impl Cx {
     /// Build before locking the store (computing humanity locks it).
     fn of(node: &Arc<Node>) -> Cx {
         Cx {
-            me: node.keys.pubkey,
+            me: node.me(),
             hum: node.humanity(),
         }
     }
@@ -514,7 +514,7 @@ pub(crate) fn file_meta(node: &Arc<Node>, cid: &str) -> Option<Ev> {
 async fn files(node: &Arc<Node>, r: FilesRequest) -> R<FilesResponse> {
     let limit = if r.limit == 0 { 50 } else { r.limit.min(500) } as usize;
     let author = if r.author.trim().is_empty() {
-        (r.query.trim().is_empty()).then_some(node.keys.pubkey)
+        (r.query.trim().is_empty()).then_some(node.me())
     } else {
         Some(parse_pubkey(r.author.trim()).ok_or("'author' must be a hex pubkey or npub")?)
     };
@@ -1031,7 +1031,7 @@ async fn post(node: &Arc<Node>, r: PostRequest) -> R<Ack> {
         tags.push(t("accept", a));
     }
     let (content, mentioned, unresolved) =
-        resolve_mentions(&node.store.lock(), &node.keys.pubkey, &r.content);
+        resolve_mentions(&node.store.lock(), &node.me(), &r.content);
     // NIP-92: describe the files the post links to, from their metadata events
     for cid in crate::files::linked_cids(&content) {
         if let Some(im) = file_meta(node, &cid).and_then(|m| crate::files::imeta(&m)) {
@@ -1346,14 +1346,19 @@ fn addressed_to_me(st: &Store, me: &H32, since: u64, cap: usize) -> Vec<(&'stati
 /// What concerns me: mentions, replies, citations, capability requests.
 async fn notifications(node: &Arc<Node>, r: NotificationsRequest) -> R<NotificationsResponse> {
     let limit = if r.limit == 0 { 50 } else { r.limit.min(500) } as usize;
-    let read = node
-        .notifications_read
-        .load(std::sync::atomic::Ordering::Relaxed);
+    // someone using the node with their own key keeps their read state themselves
+    let viewer = crate::node::Actor::current().is_some();
+    let read = if viewer {
+        r.seen_until
+    } else {
+        node.notifications_read
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
     let m = node.model();
     let cx = Cx::of(node);
     let (out, newest) = {
         let st = node.store.lock();
-        let all = addressed_to_me(&st, &node.keys.pubkey, 0, limit);
+        let all = addressed_to_me(&st, &node.me(), 0, limit);
         let unread = all.iter().filter(|(_, e)| e.created_at > read).count() as u32;
         let newest = all.iter().map(|(_, e)| e.created_at).max().unwrap_or(0);
         let list = all
@@ -1372,12 +1377,65 @@ async fn notifications(node: &Arc<Node>, r: NotificationsRequest) -> R<Notificat
             newest,
         )
     };
-    if r.mark_read && newest > read {
+    if r.mark_read && !viewer && newest > read {
         node.notifications_read
             .store(newest, std::sync::atomic::Ordering::Relaxed);
         node.save_state();
     }
     Ok(out)
+}
+
+/// Events signed elsewhere, typically by a browser that holds its own key: each
+/// is checked like any event from the network, then kept here and relayed. Open
+/// to anyone (the signature is the authority); each key gets a rate budget.
+async fn publish(node: &Arc<Node>, r: PublishRequest) -> R<Ack> {
+    if r.events.is_empty() {
+        return Err("no events to publish".into());
+    }
+    if r.events.len() > MAX_PUBLISH {
+        return Err(format!("at most {MAX_PUBLISH} events at once"));
+    }
+    let origin = node
+        .next_conn
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut first = None;
+    let mut count = 0;
+    for p in r.events {
+        let e = Event::from_pb(p).ok_or("invalid: a malformed or non-canonical event")?;
+        if !within_budget(&e.pubkey) {
+            return Err("rate-limited: this key is publishing too fast; slow down".into());
+        }
+        let (e, new) = node.ingest(e, origin, true)?;
+        first.get_or_insert(e.id);
+        count += u32::from(new);
+    }
+    Ok(Ack {
+        count,
+        ..ack(first.as_ref())
+    })
+}
+
+/// Events in one `publish`.
+const MAX_PUBLISH: usize = 16;
+/// Events one key may publish through this node per minute.
+const PUBLISH_PER_MINUTE: u32 = 120;
+
+/// Whether this key may publish one more event this minute.
+fn within_budget(pk: &H32) -> bool {
+    static BUDGET: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<H32, (u64, u32)>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let minute = now() / 60;
+    let mut b = BUDGET.lock();
+    if b.len() > 100_000 {
+        b.retain(|_, (m, _)| *m == minute);
+    }
+    let slot = b.entry(*pk).or_insert((minute, 0));
+    if slot.0 != minute {
+        *slot = (minute, 0);
+    }
+    slot.1 += 1;
+    slot.1 <= PUBLISH_PER_MINUTE
 }
 
 /// Rate a message. Aspects: "trust" (default; is it accurate? feeds its author's
@@ -1399,7 +1457,7 @@ async fn rate(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
     let id = opt_id(&r.event, "event")?.ok_or("ratings rate a message: give 'event'")?;
     let e = get_or_fetch(node, &id).await.ok_or("event not found")?;
     let target = e.pubkey;
-    if target == node.keys.pubkey {
+    if target == node.me() {
         return Err("you cannot rate yourself".into());
     }
     // one slot per message and aspect: rating it again replaces the old score
@@ -1481,7 +1539,7 @@ async fn reputation(node: &Arc<Node>, r: ReputationRequest) -> R<ReputationRespo
 async fn profile(node: &Arc<Node>, r: ProfileRequest) -> R<ProfileResponse> {
     let pk = match opt_slug(&r.pubkey) {
         Some(p) => parse_pubkey(p).ok_or("bad pubkey")?,
-        None => node.keys.pubkey,
+        None => node.me(),
     };
     let m = node.model();
     let cx = Cx::of(node);
@@ -2005,7 +2063,7 @@ async fn capabilities(node: &Arc<Node>, r: CapabilitiesRequest) -> R<Capabilitie
 /// Ask a provider to use one of their capabilities: a public NIP-90 job request.
 async fn request(node: &Arc<Node>, r: JobRequest) -> R<Ack> {
     let provider = parse_pubkey(&r.provider).ok_or("'provider' must be a pubkey or npub")?;
-    if provider == node.keys.pubkey {
+    if provider == node.me() {
         return Err("that is your own capability".into());
     }
     let cap = r.capability.trim().to_string();
@@ -2084,7 +2142,7 @@ fn readable(st: &Store, e: &Event, provider: &H32, cap: &str) -> String {
 
 /// Requests to me (role "provider"), my requests ("requester"), or both.
 async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
-    let me = node.keys.pubkey;
+    let me = node.me();
     let role = r.role.trim();
     if !matches!(role, "" | "provider" | "requester") {
         return Err("'role' must be provider or requester".into());
@@ -2179,7 +2237,7 @@ async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
 async fn respond(node: &Arc<Node>, r: RespondRequest) -> R<Ack> {
     let id = id_arg(&r.request, "request")?;
     let req = get_or_fetch(node, &id).await.ok_or("request not found")?;
-    if req.kind != K_JOB || req.keys("p").next() != Some(node.keys.pubkey) {
+    if req.kind != K_JOB || req.keys("p").next() != Some(node.me()) {
         return Err("that is not a request addressed to you".into());
     }
     let base = vec![t("e", id.hex()), t("p", req.pubkey.hex())];
@@ -2226,7 +2284,7 @@ async fn rate_human(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
         return Err("humanity rates a person: give 'target', not 'event'".into());
     }
     let target = parse_pubkey(&r.target).ok_or("give 'target' (pubkey/npub) of the person")?;
-    if target == node.keys.pubkey {
+    if target == node.me() {
         return Err("you cannot rate yourself".into());
     }
     let tags = vec![
@@ -2251,7 +2309,7 @@ async fn rate_capability(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
     if res.kind != K_JOB_RESULT {
         return Err("'event' must be a capability result".into());
     }
-    if res.keys("p").next() != Some(node.keys.pubkey) {
+    if res.keys("p").next() != Some(node.me()) {
         return Err("you can only rate a capability that delivered a result to you".into());
     }
     let cap = param(&res, "capability")

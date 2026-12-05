@@ -240,6 +240,7 @@ pub fn tool_defs() -> Value {
         {"name": "ipfs_get", "description": "Read a file from IPFS, through this node (its cache, else an IPFS gateway). Text comes back as text.", "inputSchema": s(json!({"path": str_("CID, ipfs://CID[/path] or /ipfs/CID[/path]"), "max_bytes": int_("default 262144"), "local": {"type": "boolean", "description": "only what this node has"}}), &["path"])},
         {"name": "ipfs_pin", "description": "Ask the IPFS service this node uploads to to keep a file (pin), or to let it go (unpin: true).", "inputSchema": s(json!({"path": str_("CID or ipfs://CID"), "unpin": {"type": "boolean"}}), &["path"])},
         {"name": "files", "description": "Files people added to IPFS, from their signed metadata (NIP-94): yours by default, someone else's with author, or anyone's matching query.", "inputSchema": s(json!({"author": str_("hex pubkey or npub; empty: you"), "query": str_("words in file names and captions"), "limit": int_("default 50")}), &[])},
+        {"name": "publish", "description": "Publish events signed elsewhere (with a key this node does not hold): each is checked like any event from the network, then kept and relayed. Each event is its signed body and signature, base64.", "inputSchema": s(json!({"events": {"type": "array", "description": "events: {body, sig}, both base64", "items": {"type": "object", "properties": {"body": str_("the EventBody, base64, exactly as signed"), "sig": str_("the signature, base64")}, "required": ["body", "sig"]}}}), &["events"])},
     ])
 }
 

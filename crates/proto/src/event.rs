@@ -483,6 +483,39 @@ impl Event {
         Id::v7(ms, &Self::digest(pk, ms, kind, tags, content, content_type))
     }
 
+    /// An unsigned event for `pubkey`, made now (at `created_at`), with its id: for
+    /// someone else to sign. Its `body()` is exactly what they must sign the
+    /// digest of; the id doesn't depend on the signature.
+    pub fn draft(
+        pubkey: H32,
+        kind: u32,
+        tags: Vec<Vec<Value>>,
+        content: Vec<u8>,
+        content_type: &str,
+        created_at: u64,
+    ) -> Event {
+        let now = now_ms();
+        let ms = if now / 1000 == created_at {
+            now
+        } else {
+            created_at.saturating_mul(1000)
+        };
+        let mut e = Event {
+            id: Id::default(),
+            pubkey,
+            created_at,
+            kind,
+            tags,
+            content,
+            content_type: content_type.to_string(),
+            sig: H64([0; 64]),
+            key_type: 0,
+            extra: vec![],
+        };
+        e.id = Id::v7(ms, &digest_of(&e.body_at(ms)));
+        e
+    }
+
     /// The content as text: for text media types, valid UTF-8; else empty.
     pub fn text(&self) -> &str {
         if is_text(&self.content_type) {
@@ -769,6 +802,22 @@ impl Keys {
             },
             ms,
         )
+    }
+    /// Sign a body made elsewhere (a draft from a node): the signature over its
+    /// digest, as `Event { body, sig }` carries it. What a browser holding its
+    /// key does, in Rust.
+    pub fn sign_body(&self, body: &[u8]) -> [u8; 64] {
+        let mut aux = [0u8; 32];
+        let _ = getrandom::getrandom(&mut aux);
+        #[allow(
+            clippy::expect_used,
+            reason = "fails only for a zero nonce, with probability 2^-256"
+        )]
+        let sig = self
+            .sk
+            .sign_raw(&digest_of(body), &aux)
+            .expect("BIP-340 signing");
+        sig.to_bytes().into()
     }
     /// Sign `e` as it stands (its key type and later fields too), at `ms`
     /// milliseconds; its pubkey and created_at are set from this key and `ms`.

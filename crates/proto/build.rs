@@ -23,11 +23,12 @@ const ID_FIELDS: &[&str] = &[
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::var("OUT_DIR")?);
-    // in the repository the schema is ../../proto; a published crate carries a copy
-    let dir = if std::path::Path::new("sametra.proto").is_file() {
-        PathBuf::from(".")
-    } else {
+    // in the repository the schema is ../../proto; a published crate carries a
+    // copy (scripts/package.sh), used only where the repository's isn't there
+    let dir = if std::path::Path::new("../../proto/sametra.proto").is_file() {
         PathBuf::from("../../proto")
+    } else {
+        PathBuf::from(".")
     };
     println!(
         "cargo:rerun-if-changed={}",

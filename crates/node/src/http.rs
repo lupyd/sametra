@@ -223,14 +223,55 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
     }
     body.truncate(clen);
 
+    // Someone using this node with their own key, which their browser holds:
+    // `Sametra-As: KEY` makes reads answer for them, and with `Sametra-Draft: 1`
+    // a write tool returns what to sign instead of signing with the node's key.
+    let actor = match r.header("sametra-as") {
+        None => None,
+        Some(v) => match crate::event::parse_pubkey(v) {
+            Some(pk) => Some(pk),
+            None => {
+                let message = "Sametra-As must be a public key (hex or npub)".into();
+                return pb_resp(&mut sock, 400, &pb::Error { message }).await;
+            }
+        },
+    };
+    let draft = actor.is_some() && r.header("sametra-draft").is_some_and(|v| v.trim() == "1");
+    if (tool == "publish" || draft) && !ip_budget(peer.ip()) {
+        let message = "rate-limited: too many writes from this address; slow down".into();
+        return pb_resp(&mut sock, 429, &pb::Error { message }).await;
+    }
+    // open to everyone: drafts (nothing is signed here), and someone's own
+    // notifications and requests (public data, read state kept by them)
+    let open = actor.is_some()
+        && ((draft && DRAFTABLE.contains(&tool.as_str())) || VIEWER_READS.contains(&tool.as_str()));
     if api::is_write(&tool)
+        && !open
         && let Err(e) = authorize(&node, &r, &peer, secure)
     {
         tracing::info!(%tool, %peer, reason = e, "write tool refused");
         return pb_resp(&mut sock, 403, &pb::Error { message: e.into() }).await;
     }
     let started = std::time::Instant::now();
-    let out = api::dispatch(&node, &tool, &body).await;
+    let out = match actor {
+        None => api::dispatch(&node, &tool, &body).await,
+        Some(pk) => {
+            let a = crate::node::Actor::new(pk, draft);
+            let out = a.scope(api::dispatch(&node, &tool, &body)).await;
+            if draft {
+                out.map(|r| {
+                    r.map(|response| {
+                        pb::encode(&pb::Drafted {
+                            bodies: std::mem::take(&mut *a.drafted.lock()),
+                            response,
+                        })
+                    })
+                })
+            } else {
+                out
+            }
+        }
+    };
     let ms = started.elapsed().as_millis() as u64;
     match out {
         Some(Ok(bytes)) => {
@@ -252,6 +293,39 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
             .await
         }
     }
+}
+
+/// Write tools that only make signed events: for a key the node doesn't hold,
+/// they return the bodies to sign (drafts).
+const DRAFTABLE: &[&str] = &[
+    "post",
+    "rate",
+    "set_profile",
+    "set_capability",
+    "request",
+    "respond",
+];
+/// Personal reads, built from public data: anyone may ask them for their key.
+const VIEWER_READS: &[&str] = &["notifications", "inbox"];
+/// Publishes and drafts one address may make per minute.
+const WRITES_PER_IP_MINUTE: u32 = 300;
+
+/// Whether this address may make one more publish or draft this minute.
+fn ip_budget(ip: std::net::IpAddr) -> bool {
+    static BUDGET: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<std::net::IpAddr, (u64, u32)>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let minute = crate::event::now() / 60;
+    let mut b = BUDGET.lock();
+    if b.len() > 100_000 {
+        b.retain(|_, (m, _)| *m == minute);
+    }
+    let slot = b.entry(ip).or_insert((minute, 0));
+    if slot.0 != minute {
+        *slot = (minute, 0);
+    }
+    slot.1 += 1;
+    slot.1 <= WRITES_PER_IP_MINUTE
 }
 
 /// `GET /ipfs/CID[/path]`: a proxy to IPFS. The file comes from the cache, if
@@ -532,6 +606,7 @@ async fn write_resp<S: AsyncWrite + Unpin>(
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         502 => "Bad Gateway",
         _ => "Error",

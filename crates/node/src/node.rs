@@ -21,6 +21,39 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
 
+/// Who a request acts for, when it isn't this node's own key: someone using the
+/// node from a browser that holds their key. Set around one tool call
+/// ([`Actor::scope`]); [`Node::me`] reads it.
+pub struct Actor {
+    pub pubkey: H32,
+    /// write tools return the bodies they would sign (in `drafted`) instead of
+    /// signing; without it, a write as someone else is refused
+    pub draft: bool,
+    pub drafted: Mutex<Vec<Vec<u8>>>,
+}
+
+tokio::task_local! {
+    static ACTOR: Arc<Actor>;
+}
+
+impl Actor {
+    pub fn new(pubkey: H32, draft: bool) -> Arc<Actor> {
+        Arc::new(Actor {
+            pubkey,
+            draft,
+            drafted: Mutex::new(vec![]),
+        })
+    }
+    /// Run `f` acting for this key.
+    pub async fn scope<F: std::future::Future>(self: &Arc<Self>, f: F) -> F::Output {
+        ACTOR.scope(self.clone(), f).await
+    }
+    /// The actor of the current call, if it isn't the node itself.
+    pub fn current() -> Option<Arc<Actor>> {
+        ACTOR.try_with(|a| a.clone()).ok()
+    }
+}
+
 /// The event database's default size limit on disk: 2 GiB.
 pub const DEFAULT_DISK_CACHE: u64 = 2 << 30;
 /// Its default limit when it is kept in memory instead: 512 MiB.
@@ -222,7 +255,7 @@ pub struct Node {
     /// humanity table (network-wide "human" ratings), rebuilt on demand
     human_cache: Mutex<Option<Arc<RepTable>>>,
     tx: broadcast::Sender<(Ev, u64)>,
-    next_conn: AtomicU64,
+    pub(crate) next_conn: AtomicU64,
     /// Present when the node serves TLS (`tls_cert` + `tls_key`).
     #[cfg(feature = "tls")]
     pub tls: Option<sametra_transport::tls::TlsAcceptor>,
@@ -497,6 +530,12 @@ impl Node {
         }
     }
 
+    /// Who this call acts for: the browser user's key under an [`Actor`], else
+    /// this node's own.
+    pub fn me(&self) -> H32 {
+        Actor::current().map_or(self.keys.pubkey, |a| a.pubkey)
+    }
+
     /// Sign and publish a text event (markdown).
     pub fn publish(
         &self,
@@ -515,12 +554,14 @@ impl Node {
         content: Vec<u8>,
         content_type: &str,
     ) -> Result<Ev, String> {
+        let actor = Actor::current();
+        let me = actor.as_ref().map_or(self.keys.pubkey, |a| a.pubkey);
         let mut t = now();
         // A replacement must be strictly newer than what it replaces: same-second
         // ties are broken by lowest id, which would drop quick edits at random.
         let probe = Event {
             id: Id::default(),
-            pubkey: self.keys.pubkey,
+            pubkey: me,
             created_at: t,
             kind,
             tags: parse_tags(tags),
@@ -536,9 +577,18 @@ impl Node {
             } else {
                 probe.d_tag()
             };
-            if let Some(old) = self.store.lock().replaceable(&self.keys.pubkey, kind, d) {
+            if let Some(old) = self.store.lock().replaceable(&me, kind, d) {
                 t = t.max(old.created_at + 1);
             }
+        }
+        if let Some(a) = actor {
+            // someone else's key: hand back what to sign, never sign or keep it here
+            if !a.draft {
+                return Err("this node signs only with its own key: sign in your browser".into());
+            }
+            let e = Event::draft(me, kind, probe.tags, probe.content, content_type, t);
+            a.drafted.lock().push(e.body());
+            return Ok(Arc::new(e));
         }
         let e = self
             .keys

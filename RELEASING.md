@@ -33,6 +33,6 @@ Secrets are repository secrets (Settings → Secrets and variables → Actions �
 
 ## Packaging notes
 
-- `sametra-proto` reads `proto/sametra.proto`, and `sametra` embeds `web/dist`. Neither file is inside the crate's directory, so `scripts/package.sh` copies both in before packaging. The copies are gitignored, and each build script prefers its copy when one is present.
+- `sametra-proto` reads `proto/sametra.proto`, and `sametra` embeds `web/dist`. Neither file is inside the crate's directory, so `scripts/package.sh` copies both in before packaging. The copies are gitignored, and each build script uses its copy only when the repository file is missing, as in a published crate.
 - The npm launcher (`npm/sametra/bin/sametra.js`) runs the binary from the platform package. It also sets `SAMETRA_EXE`, so `sametra connect` registers the launcher or `npx -y @lupyd/sametra` with the harness, instead of a path inside `node_modules`.
 - The Linux npm packages and the Docker image use the static musl builds, so they work on every distribution.
