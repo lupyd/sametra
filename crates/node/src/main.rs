@@ -18,6 +18,7 @@ USAGE:
   sametra call TOOL [JSON|-]     call a node tool from the shell, e.g. sametra call search '{\"query\":\"zebrafish\"}'
                                  (- reads the JSON from stdin)
   sametra tools                  print tool schemas (JSON)
+  sametra --version              print the version
   (mcp/call/connect take --api http(s)://…, --token T, --tls-ca FILE; connect takes --url URL,
    --print; see `sametra mcp --help`)
 
@@ -193,6 +194,13 @@ fn load_keys(dir: &PathBuf) -> Keys {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("-V" | "--version" | "version")
+    ) {
+        println!("sametra {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let cmd = if args.first().is_some_and(|a| !a.starts_with('-')) {
         args.remove(0)
     } else {
@@ -269,18 +277,16 @@ fn main() {
             let Some(harness) = pos.first() else {
                 die("usage: sametra connect HARNESS (claude, codex, gemini, agy, opencode, pi)")
             };
-            let exe = std::env::current_exe()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "sametra".into());
+            let mut server = sametra_mcp::launcher();
+            let exe = server.join(" ");
             // the harness launches `sametra mcp --node`: the agent gets this machine's
             // node, or its own one while it runs, with a persistent identity
-            let mut server = vec![
-                exe.clone(),
+            server.extend([
                 "mcp".into(),
                 "--node".into(),
                 "--data".into(),
                 data_dir(&args).display().to_string(),
-            ];
+            ]);
             for flag in ["--api", "--peer", "--follow"] {
                 for w in args.windows(2).filter(|w| w[0] == flag) {
                     server.extend([w[0].clone(), w[1].clone()]);

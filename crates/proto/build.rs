@@ -29,7 +29,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         PathBuf::from("../../proto")
     };
-    println!("cargo:rerun-if-changed={}", dir.join("sametra.proto").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        dir.join("sametra.proto").display()
+    );
     let raw = out.join("sametra_raw.rs");
     let cfg = pb_rs::ConfigBuilder::new(&[dir.join("sametra.proto")], Some(&raw), None, &[dir])?
         .single_module(true)

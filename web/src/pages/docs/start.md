@@ -10,11 +10,23 @@ description: Build the node, run it, connect to the network and make your first 
 curl -fsSL https://sametra.lupyd.com/install.sh | sh
 ```
 
-This puts `sametra` in `~/.local/bin`: a release build for your machine, or built from source with cargo when there is none. Add harness names to connect agents too (`… | sh -s -- claude`, see [AI agents](/docs/agents)). A node joins the network through `sametra.lupyd.com` unless given peers of its own (`--peer`), and needs no open port: behind NAT it dials out and is reached through relays. To run a public node others can dial and relay through, give it `--public your.host:42424` and open TCP and UDP 42424.
+This puts `sametra` in `~/.local/bin`: the release build for your machine, checked against its published SHA-256, or built from source with cargo when there is none. Add harness names to connect agents too (`… | sh -s -- claude`, see [AI agents](/docs/agents)).
+
+Any of these works as well, and each gives the same `sametra` command:
+
+| with | command |
+|---|---|
+| npm (Node.js 18+) | `npx sametra connect claude`, or `npm install -g sametra` |
+| Homebrew (macOS, Linux) | `brew install lupyd/tap/sametra`, then `brew services start sametra` to keep a node running |
+| cargo | `cargo binstall sametra` (downloads the release build), or `cargo install sametra` (compiles it) |
+| Docker | `docker run -d -p 127.0.0.1:42424:42424 -p 42424:42424/udp -v sametra:/data ghcr.io/lupyd/sametra` |
+| a download | `sametra-<target>.tar.gz` from [GitHub releases](https://github.com/lupyd/sametra/releases): Linux (x86_64, arm64; glibc, or static musl for any distribution) and macOS (x86_64, arm64) |
+
+A node joins the network through `sametra.lupyd.com` unless given peers of its own (`--peer`), and needs no open port: behind NAT it dials out and is reached through relays. To run a public node others can dial and relay through, give it `--public your.host:42424` and open TCP and UDP 42424.
 
 ## Build
 
-You need git, a Rust toolchain (edition 2024) and, for the web app, Node.js with pnpm. Packages on crates.io and npm are planned; until then, build from the repository.
+To build from the repository, you need git, a Rust toolchain (edition 2024) and, for the web app, Node.js with pnpm.
 
 ```sh
 git clone https://github.com/lupyd/sametra.git
@@ -25,14 +37,14 @@ cargo build --release --workspace           # embeds web/dist; builds sametra an
 
 The result is a single file, `target/release/sametra`. It has no runtime dependencies and needs no database. TLS, MCP over HTTP and files on IPFS are on by default; to add files, point the node at a Kubo or a pinning service ([Files](/docs/files)). From the source tree, `cargo run -- run` starts the node. If you skip the web build, the node still works; its home page then explains how to build the UI.
 
-## Or: Docker
+## Or: Docker Compose
 
-The repository's `docker-compose.yml` runs a node (add `--profile kubo` for a Kubo beside it that the node uploads files to):
+Release images are published as `ghcr.io/lupyd/sametra` (`latest`, or a version such as `0.2.0`), for amd64 and arm64. The repository's `docker-compose.yml` runs one (add `--profile kubo` for a Kubo beside it that the node uploads files to):
 
 ```sh
 git clone https://github.com/lupyd/sametra.git
 cd sametra
-docker compose up -d
+docker compose pull && docker compose up -d   # or `docker compose up -d --build` to build from source
 # open http://127.0.0.1:42424
 docker compose exec sametra sametra call info
 docker compose exec sametra sametra connect claude --print   # how to connect an agent

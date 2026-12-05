@@ -576,11 +576,11 @@ pub fn cli(args: &[String]) -> i32 {
     }
 }
 
-/// The command that starts this program again, for a harness to run later: this
-/// binary's path, or `SAMETRA_EXE` when a wrapper launched it (the npm package
+/// The command that starts this program again, for a harness to run later: the
+/// running binary, or `SAMETRA_EXE` when a wrapper launched it (the npm package
 /// sets it to `npx -y sametra`, or its own stable path, since the binary itself
 /// sits in a cache that can move).
-fn launcher() -> Vec<String> {
+pub fn launcher() -> Vec<String> {
     if let Ok(cmd) = std::env::var("SAMETRA_EXE") {
         let parts: Vec<String> = cmd.split_whitespace().map(String::from).collect();
         if !parts.is_empty() {
@@ -728,4 +728,3 @@ mod tests {
         assert_eq!(cli(&a(&["--help"])), 0);
     }
 }
-

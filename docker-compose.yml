@@ -1,7 +1,8 @@
 # A Sametra node. Files go on IPFS: the node proxies /ipfs/ to IPFS gateways and
 # uploads what you attach to an IPFS service, if you give it one (below).
 #
-#   docker compose up -d            # build and start it
+#   docker compose pull && docker compose up -d   # the release image
+#   docker compose up -d --build                  # or build it from this checkout
 #   open http://127.0.0.1:42424
 #   docker compose exec sametra sametra call info
 #
@@ -40,8 +41,8 @@ services:
       - "4001:4001/udp"
 
   sametra:
+    image: ghcr.io/lupyd/sametra:latest
     build: .
-    image: sametra:latest
     restart: unless-stopped
     environment:
       # SAMETRA_IPFS_UPLOAD: http://kubo:5001     # with --profile kubo

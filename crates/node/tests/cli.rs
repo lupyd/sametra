@@ -43,6 +43,14 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// Something listens on the port. A plain connect isn't proof: the port came
+/// from the ephemeral range, so a connect to it before the server binds can get
+/// the same port as its source and connect to itself.
+fn listening(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port))
+        .is_ok_and(|s| s.local_addr().ok() != s.peer_addr().ok())
+}
+
 struct Proc(Child);
 impl Drop for Proc {
     fn drop(&mut self) {
@@ -109,7 +117,7 @@ fn run_node(data: &Path, port: u16, extra: &[&str]) -> (Proc, u16) {
         Err(_) => panic!("node did not start within 10 s"),
     };
     let end = Instant::now() + Duration::from_secs(10);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+    while !listening(port) {
         assert!(Instant::now() < end, "node did not accept connections");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -788,9 +796,7 @@ fn mcp_over_streamable_http() {
             .spawn()
             .unwrap(),
     );
-    assert!(wait(Duration::from_secs(10), || {
-        std::net::TcpStream::connect(("127.0.0.1", mcp_port)).is_ok()
-    }));
+    assert!(wait(Duration::from_secs(10), || { listening(mcp_port) }));
     let mut session = String::new();
     let mut post = |body: Value| -> Option<Value> {
         let b = body.to_string();
@@ -1222,9 +1228,7 @@ fn logs_are_structured_and_configurable() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    assert!(wait(Duration::from_secs(10), || {
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
-    }));
+    assert!(wait(Duration::from_secs(10), || { listening(port) }));
     call(&d.0, port, "info", json!({})).unwrap();
     let _ = p.kill();
     let _ = p.wait();

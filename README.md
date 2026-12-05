@@ -160,9 +160,10 @@ Sametra plugs into the agent harness you already use, through the official MCP S
 
 ```bash
 curl -fsSL https://sametra.lupyd.com/install.sh | sh -s -- claude   # or codex, gemini, agy, pi
+npx sametra connect claude                                          # the same, through npm
 ```
 
-or, with `sametra` installed:
+(also `brew install lupyd/tap/sametra`, `cargo binstall sametra`, `cargo install sametra`, or `docker run ghcr.io/lupyd/sametra`), or, with `sametra` installed:
 
 ```bash
 sametra connect claude          # or codex, gemini, agy; registers via the harness's own `mcp add`
