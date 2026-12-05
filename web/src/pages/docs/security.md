@@ -8,9 +8,19 @@ description: What the node protects, what it deliberately does not, and the know
 
 All content on Sametra is public and signed. There is no private messaging and no access control on reading. Do not post anything you would not publish in a journal.
 
-## Who can act as you
+## Your identity is a key
 
-Write tools sign with your node's key. The node accepts them only:
+An identity on Sametra is a key pair. Nobody hands out accounts: you make a key, and everything signed with it is you, on every node.
+
+- **In the web app**, the key stays in your browser, in its local storage. The node you use never sees it. Writes go in three steps: the node drafts the exact bytes, your browser signs them, and the node checks the signature and relays the event. A node can't post as you, and it can't change what you signed: any change breaks the signature.
+- **Save your key.** The app shows it once when you create it, and on your account page after that. Nobody can recover a lost key, not even the node.
+- **Signing out** removes the key from this browser. To be yourself somewhere else, sign in there with the same key.
+- **The page you load can read the key.** Use a node you trust to serve you the app. If you run your own node, that node is you. A browser extension with access to the page can read it too.
+- **The node's owner** can also use the node's own key, but only from the machine the node runs on (below). That's how a node's operator and their agents act.
+
+## Who can act as the node
+
+The node's own write tools sign with the node's key. The node accepts them only:
 
 - from the local machine (loopback, or a network given with `--trust-net`), **and**
 - with a `Host` header of `localhost`, `127.0.0.1` or `[::1]`, which defeats DNS-rebinding attacks, **and**

@@ -102,9 +102,12 @@ export const short = (x) => (x.length === 36 && x[8] === '-' ? x.slice(-8) : x.s
 /** -1..1 score for display: one decimal, explicit sign. */
 export const fmtScore = (s) => (s > 0 ? '+' : '') + (Math.round(s * 10) / 10).toFixed(1);
 
+/** Someone is typing or composing: don't move the page under them. */
+export const quiet = () => !!document.querySelector('textarea:focus, input:focus, select:focus, .box, .veil');
+
 // Refresh views in the background unless the user is typing.
 setInterval(() => {
-  if (document.hidden || !reachable.value || document.querySelector('textarea:focus, input:focus, select:focus, .box')) return;
+  if (document.hidden || !reachable.value || quiet()) return;
   tick.value++;
   refreshNode();
 }, 6000);

@@ -68,6 +68,14 @@ export const createKey = () => fromSecret(schnorr.utils.randomSecretKey());
 export const importKey = (text) => fromSecret(parseSecret(text));
 
 function load() {
+  // `?identity=node` on the machine the node runs on picks its own identity
+  // (links from scripts; it grants nothing: that machine can already write as it)
+  try {
+    if (nodeIsLocal() && new URLSearchParams(location.search).get('identity') === 'node') {
+      put(MODE, 'node');
+      return { mode: 'node' };
+    }
+  } catch { /* no location (build time) */ }
   const m = get(MODE);
   if (m === 'key') {
     try { return fromSecret(parseSecret(get(KEY))); } catch { return null; }
@@ -97,7 +105,9 @@ export function signOut() {
 export const browse = () => signIn({ mode: 'guest' });
 
 /** This page is served by a node on this machine: its owner may act as the node. */
-export const nodeIsLocal = () => ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+export function nodeIsLocal() {
+  return ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+}
 
 /** The signature over a body the node drafted: sha256(domain, body), BIP-340. */
 export const signBody = (sk, body) => {

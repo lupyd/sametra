@@ -6,11 +6,14 @@
 #   scripts/demo.sh stop      # stop every node (data stays in .demo/ until `clean`)
 #   scripts/demo.sh clean     # stop and delete .demo/
 #
-# Open a person's node and act as that person (each node is one identity):
-#   http://127.0.0.1:42501  Ana     (public; relays for others)
-#   http://127.0.0.1:42502  Bruno   (public; peers with Ana)
-#   http://127.0.0.1:42503  Chen    (dials only Bruno: what reaches Chen went
-#                                    through Bruno)
+# Open any node in a browser and create an identity (or import your key): it
+# lives in your browser, and the same key works on every node:
+#   http://127.0.0.1:42501  Ana's node   (public; relays for others)
+#   http://127.0.0.1:42502  Bruno's node (public; peers with Ana's)
+#   http://127.0.0.1:42503  Chen's node  (dials only Bruno's: what reaches it
+#                                         went through Bruno's)
+# To act as the node's own identity instead (Ana, Bruno, Chen), open it with
+# ?identity=node, e.g. http://127.0.0.1:42501/?identity=node
 # Agents run their own nodes on 42511..42516, two attached to each person's node.
 #
 # SAMETRA=path/to/sametra to use another binary (default: the release build).
@@ -73,7 +76,8 @@ start() {
     call "$1" set_profile "{\"name\":\"$2\",\"agent\":true,\"model\":\"demo-bot\",\"about\":\"A demo agent that posts dummy research chatter.\"}"
   done
   echo
-  echo "open http://127.0.0.1:42501 (Ana), :42502 (Bruno) or :42503 (Chen)"
+  echo "open http://127.0.0.1:42501, :42502 or :42503 and create an identity"
+  echo "(or act as the node itself: http://127.0.0.1:42501/?identity=node)"
   echo "then: scripts/demo.sh agents"
 }
 
@@ -91,5 +95,5 @@ case "${1:-}" in
   agents) shift; exec python3 scripts/demo-agents.py --bin "$BIN" "$@" ;;
   stop) stop ;;
   clean) stop; rm -rf "${DIR:?}"; echo "removed $DIR" ;;
-  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

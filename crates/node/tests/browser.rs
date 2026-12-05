@@ -114,11 +114,17 @@ async fn spa_renders_node_data() {
         "a reply opens as a topic, with where it sits"
     );
 
+    // a first visit: no identity chosen yet, so the app offers one
+    assert!(feed.contains("Welcome to Sametra") && feed.contains("Create a new identity"));
     let me = run("/me").await.unwrap();
+    assert!(me.contains("reading as a guest"), "/me without an identity: {me}");
+    // anyone's profile, the node's included, at its public address
+    let who = run(&format!("/u/{}", n.node.keys.pubkey.hex())).await.unwrap();
     assert!(
-        me.contains("Dr Browser") && me.contains("tests UIs") && me.contains(&n.node.keys.npub())
+        who.contains("Dr Browser")
+            && who.contains("tests UIs")
+            && who.contains(&n.node.keys.npub())
     );
-    assert!(me.contains("This node"));
 
     let chain = run(&format!("/chain/{}", hexid(&r1.id))).await.unwrap();
     assert!(
@@ -171,8 +177,11 @@ async fn spa_renders_node_data() {
         String::new(),
     );
     n.node.ingest(job, 9, false).unwrap();
-    let me = run("/me").await.unwrap();
+    // from here on, the node's owner (on its machine), as its own identity;
+    // the choice stays in this browser profile
+    let me = run("/me?identity=node").await.unwrap();
     assert!(me.contains("Plasma marker assay") && me.contains("Offer a capability"));
+    assert!(me.contains("This node"), "the owner sees the node panel");
     let help = run("/help?q=proteomics").await.unwrap();
     assert!(help.contains("Plasma marker assay"));
     let thread = run(&format!("/t/{}", hexid(&need.id))).await.unwrap();

@@ -4,6 +4,7 @@ import { account } from '../lib/identity.js';
 import { loc, match, navigate } from '../lib/router.js';
 import { info, me, refreshNode, retryAt, retryNow, short, tick, toast } from '../lib/state.js';
 import { AccountPage, Welcome } from './Account.jsx';
+import { startLive } from '../lib/live.js';
 import { FindHelp, Inbox } from './Capabilities.jsx';
 import { Chain } from './Chain.jsx';
 import { Mark, ThemeToggle } from './Mark.jsx';
@@ -15,12 +16,17 @@ const ROUTES = [
   ['/t/:id', Thread],
   ['/chain/:id', Chain],
   ['/u/:pk', Profile],
-  ['/me', Profile],
+  ['/me', Me],
   ['/search', Search],
   ['/help', FindHelp],
   ['/inbox', Inbox],
   ['/account', AccountPage],
 ];
+
+/** Your own profile; without an identity, how to get one. */
+function Me() {
+  return me.value ? <Profile /> : <AccountPage />;
+}
 
 function route(path) {
   for (const [pat, C] of ROUTES) {
@@ -34,6 +40,8 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 export default function App() {
   useEffect(() => { refreshNode(); }, []);
+  // new posts appear as they arrive (not in tests: there is no node to subscribe to)
+  useEffect(() => (import.meta.env.MODE === 'test' ? undefined : startLive()), []);
   const path = loc.value.split('?')[0];
   const [menu, setMenu] = useState(false);
   useEffect(() => setMenu(false), [path]);
