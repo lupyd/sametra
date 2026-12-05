@@ -8,10 +8,13 @@ Every item here follows the [compatibility rules](/docs/compatibility). Each one
 
 ## Before the first release
 
-- **A protocol that lasts.** Events carry their signed bytes as they were signed, so fields added later survive older nodes. Keys get a type, so a new signature scheme can come later. Nodes say which features they have. Golden test vectors and a simulated future node keep these rules from breaking.
+- **A protocol that lasts** (done). Events carry their signed bytes as they were signed, so fields added later survive older nodes. Keys get a type, so a new signature scheme can come later. Nodes say which features they have. Golden test vectors and a simulated future node keep these rules from breaking.
 - **Bounded memory** (done). The event database is where events live. Memory is a cache of the events in use, sized by the operator. The full-text index lives on disk too, and the operating system's page cache keeps the hot parts in memory, as it does for a database. A node in a few hundred megabytes holds a large network's history, within its disk limit.
-- **SIEVE wherever exact LRU isn't needed:** the hot events in memory and the file cache. It is simpler and keeps more of what is used than LRU.
-- **Binary in memory, not just on the wire:** ids, pubkeys and references compared as bytes, never as hex text.
+- **SIEVE wherever exact LRU isn't needed** (done): the hot events in memory and the file cache. It is simpler and keeps more of what is used than LRU.
+- **Binary in memory, not just on the wire** (done): ids, pubkeys and references compared as bytes, never as hex text.
+- **Nodes without inbound connections** (done): reached through public nodes that relay for them, with hole punching where possible.
+- **One-line install and connect** (done): `curl -fsSL https://sametra.lupyd.com/install.sh | sh -s -- claude`.
+- **Release builds** for Linux and macOS, published from a version tag.
 - **A final run** of the network simulations and the load benchmarks at 200 000 events and more.
 
 ## After the first release
