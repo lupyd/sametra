@@ -40,6 +40,19 @@ fn rss_mib() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Anonymous memory (the heap; not file pages the OS can drop).
+fn anon_mib() -> f64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("RssAnon:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
+        })
+        .map(|kb| kb / 1024.0)
+        .unwrap_or(0.0)
+}
+
 fn pct(v: &mut [Duration], p: f64) -> Duration {
     v.sort();
     v[((v.len() as f64 - 1.0) * p).round() as usize]
@@ -113,13 +126,17 @@ fn history(start: usize, n: usize, authors: &[Keys]) -> Vec<Event> {
 /// Sign `n` events across threads (signing is the slow part of making them).
 fn history_par(n: usize, authors: usize) -> Vec<Event> {
     let keys: Vec<Keys> = (0..authors).map(|_| Keys::generate()).collect();
+    history_par_from(0, n, &keys)
+}
+
+/// Events `start..start + n` of a history by `keys`, signed across threads.
+fn history_par_from(start: usize, n: usize, keys: &[Keys]) -> Vec<Event> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let per = n.div_ceil(threads);
     std::thread::scope(|s| {
         let hs: Vec<_> = (0..threads)
             .map(|t| {
-                let keys = &keys;
-                s.spawn(move || history(t * per, per.min(n.saturating_sub(t * per)), keys))
+                s.spawn(move || history(start + t * per, per.min(n.saturating_sub(t * per)), keys))
             })
             .collect();
         let all: Vec<Event> = hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
@@ -172,32 +189,39 @@ async fn a_growing_cache() {
     })
     .await;
     let rss0 = rss_mib();
-    let t = Instant::now();
-    let evs = history_par(total, 500);
-    eprintln!("making {total} signed events took {:?}", t.elapsed());
+    // made and ingested a fifth at a time, so the benchmark itself holds little:
+    // the RSS is the node's
+    let keys: Vec<Keys> = (0..500).map(|_| Keys::generate()).collect();
     let step = total / 5;
     let mut done = 0;
-    for chunk in evs.chunks(step) {
+    let mut evs: Vec<(Id, H32)> = Vec::with_capacity(total);
+    for c in 0..5 {
+        let chunk = history_par_from(c * step, step, &keys);
+        evs.extend(chunk.iter().map(|e| (e.id, e.pubkey)));
         let t = Instant::now();
-        for e in chunk {
+        for e in chunk.iter() {
             a.node.ingest(e.clone(), ORIGIN_P2P, false).unwrap();
         }
+        drop(chunk);
         let d = t.elapsed();
         let tf = Instant::now();
         a.node.store.lock().flush();
-        done += chunk.len();
+        done += step;
         eprintln!(
             "ingest at {done:>7}: {} ({:?}/event); index commit {:?}; RSS {:.0} MiB",
-            per_sec(chunk.len(), d),
-            d / chunk.len() as u32,
+            per_sec(step, d),
+            d / step as u32,
             tf.elapsed(),
             rss_mib()
         );
     }
+    let (cached, budget, _) = a.node.store.lock().memory();
     eprintln!(
-        "memory: {:.0} MiB for {total} events ({:.1} KiB/event)",
+        "memory: RSS grew {:.0} MiB for {total} events (anonymous: {:.0} MiB); the cache holds {} MiB of a {} MiB budget",
         rss_mib() - rss0,
-        (rss_mib() - rss0) * 1024.0 / total as f64
+        anon_mib(),
+        cached >> 20,
+        budget >> 20,
     );
 
     // reads at full size, through the API
@@ -240,7 +264,7 @@ async fn a_growing_cache() {
             assert!(!r.items.is_empty());
         }
     }
-    let root = evs[0].id;
+    let root = evs[0].0;
     let mut thread = vec![];
     for _ in 0..20 {
         let t = Instant::now();
@@ -263,13 +287,13 @@ async fn a_growing_cache() {
     let raters: Vec<Keys> = (0..200).map(|_| Keys::generate()).collect();
     for (i, k) in raters.iter().enumerate().take(200) {
         for j in 0..10 {
-            let e = &evs[(i * 97 + j * 1013) % evs.len()];
+            let (eid, pk) = evs[(i * 97 + j * 1013) % evs.len()];
             let r = k.sign(
                 K_RATING,
                 tags(&[
-                    &["d", &format!("{}:quality", e.id.hex())],
-                    &["p", &e.pubkey.hex()],
-                    &["e", &e.id.hex()],
+                    &["d", &format!("{}:quality", eid.hex())],
+                    &["p", &pk.hex()],
+                    &["e", &eid.hex()],
                     &["score", "0.8"],
                 ]),
                 String::new(),
@@ -282,14 +306,14 @@ async fn a_growing_cache() {
     let model = t.elapsed();
     // a rating through the API rebuilds the model before it answers
     let mut rate = vec![];
-    for e in evs.iter().step_by(evs.len() / 10).take(10) {
+    for (eid, _) in evs.iter().step_by(evs.len() / 10).take(10) {
         let t = Instant::now();
         let _: pb::Ack = a
             .ok(
                 "rate",
                 &pb::RateRequest {
                     score: 0.5,
-                    event: e.id.0.to_vec(),
+                    event: eid.0.to_vec(),
                     ..Default::default()
                 },
             )
@@ -312,9 +336,19 @@ async fn a_growing_cache() {
     let ranking = a.node.ranking();
     let r = sametra_node::store::Retention { max_age: None };
     let t = Instant::now();
-    let evicted = a.node.store.lock().evict(&r, |s, e| ranking(s, e));
+    let mut evicted = 0;
+    let mut longest = Duration::ZERO;
+    loop {
+        let b = Instant::now();
+        let (k, more) = a.node.store.lock().evict(&r, 2000, |s, e| ranking(s, e));
+        longest = longest.max(b.elapsed());
+        evicted += k;
+        if !more {
+            break;
+        }
+    }
     eprintln!(
-        "eviction: {evicted} of {total} events forgotten in {:?} (store locked meanwhile)",
+        "eviction: {evicted} of {total} events forgotten in {:?}, in batches; the store locked {longest:?} at most",
         t.elapsed()
     );
 }

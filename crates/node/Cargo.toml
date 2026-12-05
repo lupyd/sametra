@@ -39,7 +39,7 @@ rustls = { workspace = true, optional = true }
 prost = "0.14"
 negentropy = "0.5.3"
 tantivy = { version = "0.27.0", default-features = false, features = ["stopwords", "stemmer", "lz4-compression", "mmap"] }
-libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "dns", "kad", "gossipsub", "identify", "ping", "request-response", "macros", "secp256k1"] }
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "dns", "kad", "gossipsub", "identify", "ping", "request-response", "macros", "secp256k1", "relay", "dcutr", "noise", "yamux"] }
 protox = "0.10"
 prost-reflect = { version = "0.16", features = ["serde"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }

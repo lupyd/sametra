@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use std::path::Path;
 
 /// Bumped when the layout changes; an older database is recreated (it is a cache).
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 /// Bytes counted per event and per indexed tag value on top of the event itself.
 const ROW_OVERHEAD: u64 = 160;
 const TAG_OVERHEAD: u64 = 60;
@@ -118,8 +118,9 @@ impl Db {
              CREATE TABLE IF NOT EXISTS tags (
                  name TEXT NOT NULL,
                  value BLOB NOT NULL,
+                 created_at INTEGER NOT NULL,
                  id BLOB NOT NULL,
-                 PRIMARY KEY (name, value, id)
+                 PRIMARY KEY (name, value, created_at, id)
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS tags_id ON tags (id);
              CREATE TABLE IF NOT EXISTS counts (
@@ -228,8 +229,10 @@ impl Db {
         for (name, value) in indexed_tags(e) {
             let _ = self
                 .conn
-                .prepare_cached("INSERT OR IGNORE INTO tags (name, value, id) VALUES (?1, ?2, ?3)")
-                .and_then(|mut s| s.execute(params![name, value, &e.id.0[..]]));
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO tags (name, value, created_at, id) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .and_then(|mut s| s.execute(params![name, value, e.created_at as i64, &e.id.0[..]]));
             self.bytes += TAG_OVERHEAD;
         }
         // counters on what it sits under and what it cites
@@ -331,59 +334,85 @@ impl Db {
             .unwrap_or_default()
     }
 
-    /// The WHERE clause and arguments for `f` (everything but `search` and tag
-    /// conditions with longer names, which the caller checks).
-    fn filter_sql(f: &Filter) -> (String, Vec<rusqlite::types::Value>) {
+    /// The query for `f` (everything but `search` and tag conditions with longer
+    /// names, which the caller checks), selecting `cols` of `e` (events), newest
+    /// first, at most `limit`. With ids, the id index leads; with a tag
+    /// condition, the tag index does (its rows are in time order per value);
+    /// otherwise the time, kind or author index.
+    fn select(f: &Filter, cols: &str, limit: usize) -> (String, Vec<rusqlite::types::Value>) {
         use rusqlite::types::Value as V;
-        let mut w = String::from("created_at >= ? AND created_at <= ?");
-        let mut a: Vec<V> = vec![
-            V::from(f.since.unwrap_or(0).min(i64::MAX as u64) as i64),
-            V::from(f.until.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64),
-        ];
         let list = |n: usize| vec!["?"; n.max(1)].join(",");
-        if let Some(ids) = &f.ids {
-            w += &format!(" AND id IN ({})", list(ids.len()));
-            a.extend(ids.iter().map(|i| V::from(i.0.to_vec())));
-            if ids.is_empty() {
-                a.push(V::Null);
-            }
-        }
-        if let Some(k) = &f.kinds {
-            w += &format!(" AND kind IN ({})", list(k.len()));
-            a.extend(k.iter().map(|k| V::from(*k as i64)));
-            if k.is_empty() {
-                a.push(V::Null);
-            }
-        }
-        if let Some(pks) = &f.authors {
-            w += &format!(" AND pubkey IN ({})", list(pks.len()));
-            a.extend(pks.iter().map(|k| V::from(k.0.to_vec())));
-            if pks.is_empty() {
-                a.push(V::Null);
-            }
-        }
-        for (name, vals) in f.tags.iter().filter(|(n, _)| n.chars().count() == 1) {
-            w += &format!(
-                " AND id IN (SELECT id FROM tags WHERE name = ? AND value IN ({}))",
-                list(vals.len())
-            );
-            a.push(V::from(name.clone()));
-            a.extend(vals.iter().map(|v| V::from(tag_key(v))));
+        let since = V::from(f.since.unwrap_or(0).min(i64::MAX as u64) as i64);
+        let until = V::from(f.until.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64);
+        let tags: Vec<&(String, Vec<Value>)> = f
+            .tags
+            .iter()
+            .filter(|(n, _)| n.chars().count() == 1)
+            .collect();
+        let mut a: Vec<V> = vec![];
+        let mut w: Vec<String> = vec![];
+        let values = |a: &mut Vec<V>, vals: &[V]| {
+            a.extend_from_slice(vals);
             if vals.is_empty() {
                 a.push(V::Null);
             }
+        };
+        let lead_tag = f.ids.is_none() && !tags.is_empty();
+        let (from, time, order) = if lead_tag {
+            let (name, vals) = tags[0];
+            w.push(format!("t.name = ? AND t.value IN ({})", list(vals.len())));
+            a.push(V::from(name.clone()));
+            let keys: Vec<V> = vals.iter().map(|v| V::from(tag_key(v))).collect();
+            values(&mut a, &keys);
+            (
+                "tags t CROSS JOIN events e ON e.id = t.id",
+                "t.created_at",
+                "t.created_at DESC, t.id DESC",
+            )
+        } else {
+            ("events e", "e.created_at", "e.created_at DESC, e.id DESC")
+        };
+        w.push(format!("{time} >= ? AND {time} <= ?"));
+        a.push(since);
+        a.push(until);
+        if let Some(ids) = &f.ids {
+            w.push(format!("e.id IN ({})", list(ids.len())));
+            let v: Vec<V> = ids.iter().map(|i| V::from(i.0.to_vec())).collect();
+            values(&mut a, &v);
         }
-        (w, a)
+        if let Some(k) = &f.kinds {
+            w.push(format!("e.kind IN ({})", list(k.len())));
+            let v: Vec<V> = k.iter().map(|k| V::from(*k as i64)).collect();
+            values(&mut a, &v);
+        }
+        if let Some(pks) = &f.authors {
+            w.push(format!("e.pubkey IN ({})", list(pks.len())));
+            let v: Vec<V> = pks.iter().map(|k| V::from(k.0.to_vec())).collect();
+            values(&mut a, &v);
+        }
+        for (name, vals) in tags.iter().skip(usize::from(lead_tag)) {
+            w.push(format!(
+                "e.id IN (SELECT id FROM tags WHERE name = ? AND value IN ({}))",
+                list(vals.len())
+            ));
+            a.push(V::from(name.clone()));
+            let keys: Vec<V> = vals.iter().map(|v| V::from(tag_key(v))).collect();
+            values(&mut a, &keys);
+        }
+        a.push(V::from(limit.min(i64::MAX as usize) as i64));
+        (
+            format!(
+                "SELECT DISTINCT {cols}, {time} FROM {from} WHERE {} ORDER BY {order} LIMIT ?",
+                w.join(" AND ")
+            ),
+            a,
+        )
     }
 
     /// Newest-first (id, encoded event) rows matching `f`'s indexed conditions, at
     /// most `limit`.
     pub fn query(&self, f: &Filter, limit: usize) -> Vec<(Id, Vec<u8>)> {
-        let (w, mut a) = Self::filter_sql(f);
-        a.push((limit.min(i64::MAX as usize) as i64).into());
-        let q = format!(
-            "SELECT id, data FROM events WHERE {w} ORDER BY created_at DESC, id DESC LIMIT ?"
-        );
+        let (q, a) = Self::select(f, "e.id, e.data", limit);
         let Ok(mut s) = self.conn.prepare_cached(&q) else {
             return vec![];
         };
@@ -401,20 +430,16 @@ impl Db {
     /// (created_at, id) of the events matching `f`'s indexed conditions, at most
     /// `limit`, without reading the events themselves.
     pub fn times_ids(&self, f: &Filter, limit: usize) -> Vec<(u64, Id)> {
-        let (w, mut a) = Self::filter_sql(f);
-        a.push((limit.min(i64::MAX as usize) as i64).into());
-        let q = format!(
-            "SELECT created_at, id FROM events WHERE {w} ORDER BY created_at DESC, id DESC LIMIT ?"
-        );
+        let (q, a) = Self::select(f, "e.id", limit);
         let Ok(mut s) = self.conn.prepare_cached(&q) else {
             return vec![];
         };
         s.query_map(params_from_iter(a), |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
         })
         .map(|rows| {
             rows.flatten()
-                .filter_map(|(t, i)| Some((t as u64, id_of(&i)?)))
+                .filter_map(|(i, t)| Some((t as u64, id_of(&i)?)))
                 .collect()
         })
         .unwrap_or_default()

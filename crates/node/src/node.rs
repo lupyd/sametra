@@ -33,6 +33,9 @@ pub struct Config {
     pub data: PathBuf,
     pub peers: Vec<String>,
     pub public_addr: Option<String>,
+    /// Take no inbound connections: dial out only, and be reached through relays
+    /// (public nodes) that hold a slot for this node.
+    pub outbound_only: bool,
     /// Posts whose subtrees a scoped node keeps (`--follow`).
     pub follow: Vec<Id>,
     pub relay_all: bool,
@@ -106,6 +109,7 @@ impl Default for Config {
             data: PathBuf::from("."),
             peers: vec![],
             public_addr: None,
+            outbound_only: false,
             follow: vec![],
             relay_all: true,
             memory_cache: DEFAULT_MEMORY_CACHE,
@@ -125,6 +129,9 @@ impl Default for Config {
 /// While ratings stream in from the network, the reputation model is rebuilt at
 /// most this often (seconds).
 const MODEL_REBUILD_SECS: u64 = 5;
+
+/// Events forgotten per hold of the store lock when evicting.
+const EVICT_BATCH: usize = 2000;
 
 /// What a node forgets first when its cache is full: its own choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -947,14 +954,21 @@ pub fn spawn_background(node: Arc<Node>) {
                 size > limit
             };
             if over || i.is_multiple_of(12) {
-                let evicted = {
-                    let rank = n.ranking();
-                    let r = crate::store::Retention {
-                        max_age: n.cfg.max_age,
-                    };
-                    let mut st = n.store.lock();
-                    st.evict(&r, |s, e| rank(s, e))
+                let rank = n.ranking();
+                let r = crate::store::Retention {
+                    max_age: n.cfg.max_age,
                 };
+                // in batches, letting go of the store between them so ingest and
+                // reads go on
+                let mut evicted = 0;
+                loop {
+                    let (k, more) = n.store.lock().evict(&r, EVICT_BATCH, |s, e| rank(s, e));
+                    evicted += k;
+                    if !more {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
                 if evicted > 0 {
                     *n.model_cache.lock() = None;
                     tracing::info!(evicted, cached = n.store.lock().len(), "evicted events");

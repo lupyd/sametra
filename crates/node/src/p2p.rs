@@ -34,9 +34,12 @@ use crate::store::Ev;
 use libp2p::futures::{AsyncReadExt, AsyncWriteExt, StreamExt};
 use libp2p::gossipsub::{self, IdentTopic, MessageAcceptance, MessageId};
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
+use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent, dial_opts::DialOpts};
 pub use libp2p::{Multiaddr, PeerId};
-use libp2p::{StreamProtocol, identify, identity, kad, multiaddr::Protocol, ping};
+use libp2p::{
+    StreamProtocol, dcutr, identify, identity, kad, multiaddr::Protocol, noise, ping, relay, yamux,
+};
 use parking_lot::Mutex;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -67,6 +70,24 @@ fn neg_id(id: &Id) -> negentropy::Id {
 /// answers (`PeerResponse.features`). Add a name here when adding a feature that
 /// changes what a request means; use it only with peers that list it.
 pub const FEATURES: &[&str] = &["base/1"];
+
+/// Relays a node without a public address keeps a slot on.
+const RELAYS: usize = 2;
+
+/// What a public node relays for nodes that take no inbound connections:
+/// generous enough to sync and serve through (libp2p's defaults are for a short
+/// hole-punching handshake).
+fn relay_config() -> relay::Config {
+    relay::Config {
+        max_reservations: 512,
+        max_reservations_per_peer: 4,
+        max_circuits: 64,
+        max_circuits_per_peer: 8,
+        max_circuit_duration: Duration::from_secs(10 * 60),
+        max_circuit_bytes: 32 << 20,
+        ..Default::default()
+    }
+}
 impl P2p {
     /// Does `peer` support `feature` (per its answers so far)?
     pub fn supports(&self, peer: &PeerId, feature: &str) -> bool {
@@ -189,6 +210,12 @@ impl request_response::Codec for Codec {
 
 #[derive(NetworkBehaviour)]
 struct Behaviour {
+    /// reaching nodes that take no inbound connections: public nodes relay for
+    /// them (server), every node can be reached through a relay (client), and a
+    /// relayed link becomes direct where hole punching works (dcutr)
+    relay: Toggle<relay::Behaviour>,
+    relay_client: relay::client::Behaviour,
+    dcutr: dcutr::Behaviour,
     identify: identify::Behaviour,
     ping: ping::Behaviour,
     kad: kad::Behaviour<kad::store::MemoryStore>,
@@ -463,7 +490,9 @@ pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
         .with_quic()
         .with_dns()
         .map_err(|e| format!("p2p dns: {e}"))?
-        .with_behaviour(|key| {
+        .with_relay_client(noise::Config::new, yamux::Config::default)
+        .map_err(|e| format!("p2p relay: {e}"))?
+        .with_behaviour(|key, relay_client| {
             let gossip_cfg = gossipsub::ConfigBuilder::default()
                 .max_transmit_size(MAX_GOSSIP)
                 .validation_mode(gossipsub::ValidationMode::Anonymous)
@@ -497,7 +526,14 @@ pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
                     .with_request_timeout(Duration::from_secs(20))
                     .with_max_concurrent_streams(64),
             );
+            let public = node.cfg.public_addr.is_some();
             Ok(Behaviour {
+                relay: Toggle::from(
+                    public
+                        .then(|| relay::Behaviour::new(key.public().to_peer_id(), relay_config())),
+                ),
+                relay_client,
+                dcutr: dcutr::Behaviour::new(key.public().to_peer_id()),
                 identify: identify::Behaviour::new(
                     identify::Config::new(ID_PROTOCOL.into(), key.public())
                         .with_agent_version(format!("sametra/{}", env!("CARGO_PKG_VERSION"))),
@@ -513,9 +549,12 @@ pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
         .build();
 
     let listen = listen_addr(&node.cfg.listen)?;
-    swarm
-        .listen_on(listen.clone())
-        .map_err(|e| format!("p2p listen {listen}: {e}"))?;
+    // an outbound-only node never listens: it is reached through relays only
+    if !node.cfg.outbound_only {
+        swarm
+            .listen_on(listen.clone())
+            .map_err(|e| format!("p2p listen {listen}: {e}"))?;
+    }
     if let Some(p) = &node.cfg.public_addr {
         let a = parse_addr(p)?;
         swarm.add_external_address(a);
@@ -577,6 +616,8 @@ async fn run(
     let mut finding: HashMap<kad::QueryId, (mpsc::UnboundedSender<PeerId>, Vec<PeerId>)> =
         HashMap::new();
     let mut routed = false;
+    // relays holding a slot for us: peer -> the listener on its circuit address
+    let mut relays: HashMap<PeerId, libp2p::core::transport::ListenerId> = HashMap::new();
     let mut ticks = 0u64;
     if let Some(n) = node.upgrade() {
         let configured: Vec<&String> = n.cfg.peers.iter().collect();
@@ -665,6 +706,11 @@ async fn run(
                 match ev {
                     SwarmEvent::NewListenAddr { address, .. } => {
                         tracing::info!(addr = %address, "p2p listening");
+                        // reachable through a relay: tell the DHT, so our provider
+                        // records carry this address
+                        if address.iter().any(|p| matches!(p, Protocol::P2pCircuit)) {
+                            swarm.add_external_address(address.clone());
+                        }
                         p2p.state.lock().listen.push(address.with_p2p(p2p.peer_id).unwrap_or_else(|a| a));
                     }
                     SwarmEvent::ConnectionEstablished { peer_id, endpoint, num_established, connection_id, .. } => {
@@ -695,7 +741,18 @@ async fn run(
                             tokio::spawn(async move { catch_up(&n, &p, peer_id).await });
                         }
                     }
+                    SwarmEvent::ListenerClosed { listener_id, addresses, .. } => {
+                        // a relay slot ended (the relay left, or the reservation ran
+                        // out): take another when a relaying peer is next identified
+                        relays.retain(|_, l| *l != listener_id);
+                        for a in addresses {
+                            swarm.remove_external_address(&a);
+                        }
+                    }
                     SwarmEvent::ConnectionClosed { peer_id, num_established: 0, cause, .. } => {
+                        if let Some(l) = relays.remove(&peer_id) {
+                            swarm.remove_listener(l);
+                        }
                         let alone = {
                             let mut st = p2p.state.lock();
                             st.peers.remove(&peer_id);
@@ -737,6 +794,24 @@ async fn run(
                     SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received { peer_id, info, .. })) => {
                         if let Some(p) = p2p.state.lock().peers.get_mut(&peer_id) {
                             p.agent = info.agent_version.chars().take(100).collect();
+                        }
+                        // a node with no public address keeps a reservation on up to
+                        // RELAYS relaying peers, so others can reach it through them
+                        if n.cfg.public_addr.is_none()
+                            && info.protocols.contains(&relay::HOP_PROTOCOL_NAME)
+                            && relays.len() < RELAYS
+                            && !relays.contains_key(&peer_id)
+                            && let Some(via) = p2p.state.lock().peers.get(&peer_id).map(|p| p.addr.clone())
+                            && !via.iter().any(|p| matches!(p, Protocol::P2pCircuit))
+                        {
+                            let circuit = via.with_p2p(peer_id).unwrap_or_else(|a| a).with(Protocol::P2pCircuit);
+                            match swarm.listen_on(circuit.clone()) {
+                                Ok(l) => {
+                                    tracing::info!(relay = %peer_id, "reserving a slot on a relay");
+                                    relays.insert(peer_id, l);
+                                }
+                                Err(e) => tracing::debug!(relay = %peer_id, error = %e, "could not reserve a relay slot"),
+                            }
                         }
                         if info.protocols.contains(&KAD_PROTOCOL) {
                             // a peer that serves the DHT: remember where it can be dialed,

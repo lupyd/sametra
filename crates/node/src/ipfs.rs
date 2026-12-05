@@ -414,13 +414,6 @@ fn rand_u64() -> u64 {
     u64::from_le_bytes(b)
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// The optional file cache: whole files by path, in SQLite, under a size limit.
 /// It evicts with SIEVE: a read only marks a file as visited (no write after
 /// the first), and a hand sweeping from the oldest file spares visited ones once

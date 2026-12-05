@@ -395,16 +395,24 @@ impl Store {
         }
     }
 
-    /// Keep to the limits: forget what is past the age limit, and when the
-    /// database is over its size limit, bring it back to 90% of it, the
-    /// lowest-ranked of a sample of the least used first. Returns how many
-    /// events were forgotten.
-    pub fn evict(&mut self, r: &Retention, rank: impl Fn(&Store, &Event) -> f64) -> usize {
+    /// Keep to the limits, forgetting at most `budget` events per call (so the
+    /// store is never locked for long; call again while it says there is more):
+    /// what is past the age limit, and when the database is over its size limit,
+    /// down to 90% of it, the lowest-ranked of a sample of the least used first.
+    /// Returns how many were forgotten, and whether there is more to do.
+    pub fn evict(
+        &mut self,
+        r: &Retention,
+        budget: usize,
+        rank: impl Fn(&Store, &Event) -> f64,
+    ) -> (usize, bool) {
         let now = now();
         let mut n = 0;
         if let Some(age) = r.max_age {
-            loop {
-                let old = self.db.older_than(now.saturating_sub(age), 1000);
+            while n < budget {
+                let old = self
+                    .db
+                    .older_than(now.saturating_sub(age), 1000.min(budget - n));
                 let victims: Vec<Ev> = self
                     .rows(old)
                     .into_iter()
@@ -419,11 +427,18 @@ impl Store {
                 }
             }
         }
-        if self.db.size() > self.db.limit() {
-            let target = self.db.limit() - self.db.limit() / 10;
-            while self.db.size() > target {
+        let target = self.db.limit() - self.db.limit() / 10;
+        let over = self.db.size() > self.db.limit();
+        if over || (n > 0 && self.db.size() > target) {
+            while self.db.size() > target && n < budget {
+                // a sample twice what has to go (by the average event's size)
+                let avg = (self.db.size() / self.db.events().max(1)).max(1);
+                let need = ((self.db.size() - target) / avg) as usize + 1;
+                let size = (2 * need)
+                    .clamp(1000, 20_000)
+                    .min((budget - n).saturating_mul(2).saturating_add(1));
                 let sample: Vec<Ev> = self
-                    .rows(self.db.eviction_sample(now, 2000))
+                    .rows(self.db.eviction_sample(now, size))
                     .into_iter()
                     .filter(|e| !self.protected(e))
                     .collect();
@@ -433,20 +448,25 @@ impl Store {
                 let mut ranked: Vec<(f64, Ev)> =
                     sample.into_iter().map(|e| (rank(self, &e), e)).collect();
                 ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
-                // the lower half of each sample goes, until under the target
+                // the lower half of the sample goes, until under the target
                 let take = ranked.len().div_ceil(2);
                 for (_, e) in ranked.into_iter().take(take) {
                     self.remove(&e.id);
                     n += 1;
-                    if self.db.size() <= target {
+                    if self.db.size() <= target || n >= budget {
                         break;
                     }
                 }
             }
-            tracing::info!(
-                forgotten = n,
-                "event store over its limit: forgot the lowest-ranked events"
-            );
+            if n > 0 {
+                tracing::debug!(
+                    forgotten = n,
+                    "event store over its limit: forgot the lowest-ranked events"
+                );
+            }
+        }
+        let more = n >= budget && (self.db.size() > target || r.max_age.is_some());
+        if !more && n > 0 {
             self.db.vacuum();
         }
         // forget the presence of authors long gone
@@ -454,7 +474,7 @@ impl Store {
         if self.last_seen.len() > 100_000 {
             self.last_seen.retain(|_, t| *t >= cutoff);
         }
-        n
+        (n, more)
     }
 
     /// Default ranking: how used and cited something is, minus its age (a month
@@ -568,7 +588,7 @@ mod tests {
     fn squeeze(s: &mut Store, frac: f64, rank: impl Fn(&Store, &Event) -> f64) -> usize {
         let (size, ..) = s.usage();
         s.set_limit((size as f64 * frac) as u64);
-        s.evict(&keep(), rank)
+        s.evict(&keep(), usize::MAX, rank).0
     }
 
     fn tmpdir(name: &str) -> PathBuf {
@@ -612,18 +632,18 @@ mod tests {
 
         // an author going silent changes nothing: nodes forget by their own rules
         s.last_seen.insert(other.pubkey, 1);
-        assert_eq!(s.evict(&keep(), Store::usage_rank), 0);
+        assert_eq!(s.evict(&keep(), usize::MAX, Store::usage_rank).0, 0);
         // a node that forgets after an hour drops the old reply, never its own root
         let hour = Retention {
             max_age: Some(3600),
         };
-        assert_eq!(s.evict(&hour, Store::usage_rank), 1);
+        assert_eq!(s.evict(&hour, usize::MAX, Store::usage_rank).0, 1);
         assert!(s.holds(&root.id) && !s.holds(&reply.id));
 
         // pinned content survives
         s.insert(reply.clone());
         s.pin([reply.id], true);
-        assert_eq!(s.evict(&hour, Store::usage_rank), 0);
+        assert_eq!(s.evict(&hour, usize::MAX, Store::usage_rank).0, 0);
 
         s.flush();
         drop(s);
@@ -906,7 +926,11 @@ mod tests {
         for p in &posts {
             s.insert(p.clone());
         }
-        assert_eq!(s.evict(&keep(), Store::usage_rank), 0, "under the limit");
+        assert_eq!(
+            s.evict(&keep(), usize::MAX, Store::usage_rank).0,
+            0,
+            "under the limit"
+        );
         assert_eq!(s.len(), 23);
         let n = squeeze(&mut s, 0.5, Store::usage_rank);
         let (size, limit, ..) = s.usage();
@@ -934,7 +958,7 @@ mod tests {
         s.touch(other.pubkey, 5); // presence never moves backwards
         assert_eq!(s.last_seen[&other.pubkey], 1000);
         // unseen for decades, still kept while there is room
-        assert_eq!(s.evict(&keep(), Store::usage_rank), 0);
+        assert_eq!(s.evict(&keep(), usize::MAX, Store::usage_rank).0, 0);
         assert!(s.holds(&old.id));
         let _ = fs::remove_dir_all(dir);
     }
@@ -1032,7 +1056,7 @@ mod tests {
             s.insert(e.clone());
         }
         // the lowest-ranked (here: the oldest) go until it fits
-        s.evict(&keep(), |_, e| e.created_at as f64);
+        s.evict(&keep(), usize::MAX, |_, e| e.created_at as f64);
         let (size, limit, n, on_disk) = s.usage();
         assert!(on_disk && size <= limit, "{size} > {limit}");
         assert!(n < 205);

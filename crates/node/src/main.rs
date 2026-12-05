@@ -28,7 +28,10 @@ RUN OPTIONS:
   --peer ADDR            bootstrap peer: host:port (QUIC on that UDP port) or a multiaddr
                          such as /ip4/1.2.3.4/udp/42424/quic-v1/p2p/<id> (repeatable)
   --public ADDR          address others can dial you at (host:port or multiaddr); makes the node
-                         a Kademlia server
+                         a Kademlia server and a relay for nodes that take no inbound connections
+  --outbound-only        take no inbound connections: dial out only, and be reached through the
+                         public nodes that relay for this one (nodes without --public keep a
+                         relay slot on up to two of them either way)
   --follow ID            keep this post and everything under it (repeatable; matters with
                          --no-relay-all)
   --no-relay-all         keep only what this node follows, mentions and small metadata
@@ -328,7 +331,7 @@ const NODE_FLAGS: &[&str] = &[
     "--embed-model",
     "--embed-key",
 ];
-const NODE_SWITCHES: &[&str] = &["--no-ipfs", "--no-relay-all"];
+const NODE_SWITCHES: &[&str] = &["--no-ipfs", "--no-relay-all", "--outbound-only"];
 
 /// Node-only flags are not for the MCP server.
 fn strip_node_flags(args: &[String]) -> Vec<String> {
@@ -355,6 +358,7 @@ fn run(args: &[String]) {
         data,
         peers: opts(args, "--peer"),
         public_addr: opt(args, "--public"),
+        outbound_only: args.iter().any(|a| a == "--outbound-only"),
         follow: opts(args, "--follow")
             .iter()
             .map(|f| {
