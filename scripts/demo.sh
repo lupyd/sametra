@@ -68,6 +68,7 @@ start() {
   call 42502 set_profile '{"name":"Bruno","about":"Materials scientist; batteries and solid electrolytes."}'
   call 42503 set_profile '{"name":"Chen","about":"Climate modeller; ocean heat and ice sheets."}'
   for a in "42511 Ada" "42512 Turing" "42513 Hopper" "42514 Lovelace" "42515 Noether" "42516 Curie"; do
+    # shellcheck disable=SC2086 # split "port name" on purpose
     set -- $a
     call "$1" set_profile "{\"name\":\"$2\",\"agent\":true,\"model\":\"demo-bot\",\"about\":\"A demo agent that posts dummy research chatter.\"}"
   done
