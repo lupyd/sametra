@@ -4,16 +4,17 @@
 //
 // account: null until you choose (first visit), then one of
 //   { mode: 'key', sk, pubkey, npub }  your own key, kept in this browser
-//   { mode: 'node' }                    this node's own identity (its owner, on
-//                                       the machine it runs on)
 //   { mode: 'guest' }                   reading only
+// Nobody uses a node's own key from the web: that takes the node's API token,
+// which only its operator's tools on its machine hold.
 import { signal } from '@preact/signals';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bech32 } from '@scure/base';
 
 const KEY = 'sametra.key'; // nsec
-const MODE = 'sametra.account'; // 'key' | 'node' | 'guest'
+const MODE = 'sametra.account'; // 'key' | 'guest'
+const FOLLOW = 'sametra.follow.'; // + pubkey (or 'guest'): topics you follow
 const SEEN = 'sametra.seen.'; // + pubkey: newest notification time seen
 const DOMAIN = new TextEncoder().encode('sametra/event/1\0');
 
@@ -68,19 +69,11 @@ export const createKey = () => fromSecret(schnorr.utils.randomSecretKey());
 export const importKey = (text) => fromSecret(parseSecret(text));
 
 function load() {
-  // `?identity=node` on the machine the node runs on picks its own identity
-  // (links from scripts; it grants nothing: that machine can already write as it)
-  try {
-    if (nodeIsLocal() && new URLSearchParams(location.search).get('identity') === 'node') {
-      put(MODE, 'node');
-      return { mode: 'node' };
-    }
-  } catch { /* no location (build time) */ }
   const m = get(MODE);
   if (m === 'key') {
     try { return fromSecret(parseSecret(get(KEY))); } catch { return null; }
   }
-  if (m === 'node' || m === 'guest') return { mode: m };
+  if (m === 'guest') return { mode: m };
   return null;
 }
 
@@ -104,11 +97,6 @@ export function signOut() {
 
 export const browse = () => signIn({ mode: 'guest' });
 
-/** This page is served by a node on this machine: its owner may act as the node. */
-export function nodeIsLocal() {
-  return ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-}
-
 /** The signature over a body the node drafted: sha256(domain, body), BIP-340. */
 export const signBody = (sk, body) => {
   const msg = new Uint8Array(DOMAIN.length + body.length);
@@ -130,9 +118,17 @@ export function downloadKey(a) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Whether you may manage this node (follow, pin, attach files, its notes): its
- *  own identity, or anyone using it from the machine it runs on. On someone
- *  else's node these are theirs. */
-export const ownsNode = () => account.value?.mode === 'node' || (account.value?.mode === 'key' && nodeIsLocal());
-/** Attaching files signs their metadata with the node's key: owners only. */
-export const canAttach = () => account.value?.mode === 'node';
+/** Topics you follow: kept in this browser, for your key (or as a guest). */
+export const following = signal([]);
+const followKey = () => FOLLOW + (account.value?.pubkey || 'guest');
+const loadFollowing = () => {
+  try { following.value = JSON.parse(get(followKey()) || '[]'); } catch { following.value = []; }
+};
+loadFollowing();
+account.subscribe(loadFollowing);
+export function toggleFollow(id) {
+  const now = following.value.includes(id) ? following.value.filter((x) => x !== id) : [...following.value, id];
+  following.value = now;
+  put(followKey(), JSON.stringify(now));
+  return now.includes(id);
+}

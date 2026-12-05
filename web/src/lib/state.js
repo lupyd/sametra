@@ -28,7 +28,6 @@ export async function refreshNode() {
 
 async function whoAmI(i) {
   const a = account.value;
-  if (a?.mode === 'node') return { pubkey: i.pubkey, npub: i.npub, name: i.name, unread: i.unread };
   if (a?.mode !== 'key') return null;
   const [p, n] = await Promise.all([
     call('profile', { pubkey: a.pubkey }).catch(() => null),

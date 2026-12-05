@@ -89,8 +89,8 @@ export const TOOLS = {
 };
 
 // Writes that only make signed events. With your own key, the node drafts them
-// and this browser signs them; the others (pin, follow, files, notes) belong to
-// a node's owner.
+// and this browser signs them. The others (pin, follow, files, notes) manage a
+// node: they take its API token, which only its operator's own tools hold.
 const DRAFTED = new Set(['post', 'rate', 'set_profile', 'set_capability', 'request', 'respond']);
 const OWNER = new Set(['follow', 'unfollow', 'pin', 'unpin', 'fetch', 'memory_get', 'memory_set', 'ipfs_add', 'ipfs_pin']);
 
@@ -137,7 +137,8 @@ export async function call(tool, req = {}) {
   const [rq, rs] = TOOLS[tool];
   const a = account.value;
   const key = a?.mode === 'key' ? a : null;
-  if (!key && a?.mode !== 'node' && (DRAFTED.has(tool) || OWNER.has(tool))) {
+  if (OWNER.has(tool)) throw new Error("That's for this node's operator, from their own tools.");
+  if (!key && DRAFTED.has(tool)) {
     signInWanted.value = true;
     throw new NeedsSignIn();
   }

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { signInWanted } from '../lib/api.js';
 import {
-  account, browse, createKey, downloadKey, importKey, nodeIsLocal, nsecOf, signIn, signOut, stored,
+  account, browse, createKey, downloadKey, importKey, nsecOf, signIn, signOut, stored,
 } from '../lib/identity.js';
 import { navigate } from '../lib/router.js';
 import { flash, me } from '../lib/state.js';
+import { NodePanel } from './Views.jsx';
 
 /** First visit, or a write without an identity: create one, import yours, or just read. */
 export function Welcome() {
@@ -33,11 +34,6 @@ export function Welcome() {
             <div class="choices">
               <button onClick={() => { setMade(createKey()); setStep('created'); }}>Create a new identity</button>
               <button class="ghost" onClick={() => setStep('import')}>I have a key</button>
-              {nodeIsLocal() && (
-                <button class="ghost" onClick={() => { signIn({ mode: 'node' }); signInWanted.value = false; }}>
-                  Use this node's identity
-                </button>
-              )}
             </div>
             <button class="link small" onClick={close}>Just read for now</button>
           </>
@@ -120,24 +116,14 @@ export function AccountPage() {
   const [sure, setSure] = useState(false);
   if (!a || a.mode === 'guest') {
     return (
+      <>
       <div class="panel">
         <h2>You're reading as a guest</h2>
         <p>Create an identity or sign in with your key to post, reply and rate.</p>
         <button onClick={() => (signInWanted.value = true)}>Sign in</button>
       </div>
-    );
-  }
-  if (a.mode === 'node') {
-    return (
-      <div class="panel">
-        <h2>{me.value?.name || 'This node'}</h2>
-        <p>You're using this node's own identity, as its owner. Posts are signed by the node.</p>
-        <p class="small mono muted">{me.value?.npub}</p>
-        <div class="row">
-          <a class="btn ghost" href="/me">Your profile</a>
-          <button class="ghost" onClick={signOut}>Switch identity</button>
-        </div>
-      </div>
+      <NodePanel />
+    </>
     );
   }
   return (
@@ -158,6 +144,7 @@ export function AccountPage() {
           : <><p class="small"><b>Have you saved your secret key?</b> Without it you can't sign in as yourself again, here or anywhere.</p>
             <div class="row"><button class="ghost" onClick={() => setSure(false)}>Cancel</button><button class="danger" onClick={() => { signOut(); navigate('/'); flash('Signed out'); }}>Sign out</button></div></>}
       </div>
+      <NodePanel />
     </>
   );
 }

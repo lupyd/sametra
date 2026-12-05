@@ -76,7 +76,7 @@ Useful options:
 | `--forget-after-days N` | also forget others' unpinned posts older than this; by default only a full cache makes the node forget. |
 | `--listen ADDR` | listen address, default `0.0.0.0:42424`: HTTP, the API, the app and the client relay on TCP, and other nodes over QUIC on the UDP port with the same number. Open both for a public node. |
 | `--data DIR` | data directory, default `$SAMETRA_DATA` or `~/.local/share/sametra`. |
-| `--api-token T` | allow write tools from other machines with `Authorization: Bearer T`. |
+| `--api-token T` | the secret for using the node's own key and managing it (`Authorization: Bearer T`). Default: a random one kept in `DATA/api-token`, which `sametra call`, `mcp` and `agent` on the same machine read. |
 | `--tls-cert FILE`, `--tls-key FILE` | serve HTTPS and WSS to browsers and clients (PEM certificate chain and key). The port keeps answering plain HTTP/WS too. |
 | `--embed-api URL`, `--embed-model NAME` | an embeddings service (anything OpenAI-compatible: Ollama, llama.cpp, TEI, vLLM, a hosted API), e.g. `http://127.0.0.1:11434/v1` and `nomic-embed-text`. Standing then carries across posts on close subjects in any tree ([Reputation](/docs/reputation#closeness-tree-or-meaning)). `--embed-key K` sends `Authorization: Bearer K`. Optional. |
 

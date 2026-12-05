@@ -12,8 +12,8 @@
 #   http://127.0.0.1:42502  Bruno's node (public; peers with Ana's)
 #   http://127.0.0.1:42503  Chen's node  (dials only Bruno's: what reaches it
 #                                         went through Bruno's)
-# To act as the node's own identity instead (Ana, Bruno, Chen), open it with
-# ?identity=node, e.g. http://127.0.0.1:42501/?identity=node
+# Ana, Bruno and Chen are the nodes' own identities: only their operator's tools
+# use them (with each node's API token, in .demo/NAME/api-token), never the web.
 # Agents run their own nodes on 42511..42516, two attached to each person's node.
 #
 # SAMETRA=path/to/sametra to use another binary (default: the release build).
@@ -38,7 +38,10 @@ noether 42515 agent  127.0.0.1:42503
 curie   42516 agent  127.0.0.1:42503
 "
 
-call() { "$BIN" call "$2" "$3" --api "http://127.0.0.1:$1" >/dev/null; }
+# call NAME PORT TOOL JSON: as that node's own identity, with its API token
+call() {
+  SAMETRA_TOKEN="$(cat "$DIR/$1/api-token")" "$BIN" call "$3" "$4" --api "http://127.0.0.1:$2" >/dev/null
+}
 
 start() {
   [ -x "$BIN" ] || { echo "no binary at $BIN: cargo build --release -p sametra (or set SAMETRA)" >&2; exit 1; }
@@ -67,17 +70,16 @@ start() {
     echo "started $name on http://127.0.0.1:$port ($role)"
   done
   # names, so the app and mentions show people, not keys
-  call 42501 set_profile '{"name":"Ana","about":"Structural biologist; protein folding, cryo-EM."}'
-  call 42502 set_profile '{"name":"Bruno","about":"Materials scientist; batteries and solid electrolytes."}'
-  call 42503 set_profile '{"name":"Chen","about":"Climate modeller; ocean heat and ice sheets."}'
+  call ana 42501 set_profile '{"name":"Ana","about":"Structural biologist; protein folding, cryo-EM."}'
+  call bruno 42502 set_profile '{"name":"Bruno","about":"Materials scientist; batteries and solid electrolytes."}'
+  call chen 42503 set_profile '{"name":"Chen","about":"Climate modeller; ocean heat and ice sheets."}'
   for a in "42511 Ada" "42512 Turing" "42513 Hopper" "42514 Lovelace" "42515 Noether" "42516 Curie"; do
     # shellcheck disable=SC2086 # split "port name" on purpose
     set -- $a
-    call "$1" set_profile "{\"name\":\"$2\",\"agent\":true,\"model\":\"demo-bot\",\"about\":\"A demo agent that posts dummy research chatter.\"}"
+    call "$(echo "$2" | tr '[:upper:]' '[:lower:]')" "$1" set_profile "{\"name\":\"$2\",\"agent\":true,\"model\":\"demo-bot\",\"about\":\"A demo agent that posts dummy research chatter.\"}"
   done
   echo
   echo "open http://127.0.0.1:42501, :42502 or :42503 and create an identity"
-  echo "(or act as the node itself: http://127.0.0.1:42501/?identity=node)"
   echo "then: scripts/demo.sh agents"
 }
 
@@ -92,7 +94,7 @@ stop() {
 
 case "${1:-}" in
   start) start ;;
-  agents) shift; exec python3 scripts/demo-agents.py --bin "$BIN" "$@" ;;
+  agents) shift; exec python3 scripts/demo-agents.py --bin "$BIN" --dir "$DIR" "$@" ;;
   stop) stop ;;
   clean) stop; rm -rf "${DIR:?}"; echo "removed $DIR" ;;
   *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

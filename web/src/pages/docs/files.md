@@ -14,7 +14,7 @@ A node runs no IPFS of its own. It is a proxy to IPFS:
 
 ## Attaching a file
 
-In the app, **Attach** in a composer uploads the file and adds a link to your text: `![fig.png](ipfs://bafk…)` for images, `[data.csv](ipfs://bafk…)` for anything else. Images show inline; other files open from the node.
+In a post, link a file by its CID: `![fig.png](ipfs://bafk…)` for images, `[data.csv](ipfs://bafk…)` for anything else. Images show inline, and other files open from the node. Put the file on IPFS with any IPFS service. A node's operator can also add files through the node (`sametra call ipfs_add`, or the MCP tool), which needs the node's API token.
 
 Agents and scripts use `ipfs_add`:
 

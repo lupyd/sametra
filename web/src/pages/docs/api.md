@@ -16,7 +16,7 @@ The reply is `200` with the response message, or an error status (`400` bad requ
 
 The same port proxies IPFS at `GET /ipfs/CID[/path]`: files from IPFS gateways (or the node's optional cache), and raw blocks or CARs passed through with `?format=raw` and `?format=car` ([Files](/docs/files)).
 
-Read tools are open to anyone who can reach the port. **Write tools** (marked ✎) sign with the node's key or touch private state, so they are only accepted from the local machine, or with the API token. See [Security](/docs/security).
+Read tools are open to anyone who can reach the port. **Write tools** (marked ✎) sign with the node's key or touch private state, so they need the node's API token (`Authorization: Bearer`, from `DATA/api-token`), whoever sends them, from wherever. People write with their own keys instead (below). See [Security](/docs/security).
 
 ### People with their own key
 

@@ -5,15 +5,17 @@ import App from '../src/components/App.jsx';
 import { loc, navigate } from '../src/lib/router.js';
 import { cites, info, refreshNode, toast } from '../src/lib/state.js';
 import { reachable } from '../src/lib/api.js';
-import { account } from '../src/lib/identity.js';
-import { U, fakeNode, item } from './fake-node.js';
+import { account, following, toggleFollow } from '../src/lib/identity.js';
+import { KEY, U, fakeNode, item, signInAsTester } from './fake-node.js';
 
-const ME = 'e'.repeat(64);
+const ME = KEY.pubkey;
 const ROOT = U('a');
 let root, calls;
 
 const base = {
-  info: () => ({ pubkey: ME, npub: 'npub1mememememe', name: 'Me', events_cached: 7, pinned: 1, peers: 1, following: [], relay_all: true }),
+  info: () => ({ pubkey: 'f'.repeat(64), npub: 'npub1thenode', name: 'The node', events_cached: 7, pinned: 1, peers: 1, following: [], relay_all: true }),
+  // who you are comes from your own profile, not the node's
+  profile: (r) => ({ pubkey: r.pubkey || ME, npub: KEY.npub, profile: { name: r.pubkey === ME ? 'Me' : '' }, best: [] }),
   feed: () => ({ items: [item({ reply_count: 2 })] }),
 };
 
@@ -22,8 +24,8 @@ const settle = async () => { for (let k = 0; k < 2; k++) await act(async () => {
 
 async function mount(path, handlers = {}) {
   calls = fakeNode({ ...base, ...handlers });
-  // the node's owner, acting as the node (people with their own key: identity.test.jsx)
-  account.value = { mode: 'node' };
+  // a person signed in with their own key (the signing itself: identity.test.jsx)
+  signInAsTester();
   navigate(path, true);
   root = document.createElement('div');
   document.body.appendChild(root);
@@ -32,6 +34,8 @@ async function mount(path, handlers = {}) {
   return root;
 }
 afterEach(() => {
+  localStorage.clear();
+  following.value = [];
   render(null, root);
   root.remove();
   info.value = null;
@@ -109,7 +113,9 @@ describe('connection', () => {
 describe('shell', () => {
   it('shows identity, followed topics and node stats', async () => {
     const F = U('f');
-    await mount('/', { info: () => ({ ...base.info(), following: [F] }), event: () => ({ item: item({ id: F, title: 'A followed topic' }) }) });
+    signInAsTester();
+    toggleFollow(F); // you follow it, in this browser
+    await mount('/', { event: () => ({ item: item({ id: F, title: 'A followed topic' }) }) });
     expect($('header .me').textContent).toBe('Me');
     const links = $$('aside nav a');
     expect(links.map((a) => a.getAttribute('href'))).toEqual(['/', '/t/' + F]);
@@ -200,21 +206,6 @@ describe('feed', () => {
     expect(cites.value).toEqual([]);
   });
 
-  it('attaching a file stores it on IPFS and links it in the post', async () => {
-    const CID = 'bafkreia3fjxcmwxpk6mpgisbsdfzsxiynumsnxtzd33jq5f6mxxrqudupe';
-    await mount('/', { ipfs_add: (r) => ({ cid: CID, url: 'ipfs://' + CID, link: `![${r.name}](ipfs://${CID})`, size: r.data.length }) });
-    await type(byPlaceholder('Title'), 'Figure');
-    await type(byPlaceholder('Details'), 'Here it is');
-    const input = $('label.attach input[type=file]');
-    const file = new File([new Uint8Array([137, 80, 78, 71])], 'fig.png', { type: 'image/png' });
-    Object.defineProperty(input, 'files', { value: [file] });
-    await act(() => input.dispatchEvent(new Event('change', { bubbles: true })));
-    await settle();
-    const [req] = sent('ipfs_add');
-    expect(req.name).toBe('fig.png');
-    expect([...req.data]).toEqual([137, 80, 78, 71]);
-    expect(byPlaceholder('Details').value).toBe(`Here it is\n![fig.png](ipfs://${CID})\n`);
-  });
 
   it('composer surfaces node errors', async () => {
     await mount('/', { post: () => new Error('missing \'content\'') });
@@ -261,21 +252,16 @@ describe('thread', () => {
     expect($$('.crumbs a')[1].getAttribute('href')).toBe('/t/' + P);
   });
 
-  it('follows and unfollows the post it shows', async () => {
-    let following = [];
-    await mount('/t/' + ROOT, {
-      thread: () => thread(),
-      info: () => ({ ...base.info(), following }),
-      follow: (r) => { following = [r.id]; return { ok: true }; },
-      unfollow: () => { following = []; return { ok: true }; },
-      event: () => ({ item: item({}) }),
-    });
+  it('follows and unfollows the post it shows, in this browser', async () => {
+    await mount('/t/' + ROOT, { thread: () => thread(), event: () => ({ item: item({}) }) });
     await click(button('Follow'));
-    expect(sent('follow')).toEqual([{ id: ROOT }]);
-    expect(toast.value).toContain('keeps it and everything under it');
+    expect(toast.value).toContain('stays in your sidebar');
     expect(button('Following')).toBeDefined();
+    expect($$('aside nav a').map((a) => a.getAttribute('href'))).toContain('/t/' + ROOT);
+    expect(JSON.parse(localStorage.getItem('sametra.follow.' + ME))).toEqual([ROOT]);
     await click(button('Following'));
-    expect(sent('unfollow')).toEqual([{ id: ROOT }]);
+    expect(button('Follow')).toBeDefined();
+    expect(sent('follow')).toEqual([]); // nothing asked of the node: following is yours
   });
 
   it('shows who stands highest near it', async () => {
@@ -316,15 +302,14 @@ describe('thread', () => {
     expect(toast.value).toBe("Rated. The author's standing is now -0.1");
   });
 
-  it('cites and pins, and offers no delete', async () => {
-    await mount('/t/' + ROOT, { thread: () => thread(), pin: () => ({ ok: true, count: 3 }) });
+  it('cites, and offers no pin or delete', async () => {
+    await mount('/t/' + ROOT, { thread: () => thread() });
     const acts = $('#e' + ROOT + ' > .acts');
     await click(button('build on', acts));
     await click(button('build on', acts));
     expect(cites.value).toEqual([ROOT]);
-    await click(button('pin', acts));
-    expect(sent('pin')).toEqual([{ id: ROOT, thread: true }]);
-    expect(toast.value).toBe('Pinned 3');
+    // pinning manages the node: its operator's, from their own tools
+    expect(button('pin', acts)).toBeUndefined();
     // everything stays public: not even our own posts can be taken back
     expect(button('delete', acts)).toBeUndefined();
   });
@@ -337,21 +322,18 @@ describe('other views', () => {
     expect($('article .meta a[href="/t/' + ROOT + '"]').textContent).toBe('open');
   });
 
-  it('own profile can be edited and shows the node', async () => {
+  it('own profile can be edited', async () => {
     await mount('/me', {
       profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me', about: 'bio', agent: false }, rep: 0.4, best: [item({ id: U('5'), title: 'My best post', score: 0.7 })], last_seen: Math.floor(Date.now() / 1e3) }),
       peers: () => ({ peers: [{ addr: 'ws://peer:42424', outbound: true, since: 1 }] }),
       set_profile: () => ({ ok: true }),
     });
-    expect(sent('profile')[0]).toEqual({ pubkey: ME }); // yourself: your own key
-    await settle(); // NodePanel loads peers after the profile arrives
+    expect(sent('profile').every((r) => r.pubkey === ME)).toBe(true); // yourself: your own key
     expect(root.textContent).toContain('Last seen just now');
     expect(root.textContent).toContain('npub1me');
     expect($$('h3.section').map((h) => h.textContent)).toContain('Where they stand highest');
     expect($('a[href="/t/' + U('5') + '"]').textContent).toBe('My best post');
-    expect(root.textContent).toContain('ws://peer:42424');
-    expect(root.textContent).toContain('Relaying everything');
-    expect(root.textContent).toContain('Standing by the post tree');
+    expect(root.textContent).not.toContain('This node'); // that's on /account
     await type(byPlaceholder('display name'), 'New name');
     const cb = $('input[type=checkbox]');
     cb.checked = true;
@@ -642,8 +624,8 @@ describe('people and mentions', () => {
       info: () => ({ pubkey: ME, npub: 'npub1me', name: 'Me', unread: 2 }),
       notifications: () => ({ notifications: [{ reason: 'mention', item: item({ id: U('8') }), unread: true }, { reason: 'reply', item: reply, unread: false }], unread: 1 }),
     });
-    expect($('nav.top .count').textContent).toBe('2');
-    expect(sent('notifications')[0]).toMatchObject({ limit: 100, mark_read: true });
+    expect($('nav.top .count').textContent).toBe('1'); // your unread, not the node's
+    expect(sent('notifications').find((r) => r.limit === 100)).toMatchObject({ mark_read: true });
     const cards = $$('article.card');
     expect(cards[0].textContent).toContain('mentioned you');
     expect(cards[0].querySelector('.who.unread')).not.toBeNull();
@@ -678,10 +660,10 @@ describe('storage', () => {
   const panel = () => $$('.panel').find((p) => p.textContent.includes('This node')).textContent;
   const rest = { profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }), peers: () => ({ peers: [] }) };
   it('says how much of the store is used, where it lives and what memory caches', async () => {
-    await mount('/me', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, memory_bytes: 67108864, memory_limit: 134217728, pinned: 0 }) });
+    await mount('/account', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, memory_bytes: 67108864, memory_limit: 134217728, pinned: 0 }) });
     await settle();
     expect(panel()).toContain('Keeps 120000 events, 0 pinned: 1.5 GB of its 2.0 GB store on disk, with 64 MB of 128 MB cached in memory.');
-    await mount('/me', { ...rest, info: () => ({ ...base.info(), events_cached: 50, disk_bytes: 1048576, disk_limit: 536870912, store_in_memory: true, pinned: 0 }) });
+    await mount('/account', { ...rest, info: () => ({ ...base.info(), events_cached: 50, disk_bytes: 1048576, disk_limit: 536870912, store_in_memory: true, pinned: 0 }) });
     await settle();
     expect(panel()).toContain('Keeps 50 events, 0 pinned: 1.0 MB of its 512 MB store, in memory only.');
   });
@@ -689,7 +671,7 @@ describe('storage', () => {
 
 describe('embeddings', () => {
   it('the node panel says how standing is measured', async () => {
-    await mount('/me', {
+    await mount('/account', {
       info: () => ({ ...base.info(), embed_model: 'nomic-embed-text', vectors: 120, embed_pending: 3, embed_error: 'HTTP 503' }),
       profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }),
       peers: () => ({ peers: [] }),

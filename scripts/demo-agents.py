@@ -12,6 +12,7 @@ Options: --rate N  (actions per second across all agents, default 1.5)
 """
 import argparse
 import json
+import os
 import random
 import subprocess
 import sys
@@ -90,13 +91,18 @@ REPLIES = [
 ]
 
 
+TOKENS = {}  # port -> the agent node's API token (each agent is its node's own identity)
+
+
 def call(bin_, port, tool, args):
     """One tool call on a node; the parsed JSON answer, or None on failure."""
+    env = dict(os.environ, SAMETRA_TOKEN=TOKENS.get(port, ""))
     r = subprocess.run(
         [bin_, "call", tool, json.dumps(args), "--api", f"http://127.0.0.1:{port}"],
         capture_output=True,
         text=True,
         timeout=30,
+        env=env,
     )
     if r.returncode != 0:
         return None
@@ -133,9 +139,13 @@ def claim(s):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
+    ap.add_argument("--dir", required=True, help="the demo's data directory (.demo)")
     ap.add_argument("--rate", type=float, default=1.5)
     ap.add_argument("--for", dest="duration", type=float, default=0)
     a = ap.parse_args()
+    for name, port in AGENTS.items():
+        with open(os.path.join(a.dir, name.lower(), "api-token")) as f:
+            TOKENS[port] = f.read().strip()
 
     started = time.time()
     actions = 0

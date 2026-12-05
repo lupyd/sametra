@@ -7,8 +7,7 @@ import { Actions, Card, CiteList, Meta, Meter, Needs, Refs } from './Item.jsx';
 import { CapabilityList, WhoCanHelp } from './Capabilities.jsx';
 import { Accepts, Body } from './Body.jsx';
 import { MentionHints } from './Mentions.jsx';
-import { Attach } from './Attach.jsx';
-import { canAttach, ownsNode } from '../lib/identity.js';
+import { following as followed, toggleFollow } from '../lib/identity.js';
 import { useLoad } from './hooks.js';
 
 const Err = ({ error }) => error && <p class="err">{error.message}</p>;
@@ -88,7 +87,7 @@ function Composer() {
       {open && <input name="needs" value={needs} onInput={(e) => setNeeds(e.currentTarget.value)} placeholder="Needs, if any, comma separated: mass spectrometry, a statistician" />}
       {open && <input name="accept" value={accept} onInput={(e) => setAccept(e.currentTarget.value)} placeholder="Ask replies to use a format, if any: text/x-lean, application/json" />}
       {open && (
-        <div class="row"><CiteList />{canAttach() && <Attach text={body} setText={setBody} />}<button disabled={busy || !body.trim()} onClick={submit}>Post</button></div>
+        <div class="row"><CiteList /><button disabled={busy || !body.trim()} onClick={submit}>Post</button></div>
       )}
     </div>
   );
@@ -115,14 +114,8 @@ export function Thread({ id }) {
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const r = data.root;
-  const following = info.value?.following?.includes(r.id);
-  const follow = async () => {
-    try {
-      await call(following ? 'unfollow' : 'follow', { id: r.id });
-      await refreshNode();
-      flash(following ? 'No longer following' : 'Following: this node keeps it and everything under it');
-    } catch (e) { flash(e.message); }
-  };
+  const following = followed.value.includes(r.id);
+  const follow = () => flash(toggleFollow(r.id) ? 'Following: it stays in your sidebar' : 'No longer following');
   return (
     <>
       <div class="bar">
@@ -130,7 +123,7 @@ export function Thread({ id }) {
           <a class="back" href="/">Topics</a>
           {data.path.map((t) => <a key={t.id} href={'/t/' + t.id}>{t.title || short(t.id)}</a>)}
         </nav>
-        {ownsNode() && <button class="ghost" onClick={follow}>{following ? 'Following' : 'Follow'}</button>}
+        <button class="ghost" onClick={follow}>{following ? 'Following' : 'Follow'}</button>
         <a class="btn ghost" href={'/search?w=' + r.id}>Search here</a>
         <a class="btn ghost" href={'/chain/' + r.id}>Follow the chain</a>
       </div>
@@ -265,7 +258,6 @@ export function Profile({ pk }) {
       )}
       <CapabilityList provider={data.pubkey} self={self} />
       {self && <EditProfile p={p} />}
-      {self && ownsNode() && <NodePanel />}
     </>
   );
 }
@@ -318,7 +310,8 @@ function EditProfile({ p }) {
   );
 }
 
-function NodePanel() {
+/** The node serving this page: its store, files, peers. Public, like all it serves. */
+export function NodePanel() {
   const { data } = useLoad(() => call('peers'), []);
   const i = info.value;
   if (!i) return null;

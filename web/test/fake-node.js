@@ -1,6 +1,7 @@
 // A fake node behind fetch(): decodes protobuf requests, answers with protobuf.
 import * as P from '../src/lib/proto/sametra.ts';
 import { TOOLS, fromWire, toWire } from '../src/lib/api.js';
+import { account, importKey } from '../src/lib/identity.js';
 
 export function encode(type, obj) {
   return P[type].encode(P[type].fromPartial(obj)).finish();
@@ -9,7 +10,9 @@ export function decode(type, bytes) {
   return P[type].decode(bytes);
 }
 
-/** Install handlers { tool: (req) => resp | Error }. Returns the call log. */
+/** Install handlers { tool: (req) => resp | Error }. Returns the call log.
+ *  Like a real node, a write asked for as a draft (Sametra-Draft) answers with
+ *  the tool's reply inside a Drafted, and `publish` takes the signed events. */
 export function fakeNode(handlers) {
   const calls = [];
   globalThis.fetch = async (url, opts) => {
@@ -26,10 +29,19 @@ export function fakeNode(handlers) {
       out = e;
     }
     if (out instanceof Error) return new Response(encode('Error', { message: out.message }), { status: 400 });
+    if (opts.headers?.['Sametra-Draft'] === '1') {
+      const response = encode(rs, toWire(rs, out));
+      return new Response(encode('Drafted', { bodies: [new Uint8Array([1, 2, 3])], response }), { status: 200 });
+    }
+    if (tool === 'publish' && !h) return new Response(encode('Ack', { ok: true, count: 1 }), { status: 200 });
     return new Response(encode(rs, toWire(rs, out)), { status: 200 });
   };
   return calls;
 }
+
+/** The test person: signed in with a fixed key. */
+export const KEY = importKey('11'.repeat(32));
+export const signInAsTester = () => { account.value = KEY; };
 
 /** A test event id (a UUID) from one character, e.g. U('a'). */
 export const U = (c) => {

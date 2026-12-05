@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { call, reachable, signInWanted } from '../lib/api.js';
-import { account } from '../lib/identity.js';
+import { account, following as followed } from '../lib/identity.js';
 import { loc, match, navigate } from '../lib/router.js';
 import { info, me, refreshNode, retryAt, retryNow, short, tick, toast } from '../lib/state.js';
 import { AccountPage, Welcome } from './Account.jsx';
@@ -124,7 +124,7 @@ function Connection() {
 /** The topics, and the posts this node follows. */
 function Sidebar({ path }) {
   const i = info.value;
-  const following = i?.following || [];
+  const following = followed.value;
   return (
     <>
       <nav>
@@ -132,7 +132,7 @@ function Sidebar({ path }) {
       </nav>
       <h3>Following</h3>
       <nav>
-        {following.length === 0 && <p class="muted small">Follow a topic to keep it, and everything under it, on this node.</p>}
+        {following.length === 0 && <p class="muted small">Follow a topic to keep it here, in your sidebar.</p>}
         {following.map((id) => <FollowedTopic key={id} id={id} on={path === '/t/' + id} />)}
       </nav>
       {i && <p class="stats">Connected to {plural(i.peers, 'peer', 'peers')}. {plural(i.events_cached, 'event', 'events')} kept on this node.</p>}

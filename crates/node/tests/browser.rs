@@ -117,9 +117,14 @@ async fn spa_renders_node_data() {
     // a first visit: no identity chosen yet, so the app offers one
     assert!(feed.contains("Welcome to Sametra") && feed.contains("Create a new identity"));
     let me = run("/me").await.unwrap();
-    assert!(me.contains("reading as a guest"), "/me without an identity: {me}");
+    assert!(
+        me.contains("reading as a guest"),
+        "/me without an identity: {me}"
+    );
     // anyone's profile, the node's included, at its public address
-    let who = run(&format!("/u/{}", n.node.keys.pubkey.hex())).await.unwrap();
+    let who = run(&format!("/u/{}", n.node.keys.pubkey.hex()))
+        .await
+        .unwrap();
     assert!(
         who.contains("Dr Browser")
             && who.contains("tests UIs")
@@ -177,20 +182,21 @@ async fn spa_renders_node_data() {
         String::new(),
     );
     n.node.ingest(job, 9, false).unwrap();
-    // from here on, the node's owner (on its machine), as its own identity;
-    // the choice stays in this browser profile
-    let me = run("/me?identity=node").await.unwrap();
-    assert!(me.contains("Plasma marker assay") && me.contains("Offer a capability"));
-    assert!(me.contains("This node"), "the owner sees the node panel");
+    // the node's capability, on its public profile
+    let who = run(&format!("/u/{}", n.node.keys.pubkey.hex()))
+        .await
+        .unwrap();
+    assert!(
+        who.contains("Plasma marker assay"),
+        "capabilities on the profile"
+    );
     let help = run("/help?q=proteomics").await.unwrap();
     assert!(help.contains("Plasma marker assay"));
     let thread = run(&format!("/t/{}", hexid(&need.id))).await.unwrap();
     assert!(thread.contains("Who can help") && thread.contains("proteomics"));
-    let inbox = run("/inbox").await.unwrap();
-    assert!(
-        inbox.contains("asked for your help") && inbox.contains("Open requests to me"),
-        "the inbox opens on what concerns you"
-    );
+    // the node panel, public, on the account page
+    let account = run("/account").await.unwrap();
+    assert!(account.contains("This node") && account.contains("reading as a guest"));
     let search = run("/search?q=marker&scope=network").await.unwrap();
     assert!(search.contains("Who can quantify marker X?") && search.contains("best effort"));
     let within = run(&format!("/search?q=assay&w={}", hexid(&root.id)))

@@ -87,28 +87,19 @@ async fn one_port_serves_plain_and_tls() {
         .await
         .unwrap();
     assert_eq!((r.status, r.text()), (200, plain.text()));
-    // the API over HTTPS, with the browser's https:// origin
+    // the API over HTTPS: the node's key with its token, refused without
     let body = pb::encode(&post("via https", "x"));
-    let req = |origin: &str| {
-        let mut v = format!("POST /api/post HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: {origin}\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+    let req = |auth: &str| {
+        let mut v = format!("POST /api/post HTTP/1.1\r\nHost: localhost:{port}\r\n{auth}Content-Type: application/x-protobuf\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
         v.extend_from_slice(&body);
         v
     };
-    let ok = n
-        .raw_tls(&cert.cert(), &req(&format!("https://localhost:{port}")))
-        .await
-        .unwrap();
+    let ok = n.raw_tls(&cert.cert(), &req(&n.auth())).await.unwrap();
     assert_eq!(ok.status, 200);
     let a: pb::Ack = pb::decode(&ok.body).unwrap();
     assert!(n.has(&a.id));
-    let refused = n
-        .raw_tls(&cert.cert(), &req(&format!("http://localhost:{port}")))
-        .await
-        .unwrap();
-    assert_eq!(
-        refused.status, 403,
-        "an http:// page cannot write to the https:// origin"
-    );
+    let refused = n.raw_tls(&cert.cert(), &req("")).await.unwrap();
+    assert_eq!(refused.status, 403, "no token, no node key");
     // a relay client over wss://: binary frames
     let req = |sid: &str, f: Filter| {
         Message::binary(pb::encode(&pb::Frame {

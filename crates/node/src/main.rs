@@ -48,9 +48,9 @@ RUN OPTIONS:
   --keep STRATEGY        what to keep when the cache is full: balanced (reputation and use),
                          reputation, popularity or recent [default: balanced]
   --forget-after-days N  also forget others' unpinned posts older than this [default: never]
-  --api-token TOKEN      allow write tools from non-localhost with 'Authorization: Bearer TOKEN'
-  --trust-net CIDR       treat requests from this network like localhost for write tools, e.g.
-                         a Docker bridge gateway (repeatable; or $SAMETRA_TRUST_NET, comma-separated)
+  --api-token TOKEN      the secret for using this node's own key and managing it over the API
+                         ('Authorization: Bearer TOKEN') [default: DATA/api-token, made on first
+                         start; `sametra call/mcp/agent` on this machine read it from there]
   --threads N            worker threads               [default: 2]
   --log FILTER           what to log: a level (debug) or an EnvFilter (warn,sametra_node=debug)
                          [default: $SAMETRA_LOG, $RUST_LOG, or info for sametra, warn for the rest]
@@ -229,7 +229,10 @@ fn main() {
         // agent front ends live in sametra-mcp (also shipped as the standalone `sametra-mcp`)
         "mcp" if args.iter().any(|a| a == "--node") => {
             ensure_node(&args);
-            let mut rest: Vec<String> = args.iter().filter(|a| *a != "--node").cloned().collect();
+            let mut rest: Vec<String> = with_token(&args)
+                .into_iter()
+                .filter(|a| a != "--node")
+                .collect();
             // this machine's agent policy applies to every harness it connects
             let policy = data_dir(&args).join(sametra_mcp::policy::FILE);
             if opt(&args, "--policy").is_none() && policy.exists() {
@@ -269,7 +272,7 @@ fn main() {
                 &[vec![cmd.clone()], args.clone()].concat(),
                 &server,
                 &policy,
-                sametra_mcp::client_from_args(&args),
+                sametra_mcp::client_from_args(&with_token(&args)),
             ))
         }
         "connect" if !args.iter().any(|a| a == "-h" || a == "--help") => {
@@ -301,7 +304,10 @@ fn main() {
                 &format!("{exe} call"),
             ))
         }
-        "mcp" | "call" | "tools" | "connect" | "skill" | "agent" => {
+        "mcp" | "call" | "tools" | "agent" => std::process::exit(sametra_mcp::cli(
+            &[vec![cmd.clone()], with_token(&args)].concat(),
+        )),
+        "connect" | "skill" => {
             std::process::exit(sametra_mcp::cli(&[vec![cmd.clone()], args].concat()))
         }
         _ => {
@@ -309,6 +315,34 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// Local tools use this node's own key with the token it keeps in DATA/api-token
+/// (reading needs none, and people sign with their own keys). Added only for a
+/// node on this machine, and only when no token was given.
+fn with_token(args: &[String]) -> Vec<String> {
+    let mut out = args.to_vec();
+    if opt(args, "--token").is_some() || std::env::var("SAMETRA_TOKEN").is_ok() {
+        return out;
+    }
+    let api = opt(args, "--api")
+        .or(std::env::var("SAMETRA_API").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:42424".into());
+    let host = api
+        .split("://")
+        .nth(1)
+        .unwrap_or("")
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return out;
+    }
+    if let Ok(t) = std::fs::read_to_string(data_dir(args).join("api-token")) {
+        out.extend(["--token".to_string(), t.trim().to_string()]);
+    }
+    out
 }
 
 /// `--node`: make sure a node answers at the API address; if none does, start one
@@ -431,17 +465,6 @@ fn run(args: &[String]) {
         api_token: opt(args, "--api-token").or(std::env::var("SAMETRA_API_TOKEN").ok()),
         tls_cert: opt(args, "--tls-cert").map(PathBuf::from),
         tls_key: opt(args, "--tls-key").map(PathBuf::from),
-        trusted: opts(args, "--trust-net")
-            .into_iter()
-            .chain(
-                std::env::var("SAMETRA_TRUST_NET")
-                    .unwrap_or_default()
-                    .split(',')
-                    .filter(|s| !s.trim().is_empty())
-                    .map(String::from),
-            )
-            .map(|c| node::parse_cidr(&c).unwrap_or_else(|e| die(&format!("--trust-net: {e}"))))
-            .collect(),
     };
     #[cfg(feature = "ipfs")]
     let ipfs_cfg = (!args.iter().any(|a| a == "--no-ipfs")).then(|| {
