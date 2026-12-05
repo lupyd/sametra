@@ -3,7 +3,7 @@ import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/components/App.jsx';
 import { loc, navigate } from '../src/lib/router.js';
-import { cites, info, refreshNode, toast } from '../src/lib/state.js';
+import { info, refreshNode, toast } from '../src/lib/state.js';
 import { reachable } from '../src/lib/api.js';
 import { account, following, toggleFollow } from '../src/lib/identity.js';
 import { KEY, U, fakeNode, item, signInAsTester } from './fake-node.js';
@@ -39,14 +39,15 @@ afterEach(() => {
   render(null, root);
   root.remove();
   info.value = null;
-  cites.value = [];
   reachable.value = true;
   toast.value = '';
 });
 
 const $ = (sel) => root.querySelector(sel);
 const $$ = (sel) => [...root.querySelectorAll(sel)];
-const button = (text, scope = root) => [...scope.querySelectorAll('button')].find((b) => b.textContent.trim() === text);
+const button = (text, scope = root) => [...scope.querySelectorAll('button')].find((b) => b.textContent.trim() === text || b.getAttribute('aria-label') === text);
+// the submit button inside an open reply or rate box (the icon that opens it has the same name)
+const boxButton = (t) => $$('.box button').find((b) => b.textContent.trim() === t);
 const byPlaceholder = (p) => $$('input, textarea').find((e) => (e.getAttribute('placeholder') || '').startsWith(p));
 const type = (el, v) => act(() => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); });
 const click = async (el) => { await act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))); await settle(); };
@@ -192,28 +193,51 @@ describe('feed', () => {
     expect($('article .meter.neg').textContent).toBe('standing-0.6');
   });
 
-  it('composer posts a thread with pending citations and opens it', async () => {
+  it('new posts are written on their own page, reached from the topics', async () => {
     await mount('/', { post: () => ({ ok: true, id: U('f') }), thread: () => ({ root: item({ id: U('f') }) }) });
-    cites.value = [U('c')];
-    expect(byPlaceholder('Details')).toBeUndefined();
+    expect(byPlaceholder('Title')).toBeUndefined(); // the topics stay uncluttered
+    expect($('a.btn[href="/new"]').textContent).toContain('New post');
+    await mount('/new', { post: () => ({ ok: true, id: U('f') }), thread: () => ({ root: item({ id: U('f') }) }) });
     await type(byPlaceholder('Title'), 'Is P = NP?');
     expect(button('Post').disabled).toBe(true);
     await type(byPlaceholder('Details'), 'Asking for a friend');
-    expect(root.textContent).toContain('builds on ' + U('c').slice(-8));
     await click(button('Post'));
-    expect(sent('post')).toEqual([{ title: 'Is P = NP?', content: 'Asking for a friend', parent: '', refs: [U('c')], needs: [], format: '', accept: [] }]);
+    expect(sent('post')).toEqual([{ title: 'Is P = NP?', content: 'Asking for a friend', parent: '', refs: [], needs: [], format: '', accept: [] }]);
     expect(loc.value).toBe('/t/' + U('f'));
-    expect(cites.value).toEqual([]);
+  });
+
+  it('building on a post shows it, with its details, above what you add', async () => {
+    const C = U('c'), D = U('d');
+    await mount('/new?on=' + C, {
+      event: (r) => ({ item: item({ id: r.id, title: r.id === C ? 'The claim' : 'Another source', content: 'what it says', author_name: 'Doctor Argon', needs: ['proteomics'] }) }),
+      post: () => ({ ok: true, id: U('f') }),
+      thread: () => ({ root: item({ id: U('f') }) }),
+    });
+    expect($('main h2').textContent).toBe('Build on it');
+    const cited = $('.cited');
+    expect(cited.textContent).toContain('The claim');
+    expect(cited.textContent).toContain('what it says');
+    expect(cited.textContent).toContain('Doctor Argon');
+    expect(cited.textContent).toContain('proteomics');
+    // cite another by pasting its link; drop one
+    await type(byPlaceholder('Cite another'), 'http://node.example/t/' + D);
+    await click(button('Cite'));
+    expect($$('.cited-post')).toHaveLength(2);
+    await click(button("Don't build on this one", $$('.cited-post')[0]));
+    expect($$('.cited-post')).toHaveLength(1);
+    await type(byPlaceholder('What you add'), 'A replication');
+    await click(button('Post'));
+    expect(sent('post')[0].refs).toEqual([D]);
   });
 
 
   it('composer surfaces node errors', async () => {
-    await mount('/', { post: () => new Error('missing \'content\'') });
+    await mount('/new', { post: () => new Error('missing \'content\'') });
     await type(byPlaceholder('Title'), 't');
     await type(byPlaceholder('Details'), 'b');
     await click(button('Post'));
     expect(toast.value).toBe("missing 'content'");
-    expect(loc.value).toBe('/');
+    expect(loc.value).toBe('/new');
   });
 });
 
@@ -227,24 +251,27 @@ describe('thread', () => {
     ...o,
   });
 
-  it('deep branches start folded and open on request; counts say what is inside', async () => {
+  it('a reply folds, with everything under it; the deepest start folded', async () => {
     // a chain of replies five deep
     const ids = ['1', '2', '3', '4', '5'].map(U);
     let tip = item({ id: ids[4], title: '', content: 'deepest', depth: 5 });
     for (let d = 3; d >= 0; d--) tip = item({ id: ids[d], title: '', content: 'level ' + (d + 1), depth: d + 1, replies: [tip] });
     await mount('/t/' + ROOT, { thread: () => thread({ root: item({ replies: [tip] }) }) });
-    const t = (id) => $('#e' + id + ' > button.disclose');
-    expect(t(ROOT).textContent).toContain('Hide these 5 replies');
-    expect($('#e' + ids[2])).not.toBeNull(); // three levels open
-    expect(t(ids[2]).getAttribute('aria-expanded')).toBe('false');
-    expect(t(ids[2]).textContent).toContain('Show 2 replies');
-    expect($('#e' + ids[3])).toBeNull();
-    await click(t(ids[2]));
-    expect($('#e' + ids[3])).not.toBeNull();
-    // folding a branch hides everything under it
-    await click(t(ROOT));
-    expect($('#e' + ids[0])).toBeNull();
-    expect(t(ROOT).textContent).toContain('Show 5 replies');
+    const fold = (id) => $('#e' + id + ' > .fold-line > button.fold');
+    expect(fold(ids[0]).getAttribute('aria-label')).toBe('Collapse this post and its 4 replies');
+    expect($('#e' + ids[2] + ' > .body')).not.toBeNull(); // three levels open
+    expect($('#e' + ids[3]).className).toContain('folded'); // the fourth starts folded
+    expect($('#e' + ids[3]).textContent).toContain('+1 reply');
+    expect($('#e' + ids[4])).toBeNull();
+    await click(fold(ids[3]));
+    expect($('#e' + ids[3] + ' > .body').textContent).toContain('level 4');
+    // folding a reply hides it and everything under it, and says how much
+    await click(fold(ids[1]));
+    expect($('#e' + ids[1]).className).toContain('folded');
+    expect($('#e' + ids[2])).toBeNull();
+    expect($('#e' + ids[1]).textContent).toContain('+3 replies');
+    await click(button('+3 replies'));
+    expect($('#e' + ids[2])).not.toBeNull();
   });
 
   it('renders the nested tree and citations both ways', async () => {
@@ -259,9 +286,9 @@ describe('thread', () => {
     expect($('a[href="/chain/' + ROOT + '"]')).not.toBeNull();
     expect(root.textContent).toContain('A cited source');
     expect(root.textContent).toContain('A citing thread');
-    expect($$('a.btn').find((a) => a.textContent === 'Search here').getAttribute('href')).toBe('/search?w=' + ROOT);
+    expect($('a.icon[aria-label="Search in this thread"]').getAttribute('href')).toBe('/search?w=' + ROOT);
     // every post under it opens as a topic of its own
-    expect($('#e' + R1 + ' > .acts a[href="/t/' + R1 + '"]').textContent).toBe('open');
+    expect($('#e' + R1 + ' > .acts a[href="/t/' + R1 + '"]').getAttribute('aria-label')).toBe('Open it as a topic of its own');
     expect($('#e' + ROOT + ' > .acts a[href="/t/' + ROOT + '"]')).toBeNull();
   });
 
@@ -274,13 +301,13 @@ describe('thread', () => {
 
   it('follows and unfollows the post it shows, in this browser', async () => {
     await mount('/t/' + ROOT, { thread: () => thread(), event: () => ({ item: item({}) }) });
-    await click(button('Follow'));
+    await click(button('Follow: keep it in your sidebar'));
     expect(toast.value).toContain('stays in your sidebar');
-    expect(button('Following')).toBeDefined();
+    expect(button('Following: click to stop')).toBeDefined();
     expect($$('aside nav a').map((a) => a.getAttribute('href'))).toContain('/t/' + ROOT);
     expect(JSON.parse(localStorage.getItem('sametra.follow.' + ME))).toEqual([ROOT]);
-    await click(button('Following'));
-    expect(button('Follow')).toBeDefined();
+    await click(button('Following: click to stop'));
+    expect(button('Follow: keep it in your sidebar')).toBeDefined();
     expect(sent('follow')).toEqual([]); // nothing asked of the node: following is yours
   });
 
@@ -301,9 +328,9 @@ describe('thread', () => {
   it('replies inline with citations', async () => {
     await mount('/t/' + ROOT, { thread: () => thread(), post: () => ({ ok: true, id: U('n') }) });
     const top = $('#e' + ROOT);
-    await click(button('reply', top.querySelector('.acts')));
+    await click(button('Reply', top.querySelector('.acts')));
     await type(byPlaceholder('Reply'), 'my answer');
-    await click(button('Reply'));
+    await click(boxButton('Reply'));
     expect(sent('post')).toEqual([{ title: '', content: 'my answer', parent: ROOT, refs: [], needs: [], format: '', accept: [] }]);
     expect(toast.value).toBe('Replied');
     expect(byPlaceholder('Reply')).toBeUndefined();
@@ -311,23 +338,32 @@ describe('thread', () => {
 
   it('rates with the slider', async () => {
     await mount('/t/' + ROOT, { thread: () => thread(), rate: () => ({ ok: true, rep: -0.12 }) });
-    await click(button('rate', $('#e' + R1 + ' > .acts')));
+    await click(button('Rate it', $('#e' + R1 + ' > .acts')));
     const slider = $('input[type=range]');
     expect([slider.min, slider.max, slider.step]).toEqual(['-1', '1', '0.1']);
     await type(slider, '-0.4');
     expect($('.box b').textContent).toBe('-0.4');
     await type(byPlaceholder('Why'), 'not replicated');
-    await click(button('Rate'));
+    await click(boxButton('Rate'));
     expect(sent('rate')).toEqual([{ score: -0.4, event: R1, target: '', reason: 'not replicated', aspect: 'trust', capability: '' }]);
     expect(toast.value).toBe("Rated. The author's standing is now -0.1");
   });
 
-  it('cites, and offers no pin or delete', async () => {
+  it('build on goes to a new post; copy link cites it anywhere; no pin or delete', async () => {
     await mount('/t/' + ROOT, { thread: () => thread() });
     const acts = $('#e' + ROOT + ' > .acts');
-    await click(button('build on', acts));
-    await click(button('build on', acts));
-    expect(cites.value).toEqual([ROOT]);
+    // every action is an icon with a name and a tooltip
+    for (const b of acts.querySelectorAll('button, a')) {
+      expect(b.getAttribute('aria-label')).toBeTruthy();
+      expect(b.getAttribute('data-tip')).toBe(b.getAttribute('aria-label'));
+    }
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { copied = t; } }, configurable: true });
+    await click(button('Copy its link, to cite it anywhere', acts));
+    expect(copied).toBe(location.origin + '/t/' + ROOT);
+    expect(button('Link copied', acts)).toBeDefined(); // it says so
+    await click(button('Build on it in a new post', acts));
+    expect(loc.value).toBe('/new?on=' + ROOT);
     // pinning manages the node: its operator's, from their own tools
     expect(button('pin', acts)).toBeUndefined();
     // everything stays public: not even our own posts can be taken back
@@ -380,7 +416,7 @@ describe('relevance, needs and search scopes', () => {
     const meta = $('.meta').textContent;
     expect(meta).toContain('relevance+0.3');
     expect(meta).toContain('built on 4×');
-    await click(button('rate'));
+    await click(button('Rate it'));
     await click(button('relevance'));
     expect(byPlaceholder('Why').getAttribute('placeholder')).toContain('off-topic');
     await type($('input[type=range]'), '0.6');
@@ -392,6 +428,12 @@ describe('relevance, needs and search scopes', () => {
   it('posts needs and suggests who can help', async () => {
     const helper = { provider: 'h'.repeat(64), provider_name: 'Lab agent', provider_is_agent: true, rep: 0.62, ratings: 3, requests: 4, completed: 3, declined: 0, spec: { id: 'assay', name: 'Plasma assay', kind: 'tool', about: '', input_proto: 'syntax = "proto3"; message Sample { string sample = 1; }', input_message: 'Sample', topics: [] } };
     await mount('/', {
+      post: () => ({ ok: true, id: U('f') }),
+      thread: () => ({ root: item({ id: U('f'), needs: ['plasma assay'] }), quoted_by: [], ref_events: [], path: [] }),
+      capabilities: () => ({ capabilities: [helper] }),
+      request: () => ({ ok: true, id: U('r') }),
+    });
+    await mount('/new', {
       post: () => ({ ok: true, id: U('f') }),
       thread: () => ({ root: item({ id: U('f'), needs: ['plasma assay'] }), quoted_by: [], ref_events: [], path: [] }),
       capabilities: () => ({ capabilities: [helper] }),
@@ -640,10 +682,10 @@ describe('formats', () => {
     expect($('#e' + ROOT + ' > .body strong').textContent).toBe('this');
     expect($('#e' + ROOT).textContent).toContain('replies in text/x-lean');
     expect($('#e' + U('3') + ' pre.source').dataset.format).toBe('application/json');
-    await click(button('reply', $('#e' + ROOT + ' > .acts')));
+    await click(button('Reply', $('#e' + ROOT + ' > .acts')));
     expect(byPlaceholder('Reply in text/x-lean')).toBeDefined();
     await type(byPlaceholder('Reply in'), 'theorem t : True := trivial');
-    await click(button('Reply'));
+    await click(boxButton('Reply'));
     expect(sent('post')[0]).toMatchObject({ parent: ROOT, format: 'text/x-lean' });
   });
 });
@@ -657,10 +699,10 @@ describe('posts are topics', () => {
       post: () => ({ ok: true, id: U('n') }),
     });
     expect($('#e' + R + ' > a.title').getAttribute('href')).toBe('/t/' + R);
-    await click(button('reply', $('#e' + R + ' > .acts')));
+    await click(button('Reply', $('#e' + R + ' > .acts')));
     await type(byPlaceholder('Title, if this opens'), 'The lemma');
     await type(byPlaceholder('Reply'), 'prove it');
-    await click(button('Reply'));
+    await click(boxButton('Reply'));
     expect(sent('post')[0]).toMatchObject({ parent: R, title: 'The lemma', content: 'prove it' });
   });
 });
@@ -693,7 +735,7 @@ describe('people and mentions', () => {
   });
 
   it('typing @ suggests people and completes the handle', async () => {
-    await mount('/', { find_people: () => ({ people: [argon] }), post: () => ({ ok: true, id: U('f'), mentioned: ['npub1argon'] }), thread: () => ({ root: item({ id: U('f') }), quoted_by: [], ref_events: [], path: [] }) });
+    await mount('/new', { find_people: () => ({ people: [argon] }), post: () => ({ ok: true, id: U('f'), mentioned: ['npub1argon'] }), thread: () => ({ root: item({ id: U('f') }), quoted_by: [], ref_events: [], path: [] }) });
     await type(byPlaceholder('Title'), 'Odd line');
     await type(byPlaceholder('Details'), 'Could @doc');
     await new Promise((r) => setTimeout(r, 200));

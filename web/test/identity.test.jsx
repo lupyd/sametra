@@ -187,6 +187,12 @@ describe('the app', () => {
     expect(root.textContent).toContain('Save your key');
     expect(root.querySelectorAll('ol.words.hidden li')).toHaveLength(24); // hidden until shown
     expect(root.textContent).not.toMatch(/nsec1/);
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { copied = t; } }, configurable: true });
+    await click(button('Copy words'));
+    expect(copied.split(' ')).toHaveLength(24);
+    const done = [...root.querySelectorAll('.keybox button')].find((b) => b.textContent.includes('Words copied'));
+    expect(done.className).toContain('done'); // it shows that it copied
     await click(button('Show words'));
     const shown = [...root.querySelectorAll('ol.words li')].map((li) => li.textContent.replace(/^\d+/, ''));
     expect(shown).toHaveLength(24);

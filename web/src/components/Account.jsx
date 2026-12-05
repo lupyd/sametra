@@ -6,6 +6,7 @@ import {
 import { navigate } from '../lib/router.js';
 import { flash, me } from '../lib/state.js';
 import { NodePanel } from './Views.jsx';
+import { CopyText } from './Icon.jsx';
 
 /** First visit, or a write without an identity: create one, import yours, or just read. */
 export function Welcome() {
@@ -127,9 +128,6 @@ function ImportKey({ onBack }) {
 function KeyBox({ a }) {
   const [shown, setShown] = useState(false);
   const words = wordsOf(a);
-  const copy = async (what, text) => {
-    try { await navigator.clipboard.writeText(text); flash(`${what} copied`); } catch { setShown(true); flash('Copying is blocked here: select the words and copy them'); }
-  };
   return (
     <div class="keybox">
       <p class="small muted">Your secret key (never share it)</p>
@@ -138,9 +136,9 @@ function KeyBox({ a }) {
       </ol>
       <div class="row flow">
         <button class="ghost" onClick={() => setShown(!shown)} aria-pressed={shown}>{shown ? 'Hide words' : 'Show words'}</button>
-        <button class="ghost" onClick={() => copy('Words', words.join(' '))}>Copy words</button>
+        <CopyText text={() => words.join(' ')} done="Words copied" onBlocked={() => !shown && setShown(true)}>Copy words</CopyText>
         <button class="ghost" onClick={() => downloadKey(a)}>Download</button>
-        <button class="link small" onClick={() => copy('Secret key (nsec)', nsecOf(a))}>Copy as nsec</button>
+        <CopyText text={() => nsecOf(a)} done="nsec copied" cls="link small">Copy as nsec</CopyText>
       </div>
     </div>
   );

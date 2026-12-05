@@ -5,7 +5,6 @@ import { account } from './identity.js';
 export const info = signal(null);
 /** Who is signed in: { pubkey, npub, name, unread }, or null (reading only). */
 export const me = signal(null);
-export const cites = signal([]); // event ids to cite in the next post/reply
 export const tick = signal(0); // bumps on background refresh
 export const toast = signal('');
 

@@ -8,11 +8,12 @@ import { startLive } from '../lib/live.js';
 import { FindHelp, Inbox } from './Capabilities.jsx';
 import { Chain } from './Chain.jsx';
 import { Mark, ThemeToggle } from './Mark.jsx';
-import { Feed, Profile, Search, Thread } from './Views.jsx';
+import { Feed, NewPost, Profile, Search, Thread } from './Views.jsx';
 import { useLoad } from './hooks.js';
 
 const ROUTES = [
   ['/', Feed],
+  ['/new', NewPost],
   ['/t/:id', Thread],
   ['/chain/:id', Chain],
   ['/u/:pk', Profile],

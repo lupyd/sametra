@@ -2,7 +2,9 @@ import { useState } from 'preact/hooks';
 import { call } from '../lib/api.js';
 import { navigate } from '../lib/router.js';
 import { MentionHints } from './Mentions.jsx';
-import { ago, cites, flash, fmtScore, short, tick } from '../lib/state.js';
+import { ago, flash, fmtScore, short, tick } from '../lib/state.js';
+import { GitBranchPlus, Link, Reply, Scale, SquareArrowOutUpRight, Waypoints } from 'lucide-preact';
+import { CopyButton, IconButton, IconLink } from './Icon.jsx';
 import { kindLabel, strand } from '../lib/strand.js';
 
 /** A -1..1 value as a short track centred on zero, with the number beside it. */
@@ -71,11 +73,12 @@ export function Actions({ e }) {
   return (
     <>
       <div class="acts">
-        <button class="link" onClick={() => toggle('reply')}>reply</button>
-        <button class="link" onClick={() => toggle('rate')}>rate</button>
-        <button class="link" title="Cite this in your next post or reply" onClick={() => { if (!cites.value.includes(e.id)) cites.value = [...cites.value, e.id]; flash('Your next post will build on ' + short(e.id)); }}>build on</button>
-        <a class="link" href={'/chain/' + e.id}>chain</a>
-        {e.depth > 0 && <a class="link" href={'/t/' + e.id} title="Open it as a topic of its own">open</a>}
+        <IconButton icon={Reply} label="Reply" pressed={box === 'reply'} onClick={() => toggle('reply')} />
+        <IconButton icon={Scale} label="Rate it" pressed={box === 'rate'} onClick={() => toggle('rate')} />
+        <IconButton icon={GitBranchPlus} label="Build on it in a new post" onClick={() => navigate('/new?on=' + e.id)} />
+        <CopyButton icon={Link} label="Copy its link, to cite it anywhere" done="Link copied" text={() => location.origin + '/t/' + e.id} />
+        <IconLink icon={Waypoints} label="Its chain of reasoning" href={'/chain/' + e.id} />
+        {e.depth > 0 && <IconLink icon={SquareArrowOutUpRight} label="Open it as a topic of its own" href={'/t/' + e.id} />}
       </div>
       {box === 'reply' && (
         <div class="box">
@@ -83,14 +86,14 @@ export function Actions({ e }) {
           <textarea autofocus value={text} onInput={(ev) => setText(ev.currentTarget.value)} placeholder={format ? `Reply in ${format}` : 'Reply, in markdown; @Handle mentions someone. Others can post under your reply too.'} style="margin-top:8px" />
           <MentionHints text={text} setText={setText} />
           <div class="row">
-            <CiteList />
+            <span class="grow" />
             {e.accept?.length > 0 && (
               <select value={format} onChange={(ev) => setFormat(ev.currentTarget.value)} aria-label="Reply format">
                 {e.accept.map((a) => <option key={a} value={a}>{a}</option>)}
                 <option value="">markdown</option>
               </select>
             )}
-            <button disabled={busy || !text.trim()} onClick={() => run(async () => { await call('post', { parent: e.id, title, content: text, refs: cites.value, format }); cites.value = []; setTitle(''); done('Replied'); })}>Reply</button>
+            <button disabled={busy || !text.trim()} onClick={() => run(async () => { await call('post', { parent: e.id, title, content: text, format }); setTitle(''); done('Replied'); })}>Reply</button>
             <button class="ghost" onClick={() => setBox(null)}>Cancel</button>
           </div>
         </div>
@@ -113,16 +116,6 @@ export function Actions({ e }) {
         </div>
       )}
     </>
-  );
-}
-
-export function CiteList() {
-  if (!cites.value.length) return <span class="grow" />;
-  return (
-    <span class="grow muted small">
-      builds on {cites.value.map((c) => <code key={c}>{short(c)}</code>)}{' '}
-      <button class="link" onClick={() => (cites.value = [])}>clear</button>
-    </span>
   );
 }
 
