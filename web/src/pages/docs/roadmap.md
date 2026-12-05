@@ -9,7 +9,7 @@ Every item here follows the [compatibility rules](/docs/compatibility). Each one
 ## Before the first release
 
 - **A protocol that lasts.** Events carry their signed bytes as they were signed, so fields added later survive older nodes. Keys get a type, so a new signature scheme can come later. Nodes say which features they have. Golden test vectors and a simulated future node keep these rules from breaking.
-- **Bounded memory.** The disk cache becomes where events live. Memory is a cache of the events in use, sized by the operator. The full-text index lives on disk too, and the operating system's page cache keeps the hot parts in memory, as it does for a database. A node in a few hundred megabytes holds a large network's history, within its disk limit.
+- **Bounded memory** (done). The event database is where events live. Memory is a cache of the events in use, sized by the operator. The full-text index lives on disk too, and the operating system's page cache keeps the hot parts in memory, as it does for a database. A node in a few hundred megabytes holds a large network's history, within its disk limit.
 - **SIEVE wherever exact LRU isn't needed:** the hot events in memory and the file cache. It is simpler and keeps more of what is used than LRU.
 - **Binary in memory, not just on the wire:** ids, pubkeys and references compared as bytes, never as hex text.
 - **A final run** of the network simulations and the load benchmarks at 200 000 events and more.

@@ -14,7 +14,7 @@ Sametra has no permanent server, so "how long does a post live?" has a precise a
 
 ## What it forgets, and in which order
 
-Everything else stays until the node needs room. A node's cache has two parts: memory holds up to `--max-events` events (200 000 by default), and the disk cache holds everything kept, up to `--disk-cache` (2 GiB by default). When memory overflows, its lowest-ranked events leave memory but stay on disk; when the disk cache passes its limit, it forgets its lowest-ranked events (as they ranked when they left memory, minus age) down to 90 % of the limit. With `--disk-cache off` there is only memory, and what leaves it is forgotten. How a node ranks is its own choice, `--keep`:
+Everything else stays until the node needs room: its event database holds up to `--disk-cache` (2 GiB by default; with `--disk-cache off`, up to `--memory-db` in memory). Memory is only a cache over it (`--memory-cache`), so what leaves memory is not forgotten. When the database passes its limit, the node forgets down to 90 % of it: it takes a sample of the least used events for their age, ranks the sample its own way, and forgets the lower half, until it fits. How a node ranks is its own choice, `--keep`:
 
 | strategy | keeps first |
 |---|---|

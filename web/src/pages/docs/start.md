@@ -50,8 +50,9 @@ Useful options:
 | `--public ADDR` | the address others can reach you at, `host:port` or a multiaddr. Give it if your node is reachable from outside: the node then announces it and serves the network's peer routing (Kademlia), so others find and dial you. |
 | `--follow ID` | follow a post on start: keep it and everything under it (repeatable). |
 | `--no-relay-all` | only store and forward the posts you follow and everything under them, your own events, mentions and small metadata. The default relays everything, up to the cache cap. |
-| `--max-events N` | events held in memory (the hot part of the cache), default 200 000. |
-| `--disk-cache SIZE` | size limit of the on-disk event cache, such as `500M` or `2G` (default `2G`); `off` keeps everything in memory and writes no events to disk. |
+| `--disk-cache SIZE` | size limit of the event database on disk, such as `500M` or `2G` (default `2G`); `off` keeps it in memory and writes no events to disk. |
+| `--memory-db SIZE` | its size limit when it is kept in memory (default `512M`). |
+| `--memory-cache SIZE` | decoded events memory keeps (default `128M`); the rest is read from the database, whose hot pages the OS caches. On a small machine, lower it; the node still holds everything the database does. |
 | `--keep STRATEGY` | what the node keeps when its cache is full: `balanced` (default), `reputation`, `popularity` or `recent` ([Retention](/docs/retention)). |
 | `--forget-after-days N` | also forget others' unpinned posts older than this; by default only a full cache makes the node forget. |
 | `--listen ADDR` | listen address, default `0.0.0.0:42424`: HTTP, the API, the app and the client relay on TCP, and other nodes over QUIC on the UDP port with the same number. Open both for a public node. |

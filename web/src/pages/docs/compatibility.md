@@ -75,7 +75,7 @@ Kind 5 (a Nostr deletion request) is the one exception: it is refused, since eve
 
 ## On disk
 
-- **The disk cache and the file cache** are caches. A layout change rebuilds them (from the network and from use), never migrates them.
+- **The event database and the file cache** are caches of what the network holds. A layout change rebuilds them (from the network and from use), never migrates them.
 - **Identity** (`identity.key`) never changes format. Node state (`state.pb`) is protobuf and only gains fields. A newer node reads an older node's directory, and an older node reads a newer one's, ignoring what it doesn't know.
 
 ## Versions
