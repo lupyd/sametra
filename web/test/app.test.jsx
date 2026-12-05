@@ -251,14 +251,17 @@ describe('thread', () => {
     ...o,
   });
 
-  it('a reply folds, with everything under it; the deepest start folded', async () => {
+  it('the thread line beside a reply folds that part of the thread; the deepest start folded', async () => {
     // a chain of replies five deep
     const ids = ['1', '2', '3', '4', '5'].map(U);
     let tip = item({ id: ids[4], title: '', content: 'deepest', depth: 5 });
     for (let d = 3; d >= 0; d--) tip = item({ id: ids[d], title: '', content: 'level ' + (d + 1), depth: d + 1, replies: [tip] });
     await mount('/t/' + ROOT, { thread: () => thread({ root: item({ replies: [tip] }) }) });
-    const fold = (id) => $('#e' + id + ' > .fold-line > button.fold');
-    expect(fold(ids[0]).getAttribute('aria-label')).toBe('Collapse this post and its 4 replies');
+    // the thread line beside each reply is the button that folds it
+    const fold = (id) => $('#e' + id + ' > button.thread-line');
+    expect(fold(ids[0]).getAttribute('aria-label')).toBe('Collapse this reply and the 4 under it');
+    expect(fold(ids[0]).getAttribute('aria-expanded')).toBe('true');
+    expect($('#e' + ROOT + ' > button.thread-line')).toBeNull(); // the topic itself doesn't fold
     expect($('#e' + ids[2] + ' > .body')).not.toBeNull(); // three levels open
     expect($('#e' + ids[3]).className).toContain('folded'); // the fourth starts folded
     expect($('#e' + ids[3]).textContent).toContain('+1 reply');
@@ -652,12 +655,13 @@ describe('theme and chains', () => {
       }),
     });
     const step = (id) => $('#s' + id);
-    const toggle = (id) => step(id).querySelector('button.disclose');
+    // the step's circle on the chain is the button that folds it
+    const toggle = (id) => step(id).querySelector('button.dot');
     expect(toggle(S2).getAttribute('aria-expanded')).toBe('true');
     await click(toggle(S2));
     expect(toggle(S2).getAttribute('aria-expanded')).toBe('false');
     expect(step(S2).querySelector('.body')).toBeNull();
-    expect(step(S2).textContent).toContain('an experiment'); // its first line stays, to know what it was
+    expect(step(S2).querySelector('.step-line').textContent).toContain('an experiment'); // one line: who and what
     expect(step(S2).textContent).not.toContain('with details');
     await click(button('Fold every step'));
     expect(step(Q).querySelector('.body')).toBeNull();
@@ -665,6 +669,21 @@ describe('theme and chains', () => {
     await click(button('Open every step'));
     expect($$('ol.chain .body')).toHaveLength(3);
     expect(button('Open every step').disabled).toBe(true);
+  });
+
+  it('contributors are a section of their own, a page at a time', async () => {
+    const people = Array.from({ length: 30 }, (_, i) => ({ pubkey: String(i).padStart(64, '0'), name: 'Person ' + i, human_status: 'unverified', model: '', steps: i + 1 }));
+    await mount('/chain/' + ROOT, { chain: () => ({ focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }], contributors: people }) });
+    expect($('a[href="#contributors"]').textContent).toBe('30 contributors');
+    const names = () => $$('#contributors .weavers li a').map((a) => a.textContent);
+    expect(names()).toHaveLength(12);
+    expect(names()[0]).toBe('Person 29'); // most steps first
+    expect($('#contributors').textContent).toContain('Page 1 of 3');
+    expect(button('Previous').disabled).toBe(true);
+    await click(button('Next'));
+    await click(button('Next'));
+    expect(names()).toHaveLength(6);
+    expect(button('Next').disabled).toBe(true);
   });
 
   it('a lone post explains how to start a chain', async () => {

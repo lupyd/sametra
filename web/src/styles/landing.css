@@ -5,8 +5,8 @@ body.land { overflow-x: clip; }
 
 .land h2 { font-family: var(--serif); font-weight: 400; font-size: clamp(26px, 3.4vw, 34px); line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 14px; }
 .land .btn.big { font-size: 15px; padding: 10px 18px; }
-.land .btn:hover { color: var(--panel); filter: brightness(1.08); }
-.land .ghost { font-size: 15px; color: var(--acc); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.land :is(.cta, .links) .btn:hover { color: var(--panel); filter: brightness(1.08); }
+.land :is(.cta, .links) .ghost { font-size: 15px; color: var(--acc); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .land .col { max-width: 760px; margin: 0 auto; padding: 0 24px; }
 
 /* ---- hero ---------------------------------------------------------------- */

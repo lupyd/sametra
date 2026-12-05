@@ -64,8 +64,7 @@ button.theme { background: none; border: 1px solid var(--line); color: var(--ink
 button.theme:hover { border-color: var(--acc); color: var(--acc); }
 button.theme:active { transform: rotate(40deg); }
 .burger { display: none; font-size: 20px; }
-/* the static pages' header (SiteHeader.astro): the app's bar, without the app's tools */
-header.site .btn.open { font-size: 13px; padding: 5px 12px; }
+/* the static pages' header (SiteHeader.astro) is the app's bar, item for item */
 header.site .theme .sun { display: none; }
 :root[data-theme="dark"] header.site .theme .sun { display: block; }
 :root[data-theme="dark"] header.site .theme .moon { display: none; }
@@ -95,15 +94,7 @@ aside .c.find { color: var(--acc); }
   .wrap { grid-template-columns: 1fr; padding: 16px 16px 48px; gap: 16px; }
   aside { display: none; position: static; max-height: none; }
   aside.open { display: block; }
-  header.site nav.top a[href="/docs"] { display: inline; }
 }
-@media (max-width: 480px) {
-  header.site { flex-wrap: nowrap; gap: 10px; }
-  header.site nav.top { gap: 10px; }
-  header.site .source { display: none; }
-}
-/* the brand already leads to About */
-@media (max-width: 420px) { header.site nav.top a:first-child { display: none; } }
 
 /* ---- page heads -------------------------------------------------------- */
 .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
@@ -156,8 +147,16 @@ button.link:hover, a.link:hover { color: var(--acc); }
 .thread-root .body { font-size: 17.5px; }
 .replies { margin: 4px 0 0 3px; }
 .reply { position: relative; padding: 6px 0 2px 18px; }
-.reply::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 0; width: 2px; background: var(--strand, var(--line)); opacity: .55; border-radius: 1px; }
-.reply > .meta .who::before, .reply > .fold-line .meta .who::before { width: 7px; height: 7px; }
+.reply > .meta .who::before { width: 7px; height: 7px; }
+/* the thread line: the strand beside a reply and everything under it; it is
+   also the button that folds that part (a wide, invisible hit area) */
+.thread-line { position: absolute; left: -6px; top: 12px; bottom: 0; width: 14px; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 7px; }
+.thread-line::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 2px; border-radius: 1px; background: var(--strand, var(--line)); opacity: .55; transition: opacity .12s, width .12s, left .12s; }
+.thread-line:hover::before, .thread-line:focus-visible::before { opacity: 1; width: 4px; left: 5px; background: var(--acc); }
+.thread-line:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+.reply.folded .thread-line { bottom: auto; height: 14px; top: 9px; }
+.reply.folded .thread-line::before { opacity: .9; }
+@media (prefers-reduced-motion: reduce) { .thread-line::before { transition: none; } }
 
 /* ---- forms ------------------------------------------------------------- */
 input, textarea, select, button { font: inherit; color: inherit; }
@@ -196,17 +195,22 @@ pre.input, pre.schema { background: var(--bg); border: 1px solid var(--line); bo
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: var(--r); font-size: 14px; max-width: calc(100vw - 32px); cursor: pointer; z-index: 9; }
 
 /* ---- chains: one timeline, many strands ------------------------------- */
-.weavers { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 4px 0 22px; font-size: 13.5px; }
-.weavers span { display: inline-flex; align-items: center; gap: 7px; }
+.weavers { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 4px 0 12px; padding: 0; list-style: none; font-size: 13.5px; }
+.weavers li { display: inline-flex; align-items: center; gap: 7px; }
 .weavers i { width: 16px; height: 3px; border-radius: 2px; background: var(--strand); }
 ol.chain { list-style: none; margin: 0; padding: 0; position: relative; }
-ol.chain > li { position: relative; padding: 0 0 22px 34px; }
+ol.chain > li { position: relative; padding: 0 0 18px 34px; }
 ol.chain > li::before { content: ""; position: absolute; left: 9px; top: 0; bottom: 0; width: 3px; background: var(--strand); opacity: .85; }
 ol.chain > li:first-child::before { top: 12px; }
 ol.chain > li:last-child::before { bottom: auto; height: 12px; }
-ol.chain > li::after { content: ""; position: absolute; left: 3px; top: 6px; width: 15px; height: 15px; border-radius: 50%; background: var(--bg); border: 3px solid var(--strand); }
-ol.chain > li.focus::after { background: var(--strand); }
-ol.chain .joins { font-size: 12.5px; color: var(--mute); }
+/* the step's circle sits on its first line, and is the button that folds it */
+ol.chain .dot { position: absolute; left: 3px; top: 2px; width: 15px; height: 15px; padding: 0; border-radius: 50%; background: var(--bg); border: 3px solid var(--strand); cursor: pointer; }
+ol.chain .dot:hover { box-shadow: 0 0 0 4px var(--acc-soft); border-color: var(--acc); }
+ol.chain .dot:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+ol.chain > li.focus .dot { background: var(--strand); }
+ol.chain > li.folded .dot { background: var(--strand); opacity: .55; }
+ol.chain > li > div > .meta { min-height: 19px; }
+ol.chain .joins { font-size: 12.5px; color: var(--mute); margin-top: 2px; }
 ol.chain .joins a { color: var(--acc); }
 
 /* ---- message bodies: markdown -------------------------------------------- */
@@ -268,15 +272,15 @@ button.danger { background: var(--neg); border-color: var(--neg); }
 button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--neg) 82%, var(--ink)); border-color: color-mix(in srgb, var(--neg) 82%, var(--ink)); color: var(--panel); }
 :where(button, a.btn, .disclose):focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 
-/* folding: a thread's branches, a chain's steps */
-button.disclose { background: none; border: 0; padding: 2px 4px; margin: 4px 0 0 -4px; color: var(--mute); font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; border-radius: 4px; }
-button.disclose:hover:not(:disabled) { background: var(--acc-soft); color: var(--acc); border: 0; }
-button.disclose .chev { width: 1em; text-align: center; }
-.step-head { display: flex; align-items: flex-start; gap: 2px; }
-.step-head .meta { flex: 1; min-width: 0; }
-.step-head .disclose { margin: -1px 0 0 -6px; }
-ol.chain > li.folded { padding-bottom: 12px; }
-.one-line { margin: 2px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a folded chain step: one line */
+ol.chain > li.folded { padding-bottom: 8px; }
+.step-line { display: flex; gap: 10px; align-items: baseline; margin: 0; font-size: 13.5px; line-height: 19px; min-width: 0; }
+.step-line .who { font-weight: 600; color: var(--ink); white-space: nowrap; }
+.step-line .what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.step-line .muted { white-space: nowrap; font-size: 12.5px; }
+.chain-tools { margin: 4px 0 20px; }
+.contributors { margin-top: 28px; }
+.pager { margin-top: 4px; }
 
 /* icon actions: quiet until hovered or focused; the tooltip says what each does */
 .icon { position: relative; display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--mute); cursor: pointer; }
@@ -291,12 +295,8 @@ a.btn { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 button.done { border-color: var(--acc); background: var(--acc-soft); color: var(--acc); display: inline-flex; align-items: center; gap: 4px; }
 button.link.done { background: none; }
 
-/* a reply folds to one line, with what it hides */
-.fold-line { display: flex; align-items: center; gap: 2px; margin-left: -8px; }
-.fold-line .icon.fold { width: 22px; height: 22px; flex: none; }
-.fold-line .meta { flex: 1; min-width: 0; }
-.reply.folded { padding-bottom: 0; }
-.reply.folded::before { bottom: 6px; }
+/* a folded reply: one line, with what it hides */
+.reply.folded { padding-bottom: 2px; }
 
 /* /new: what you build on, then what you add */
 .cited { margin-bottom: 14px; }

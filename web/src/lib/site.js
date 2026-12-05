@@ -6,5 +6,4 @@
 //    links to a node (SAMETRA_APP_URL, default your own at 127.0.0.1:42424).
 export const SITE = !!process.env.SAMETRA_SITE;
 export const APP_URL = SITE ? process.env.SAMETRA_APP_URL || 'http://127.0.0.1:42424/' : '/';
-export const APP_LABEL = SITE ? 'Open your node' : 'Open the app';
 export const HOME = SITE ? '/' : '/about';

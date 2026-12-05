@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { call } from '../lib/api.js';
 import { navigate, query } from '../lib/router.js';
 import { flash, fmtScore, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
-import { Bookmark, BookmarkCheck, ChevronDown, ChevronRight, Link, Search as Magnifier, SquarePen, Waypoints, X } from 'lucide-preact';
+import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, Waypoints, X } from 'lucide-preact';
 import { CopyButton, IconButton, IconLink } from './Icon.jsx';
 import { kindLabel, strand } from '../lib/strand.js';
 import { Actions, Card, Meta, Meter, Needs, Refs } from './Item.jsx';
@@ -150,22 +150,24 @@ function Node({ e, top, depth = 0 }) {
   // a reply folds, with everything under it, to one line; the deepest start folded
   const [open, setOpen] = useState(top || depth <= OPEN_DEPTH || Boolean(target && holds(e, target)));
   const n = e.replies.length ? under(e) : 0;
-  const fold = !top && (
-    <IconButton icon={open ? ChevronDown : ChevronRight} cls="fold" label={open ? 'Collapse this post' + (n ? ` and its ${n === 1 ? 'reply' : `${n} replies`}` : '') : 'Expand'} pressed={!open} onClick={() => setOpen(!open)} />
+  // the thread line beside a reply is its handle: click it to fold this part
+  // (the reply and everything under it), click again to open it
+  const what = n ? `this reply and the ${n === 1 ? 'one' : n} under it` : 'this reply';
+  const line = !top && (
+    <button type="button" class="thread-line" aria-expanded={open} aria-label={open ? `Collapse ${what}` : `Expand ${what}`} title={open ? `Collapse ${what}` : `Expand ${what}`} onClick={() => setOpen(!open)} />
   );
   if (!open) {
     return (
       <div class="reply folded" id={'e' + e.id} style={{ '--strand': strand(e) }}>
-        <div class="fold-line">
-          {fold}
-          <Meta e={e} extra={<button class="link small" onClick={() => setOpen(true)}>{n ? `+${n} ${n === 1 ? 'reply' : 'replies'}` : 'show'}</button>} />
-        </div>
+        {line}
+        <Meta e={e} extra={<button class="link small" onClick={() => setOpen(true)}>{n ? `+${n} ${n === 1 ? 'reply' : 'replies'}` : 'show'}</button>} />
       </div>
     );
   }
   return (
     <div class={top ? 'card thread-root' + (e.low_trust ? ' low' : '') : 'reply'} id={'e' + e.id} style={{ '--strand': strand(e) }}>
-      {top ? <Meta e={e} /> : <div class="fold-line">{fold}<Meta e={e} /></div>}
+      {line}
+      <Meta e={e} />
       {e.title && (top ? <h2 class="title big">{e.title}</h2> : <a class="title" href={'/t/' + e.id}>{e.title}</a>)}
       <Body e={e} cls={e.low_trust ? 'muted' : ''} />
       <Accepts e={e} />

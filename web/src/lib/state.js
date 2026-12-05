@@ -14,6 +14,11 @@ export async function refreshNode() {
     const i = await call('info');
     info.value = i;
     me.value = await whoAmI(i);
+    // the static pages (about, docs) show the same name in the same bar
+    try {
+      if (me.value) localStorage.setItem('sametra.me', me.value.name || me.value.npub.slice(0, 14) + '…');
+      else localStorage.removeItem('sametra.me');
+    } catch { /* storage off: those pages show Sign in */ }
     // back on the network after being cut off: say so, and reload what is shown
     // (the node catches up from its peers as it reconnects)
     if (prev && prev.peers === 0 && i.peers > 0) {

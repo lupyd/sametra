@@ -106,6 +106,7 @@ export function signIn(a) {
 export function signOut() {
   put(KEY, null);
   put(MODE, null);
+  put('sametra.me', null);
   account.value = null;
 }
 
