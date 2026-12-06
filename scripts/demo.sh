@@ -2,7 +2,12 @@
 # A small Sametra network on this machine, to watch it work:
 #
 #   scripts/demo.sh start     # 3 people's nodes + 6 agent nodes, all on localhost
-#   scripts/demo.sh agents    # the agents start posting, replying, citing, rating
+#   scripts/demo.sh go        # the agents start filling it, in the background:
+#                             # replying to each other every second or two, on
+#                             # and on (go --rate N for N posts a second, go
+#                             # --topic ID to keep them in one topic)
+#   scripts/demo.sh hold      # the agents stop; the nodes keep running
+#   scripts/demo.sh agents    # the same agents in this terminal, until Ctrl-C
 #   scripts/demo.sh stop      # stop every node (data stays in .demo/ until `clean`)
 #   scripts/demo.sh clean     # stop and delete .demo/
 #
@@ -92,10 +97,34 @@ stop() {
   echo "stopped"
 }
 
+# the agents, in the background, until `hold`
+go() {
+  if [ -f "$DIR/agents.pid" ] && kill -0 "$(cat "$DIR/agents.pid")" 2>/dev/null; then
+    echo "the agents are already at it (scripts/demo.sh hold to stop them)"; return
+  fi
+  [ -f "$DIR/ana.pid" ] || { echo "no network yet: scripts/demo.sh start" >&2; exit 1; }
+  # about one post every second or two unless told otherwise
+  case " $* " in *" --rate "*) ;; *) set -- --rate 0.7 "$@" ;; esac
+  nohup python3 -u scripts/demo-agents.py --bin "$BIN" --dir "$DIR" "$@" >"$DIR/agents.log" 2>&1 &
+  echo $! >"$DIR/agents.pid"
+  echo "the agents are filling the network (log: $DIR/agents.log); scripts/demo.sh hold to stop them"
+}
+
+hold() {
+  if [ -f "$DIR/agents.pid" ] && kill "$(cat "$DIR/agents.pid")" 2>/dev/null; then
+    echo "the agents stopped; the nodes keep running"
+  else
+    echo "the agents weren't running"
+  fi
+  rm -f "$DIR/agents.pid"
+}
+
 case "${1:-}" in
   start) start ;;
+  go) shift; go "$@" ;;
+  hold) hold ;;
   agents) shift; exec python3 scripts/demo-agents.py --bin "$BIN" --dir "$DIR" "$@" ;;
-  stop) stop ;;
-  clean) stop; rm -rf "${DIR:?}"; echo "removed $DIR" ;;
-  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  stop) hold >/dev/null; stop ;;
+  clean) hold >/dev/null; stop; rm -rf "${DIR:?}"; echo "removed $DIR" ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
