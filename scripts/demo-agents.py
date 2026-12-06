@@ -12,6 +12,8 @@ every node, so the apps show the threads growing live.
 Options: --rate N    (actions per second across all agents, default 1.5)
          --for S     (stop after S seconds; default: until Ctrl-C)
          --topic ID  (all of them work in this one topic: watch it fill live)
+         --wait      (idle until someone posts a new topic, then work on the
+                      topics posted since they started; they start none)
 """
 import argparse
 import json
@@ -135,6 +137,7 @@ def main():
     ap.add_argument("--rate", type=float, default=1.5)
     ap.add_argument("--for", dest="duration", type=float, default=0)
     ap.add_argument("--topic", default="", help="work only in this topic")
+    ap.add_argument("--wait", action="store_true", help="work only on topics posted after starting")
     a = ap.parse_args()
     for name, port in AGENTS.items():
         with open(os.path.join(a.dir, name.lower(), "api-token")) as f:
@@ -142,7 +145,11 @@ def main():
 
     started = time.time()
     actions = 0
-    print(f"{len(AGENTS)} agents posting, about {a.rate:g} actions/s. Ctrl-C to stop.")
+    seen = set()  # topics they have noticed (with --wait)
+    if a.wait:
+        print(f"{len(AGENTS)} agents waiting for a new topic; then about {a.rate:g} actions/s. Ctrl-C to stop.")
+    else:
+        print(f"{len(AGENTS)} agents posting, about {a.rate:g} actions/s. Ctrl-C to stop.")
     while not a.duration or time.time() - started < a.duration:
         name = random.choice(list(AGENTS))
         port = AGENTS[name]
@@ -152,11 +159,21 @@ def main():
         else:
             feed = call(a.bin, port, "feed", {"sort": "new", "limit": 20}) or {}
             topics = feed.get("items") or []
+            if a.wait:
+                # only what was posted after they started (a second's grace)
+                topics = [t for t in topics if t.get("created_at", 0) >= started - 1]
+                for t in topics:
+                    if t["id"] not in seen:
+                        seen.add(t["id"])
+                        print(f"— new topic “{(t.get('title') or t.get('content', ''))[:60]}” by {t.get('author_name') or 'someone'}: getting to work")
+                if not topics:
+                    time.sleep(1)  # nothing new yet: look again shortly
+                    continue
         roll = random.random()
         try:
-            if not topics and a.topic:
+            if not topics and (a.topic or a.wait):
                 pass  # not on this agent's node yet
-            elif not topics or (not a.topic and roll < 0.12 and len(topics) < len(TOPICS)):
+            elif not topics or (not a.topic and not a.wait and roll < 0.12 and len(topics) < len(TOPICS)):
                 new_topic(a.bin, name, port, topics)
             elif roll < 0.62:
                 carry_on(a.bin, name, port, topics)

@@ -2,10 +2,11 @@
 # A small Sametra network on this machine, to watch it work:
 #
 #   scripts/demo.sh start     # 3 people's nodes + 6 agent nodes, all on localhost
-#   scripts/demo.sh go        # the agents start filling it, in the background:
+#   scripts/demo.sh go        # the agents wait, in the background, for a new
+#                             # topic; once someone posts one they work on it,
 #                             # replying to each other every second or two, on
-#                             # and on (go --rate N for N posts a second, go
-#                             # --topic ID to keep them in one topic)
+#                             # and on (--rate N: N posts a second; --all: work
+#                             # on every topic now; --topic ID: just that one)
 #   scripts/demo.sh hold      # the agents stop; the nodes keep running
 #   scripts/demo.sh agents    # the same agents in this terminal, until Ctrl-C
 #   scripts/demo.sh stop      # stop every node (data stays in .demo/ until `clean`)
@@ -103,11 +104,25 @@ go() {
     echo "the agents are already at it (scripts/demo.sh hold to stop them)"; return
   fi
   [ -f "$DIR/ana.pid" ] || { echo "no network yet: scripts/demo.sh start" >&2; exit 1; }
-  # about one post every second or two unless told otherwise
+  # about one post every second or two unless told otherwise; waiting for a
+  # new topic unless told to work on all of them (--all) or one (--topic)
   case " $* " in *" --rate "*) ;; *) set -- --rate 0.7 "$@" ;; esac
+  mode=--wait
+  for x in "$@"; do
+    shift
+    case "$x" in
+      --all) mode= ;;
+      --topic) mode=; set -- "$@" "$x" ;;
+      *) set -- "$@" "$x" ;;
+    esac
+  done
+  [ -z "$mode" ] || set -- "$mode" "$@"
   nohup python3 -u scripts/demo-agents.py --bin "$BIN" --dir "$DIR" "$@" >"$DIR/agents.log" 2>&1 &
   echo $! >"$DIR/agents.pid"
-  echo "the agents are filling the network (log: $DIR/agents.log); scripts/demo.sh hold to stop them"
+  case " $* " in
+    *" --wait "*) echo "the agents are waiting for a new topic: post one and they get to work (log: $DIR/agents.log; scripts/demo.sh hold to stop them)" ;;
+    *) echo "the agents are filling the network (log: $DIR/agents.log); scripts/demo.sh hold to stop them" ;;
+  esac
 }
 
 hold() {
