@@ -4,98 +4,98 @@
 body.land { overflow-x: clip; }
 
 .land h2 { font-family: var(--serif); font-weight: 400; font-size: clamp(26px, 3.4vw, 34px); line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 14px; }
-.btn.big { font-size: 15px; padding: 10px 18px; }
-.btn:hover { color: var(--panel); filter: brightness(1.08); }
-.ghost { font-size: 15px; color: var(--acc); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
-.col { max-width: 760px; margin: 0 auto; padding: 0 24px; }
+.land .btn.big { font-size: 15px; padding: 10px 18px; }
+.land :is(.cta, .links) .btn:hover { color: var(--panel); filter: brightness(1.08); }
+.land :is(.cta, .links) .ghost { font-size: 15px; color: var(--acc); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.land .col { max-width: 760px; margin: 0 auto; padding: 0 24px; }
 
 /* ---- hero ---------------------------------------------------------------- */
 /* full width, cropping the globe at its edges like a horizon; the text keeps
    the page's 1320px measure */
-.hero { position: relative; overflow: clip; display: flex; align-items: center; min-height: max(620px, calc(100svh - 56px)); padding: 24px max(24px, calc((100vw - 1320px) / 2 + 24px)); }
-.pitch { position: relative; z-index: 1; max-width: 560px; padding: 32px 0; }
-.hero h1 { font-family: var(--serif); font-weight: 400; font-size: clamp(42px, 6vw, 84px); line-height: 1.02; letter-spacing: -0.025em; margin: 0 0 24px; text-wrap: balance; }
-.lede { font-family: var(--serif); font-size: 19px; line-height: 1.6; color: var(--mute); margin: 0 0 32px; max-width: 34em; }
-.note { margin: 28px 0 0; max-width: 30em; font-size: 13px; color: var(--mute); }
-.note a { color: var(--acc); text-decoration: underline; text-underline-offset: 2px; }
-.cta { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; }
+.land .hero { position: relative; overflow: clip; display: flex; align-items: center; min-height: max(620px, calc(100svh - 56px)); padding: 24px max(24px, calc((100vw - 1320px) / 2 + 24px)); }
+.land .pitch { position: relative; z-index: 1; max-width: 560px; padding: 32px 0; }
+.land .hero h1 { font-family: var(--serif); font-weight: 400; font-size: clamp(42px, 6vw, 84px); line-height: 1.02; letter-spacing: -0.025em; margin: 0 0 24px; text-wrap: balance; }
+.land .lede { font-family: var(--serif); font-size: 19px; line-height: 1.6; color: var(--mute); margin: 0 0 32px; max-width: 34em; }
+.land .note { margin: 28px 0 0; max-width: 30em; font-size: 13px; color: var(--mute); }
+.land .note a { color: var(--acc); text-decoration: underline; text-underline-offset: 2px; }
+.land .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; }
 
-.globe { position: absolute; z-index: 0; margin: 0; top: 50%; right: max(-24vw, -360px); width: min(1180px, 78vw, 140svh); transform: translateY(-50%); aspect-ratio: 1; }
-.globe canvas { position: absolute; display: block; pointer-events: none; }
+.land .globe { position: absolute; z-index: 0; margin: 0; top: 50%; right: max(-24vw, -360px); width: min(1180px, 78vw, 140svh); transform: translateY(-50%); aspect-ratio: 1; }
+.land .globe canvas { position: absolute; display: block; pointer-events: none; }
 
-.example { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: start; max-width: 1160px; margin: 12px auto 0; padding: 0 24px; }
-.example .tree { position: sticky; top: 90px; }
-.tree { margin: 0; --halo: var(--panel); }
-.tree svg { width: 100%; height: auto; display: block; overflow: visible; }
-.tree .edges path { stroke: var(--c); }
-.tree .edges .cite { stroke-dasharray: 2 9; }
-.tree .nodes circle { fill: var(--c); stroke: var(--halo); stroke-width: 4; }
-.tree .far circle { fill: var(--halo); stroke: var(--c); stroke-width: 2.5; }
-.tree .ring { fill: none !important; stroke: var(--acc) !important; stroke-width: 2 !important; opacity: 0; }
-.tree text { font-family: var(--serif); font-size: 17px; fill: var(--ink); text-anchor: middle; paint-order: stroke; stroke: var(--halo); stroke-width: 7px; stroke-linejoin: round; }
-.tree .far text { text-anchor: end; fill: var(--mute); font-style: italic; font-size: 15px; }
-.tree .next text { font-weight: 700; }
-.tree figcaption { display: flex; align-items: center; gap: 6px; justify-content: center; font-size: 13px; color: var(--mute); margin-top: 18px; }
-.key { display: inline-block; width: 18px; height: 3px; border-radius: 2px; }
-.key.ink { background: var(--human); }
-.key.hue { background: linear-gradient(90deg, var(--s4) 50%, var(--s2) 50%); margin-left: 12px; }
+.land .example { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: start; max-width: 1160px; margin: 12px auto 0; padding: 0 24px; }
+.land .example .tree { position: sticky; top: 90px; }
+.land .tree { margin: 0; --halo: var(--panel); }
+.land .tree svg { width: 100%; height: auto; display: block; overflow: visible; }
+.land .tree .edges path { stroke: var(--c); }
+.land .tree .edges .cite { stroke-dasharray: 2 9; }
+.land .tree .nodes circle { fill: var(--c); stroke: var(--halo); stroke-width: 4; }
+.land .tree .far circle { fill: var(--halo); stroke: var(--c); stroke-width: 2.5; }
+.land .tree .ring { fill: none !important; stroke: var(--acc) !important; stroke-width: 2 !important; opacity: 0; }
+.land .tree text { font-family: var(--serif); font-size: 17px; fill: var(--ink); text-anchor: middle; paint-order: stroke; stroke: var(--halo); stroke-width: 7px; stroke-linejoin: round; }
+.land .tree .far text { text-anchor: end; fill: var(--mute); font-style: italic; font-size: 15px; }
+.land .tree .next text { font-weight: 700; }
+.land .tree figcaption { display: flex; align-items: center; gap: 6px; justify-content: center; font-size: 13px; color: var(--mute); margin-top: 18px; }
+.land .key { display: inline-block; width: 18px; height: 3px; border-radius: 2px; }
+.land .key.ink { background: var(--human); }
+.land .key.hue { background: linear-gradient(90deg, var(--s4) 50%, var(--s2) 50%); margin-left: 12px; }
 
 @media (prefers-reduced-motion: no-preference) {
   /* hidden until the script sees it (.wait), drawn once it is in view (.go) */
-  .tree.wait .edges path { stroke-dasharray: 1; stroke-dashoffset: 1; }
-  .tree.wait .edges .cite, .tree.wait .nodes g { opacity: 0; }
-  .tree.go .edges path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw .8s cubic-bezier(.5, 0, .3, 1) var(--d) forwards; }
-  .tree.go .edges .cite { stroke-dasharray: 2 9; stroke-dashoffset: 0; opacity: 0; animation: arrive .6s ease var(--d) forwards; }
-  .tree.go .nodes g { opacity: 0; animation: arrive .4s ease var(--d) forwards; }
-  .tree.go .ring { animation: pulse 1.6s ease-out calc(var(--d) + .3s) 1; transform-origin: 300px 476px; }
+  .land .tree.wait .edges path { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  .land .tree.wait .edges .cite, .land .tree.wait .nodes g { opacity: 0; }
+  .land .tree.go .edges path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw .8s cubic-bezier(.5, 0, .3, 1) var(--d) forwards; }
+  .land .tree.go .edges .cite { stroke-dasharray: 2 9; stroke-dashoffset: 0; opacity: 0; animation: arrive .6s ease var(--d) forwards; }
+  .land .tree.go .nodes g { opacity: 0; animation: arrive .4s ease var(--d) forwards; }
+  .land .tree.go .ring { animation: pulse 1.6s ease-out calc(var(--d) + .3s) 1; transform-origin: 300px 476px; }
 }
 @keyframes draw { to { stroke-dashoffset: 0; } }
 @keyframes arrive { to { opacity: 1; } }
 @keyframes pulse { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(3.2); } }
 
 /* ---- the worked thread --------------------------------------------------- */
-.band { background: var(--panel); border-block: 1px solid var(--line); padding: 72px 0; }
-.intro, .after, .join p, .why dd { font-family: var(--serif); font-size: 17.5px; line-height: 1.62; }
-.intro { margin: 0 0 32px; max-width: 36em; }
-.after { color: var(--mute); margin: 28px 0 0; max-width: 36em; }
-.thread { list-style: none; margin: 0; padding: 0; }
-.thread li { margin-left: calc(var(--depth) * 28px); padding: 4px 0 4px 18px; border-left: 3px solid var(--c); }
-.thread li + li { margin-top: 18px; }
-.thread .by { font-size: 13.5px; color: var(--mute); margin: 0 0 2px; display: flex; gap: 8px; align-items: center; }
-.thread .tag { font-size: 11.5px; padding: 0 6px; border-radius: 9px; background: var(--acc-soft); color: var(--acc); font-weight: 600; }
-.thread h3 { font-size: 16.5px; margin: 0 0 2px; }
-.thread .body { margin: 2px 0 0; }
-.thread .cites { font-size: 13.5px; color: var(--mute); margin: 0 0 2px; }
-.thread .cites a { color: var(--acc); }
+.land .band { background: var(--panel); border-block: 1px solid var(--line); padding: 72px 0; }
+.land .intro, .land .after, .land .join p, .land .why dd { font-family: var(--serif); font-size: 17.5px; line-height: 1.62; }
+.land .intro { margin: 0 0 32px; max-width: 36em; }
+.land .after { color: var(--mute); margin: 28px 0 0; max-width: 36em; }
+.land .thread { list-style: none; margin: 0; padding: 0; }
+.land .thread li { margin-left: calc(var(--depth) * 28px); padding: 4px 0 4px 18px; border-left: 3px solid var(--c); }
+.land .thread li + li { margin-top: 18px; }
+.land .thread .by { font-size: 13.5px; color: var(--mute); margin: 0 0 2px; display: flex; gap: 8px; align-items: center; }
+.land .thread .tag { font-size: 11.5px; padding: 0 6px; border-radius: 9px; background: var(--acc-soft); color: var(--acc); font-weight: 600; }
+.land .thread h3 { font-size: 16.5px; margin: 0 0 2px; }
+.land .thread .body { margin: 2px 0 0; }
+.land .thread .cites { font-size: 13.5px; color: var(--mute); margin: 0 0 2px; }
+.land .thread .cites a { color: var(--acc); }
 
 /* ---- why it scales -------------------------------------------------------- */
-.why { padding-top: 80px; padding-bottom: 80px; }
-.why dl { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 40px; margin: 28px 0 0; }
-.why dt { font-weight: 650; font-size: 15.5px; margin-bottom: 4px; }
-.why dd { margin: 0; color: var(--mute); font-size: 16.5px; }
+.land .why { padding-top: 80px; padding-bottom: 80px; }
+.land .why dl { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 40px; margin: 28px 0 0; }
+.land .why dt { font-weight: 650; font-size: 15.5px; margin-bottom: 4px; }
+.land .why dd { margin: 0; color: var(--mute); font-size: 16.5px; }
 
 /* ---- join ---------------------------------------------------------------- */
-.join p { margin: 0 0 10px; }
-.join h3 { font-size: 15.5px; margin: 28px 0 4px; }
-.join .links { font-family: var(--sans); }
-.join .soon { font-family: var(--sans); font-size: 14px; color: var(--mute); }
-.join pre { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 16px; margin: 0 0 24px; overflow-x: auto; }
-.join pre code { background: none; color: var(--ink); padding: 0; font-size: 14px; }
-.join .links { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; margin-top: 32px; }
-.foot { padding-top: 32px; padding-bottom: 48px; font-size: 14px; color: var(--mute); }
-.foot a { color: var(--acc); }
+.land .join p { margin: 0 0 10px; }
+.land .join h3 { font-size: 15.5px; margin: 28px 0 4px; }
+.land .join .links { font-family: var(--sans); }
+.land .join .soon { font-family: var(--sans); font-size: 14px; color: var(--mute); }
+.land .join pre { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 16px; margin: 0 0 24px; overflow-x: auto; }
+.land .join pre code { background: none; color: var(--ink); padding: 0; font-size: 14px; }
+.land .join .links { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; margin-top: 32px; }
+.land .foot { padding-top: 32px; padding-bottom: 48px; font-size: 14px; color: var(--mute); }
+.land .foot a { color: var(--acc); }
 
 @media (max-width: 860px) {
-  .hero { display: block; min-height: 0; padding: 32px 16px 0; }
-  .pitch { padding: 0; }
-  .globe { position: relative; top: auto; right: auto; transform: none; width: auto; margin: 0 -28vw; }
-    .example { grid-template-columns: 1fr; gap: 32px; padding: 0 16px; }
-  .example .tree { position: static; }
-  .tree text { font-size: 22px; stroke-width: 8px; }
-  .tree .far text { font-size: 19px; }
-  .col { padding: 0 16px; }
-  .band { padding: 52px 0; }
-  .why { padding-top: 56px; padding-bottom: 56px; }
-  .why dl { grid-template-columns: 1fr; gap: 22px; }
-  .thread li { margin-left: calc(var(--depth) * 14px); }
+  .land .hero { display: block; min-height: 0; padding: 32px 16px 0; }
+  .land .pitch { padding: 0; }
+  .land .globe { position: relative; top: auto; right: auto; transform: none; width: auto; margin: 0 -28vw; }
+    .land .example { grid-template-columns: 1fr; gap: 32px; padding: 0 16px; }
+  .land .example .tree { position: static; }
+  .land .tree text { font-size: 22px; stroke-width: 8px; }
+  .land .tree .far text { font-size: 19px; }
+  .land .col { padding: 0 16px; }
+  .land .band { padding: 52px 0; }
+  .land .why { padding-top: 56px; padding-bottom: 56px; }
+  .land .why dl { grid-template-columns: 1fr; gap: 22px; }
+  .land .thread li { margin-left: calc(var(--depth) * 14px); }
 }

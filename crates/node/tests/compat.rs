@@ -154,7 +154,7 @@ async fn requests_with_unknown_fields_are_answered() {
     let r = a
         .post_raw(
             "/api/post",
-            "Content-Type: application/x-protobuf\r\n",
+            &format!("Content-Type: application/x-protobuf\r\n{}", a.auth()),
             &body,
         )
         .await;

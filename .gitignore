@@ -7,3 +7,4 @@ web/src/lib/proto/
 crates/node/web-dist/
 crates/proto/sametra.proto
 npm/dist/
+/.demo/

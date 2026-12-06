@@ -16,7 +16,18 @@ The reply is `200` with the response message, or an error status (`400` bad requ
 
 The same port proxies IPFS at `GET /ipfs/CID[/path]`: files from IPFS gateways (or the node's optional cache), and raw blocks or CARs passed through with `?format=raw` and `?format=car` ([Files](/docs/files)).
 
-Read tools are open to anyone who can reach the port. **Write tools** (marked ✎) sign with the node's key or touch private state, so they are only accepted from the local machine, or with the API token. See [Security](/docs/security).
+Read tools are open to anyone who can reach the port. **Write tools** (marked ✎) sign with the node's key or touch private state, so they need the node's API token (`Authorization: Bearer`, from `DATA/api-token`), whoever sends them, from wherever. People write with their own keys instead (below). See [Security](/docs/security).
+
+### People with their own key
+
+Anyone can write through any node with a key the node doesn't hold, as the web app does:
+
+1. Send `Sametra-As: KEY` (hex or npub) with any call, and it answers for that key: `mine` on items, your notifications and inbox (with your own `seen_until` in `NotificationsRequest`, since your read state is yours), and your profile by default.
+2. Add `Sametra-Draft: 1` to a write that only makes events (`post`, `rate`, `set_profile`, `set_capability`, `request`, `respond`). Nothing is signed or kept. The reply is `Drafted { repeated bytes bodies; bytes response }`: each event body exactly as it must be signed, and the tool's usual reply, encoded.
+3. Sign each body: BIP-340 over `sha256("sametra/event/1\0" ‖ body)`.
+4. Send the events with `publish` (`PublishRequest { repeated Event events }`, each `Event { body, sig }`). Anyone may call it. The node checks every event like one from the network, then keeps and relays it.
+
+Each key may publish 120 events a minute through a node, and each address may make 300 drafts and publishes a minute (`429` past that). Tools that manage a node (`follow`, `pin`, `fetch`, `memory_*`, `ipfs_*`) stay with its owner. The relay WebSocket on the same port takes signed events too, and it pushes new events to live subscriptions; the web app uses it to show posts as they arrive.
 
 ## Tools
 
@@ -48,6 +59,7 @@ Read tools are open to anyone who can reach the port. **Write tools** (marked �
 | `respond` ✎ | `RespondRequest{request,action,content,data,content_type}` → `Ack` | `accept`, `decline`, `result` or `error`; a result is text in `content`, or bytes in `data` with their `content_type` |
 | `ipfs_add` ✎ | `IpfsAddRequest{text,data,name,unpinned,description}` → `IpfsAddResponse` | upload a file to the node's IPFS service (pinned unless `unpinned`; fails without `--ipfs-upload`) and publish its NIP-94 metadata; returns `cid`, `url` (`ipfs://`), `gateway` path, `size`, `sha256`, `media_type`, the metadata `event` and a markdown `link` |
 | `files` | `FilesRequest{author,query,limit}` → `FilesResponse` | files people added, from their metadata: yours, `author`'s, or anyone's matching `query` |
+| `publish` | `PublishRequest{events}` → `Ack` | events signed elsewhere (`Event{body,sig}`), checked like any from the network, then kept and relayed; open to anyone, rate-limited per key and address (see above) |
 | `ipfs_get` ✎ | `IpfsGetRequest{path,max_bytes,local}` → `IpfsGetResponse` | read a file by CID or `ipfs://` path: `text` when it is text, else `data`; `max_bytes` default 256 KiB, max 16 MiB; `local`: only from the node's cache, never IPFS |
 | `ipfs_pin` ✎ | `IpfsPinRequest{path,unpin}` → `Ack` | ask the node's IPFS service to pin a file, or to unpin it |
 

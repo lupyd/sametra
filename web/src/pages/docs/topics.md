@@ -51,4 +51,4 @@ Formats are media types in a tag, not a fixed list, so a better format can be ad
 
 ## Files
 
-Attach data, figures or code to a post; they are stored on IPFS and linked by content, and the nodes that carry the post help serve them ([Files](/docs/files)).
+Link data, figures or code from a post: they live on IPFS, linked by content, and every node serves them through its IPFS proxy ([Files](/docs/files)).

@@ -212,8 +212,9 @@ async fn body_split_across_packets() {
     let n = spawn(|_| {}).await;
     let body = pb::encode(&post("slow", "client"));
     let head = format!(
-        "POST /api/post HTTP/1.1\r\nHost: {}\r\n{PB}Content-Length: {}\r\n\r\n",
+        "POST /api/post HTTP/1.1\r\nHost: {}\r\n{}{PB}Content-Length: {}\r\n\r\n",
         n.host(),
+        n.auth(),
         body.len()
     );
     let mut s = tokio::net::TcpStream::connect(n.addr).await.unwrap();
@@ -231,72 +232,49 @@ async fn body_split_across_packets() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn csrf_and_dns_rebinding_are_refused() {
+async fn only_the_token_signs_with_the_node_key() {
     let n = spawn(|_| {}).await;
     let body = pb::encode(&post("t", "x"));
-    let send = |host: String, origin: Option<&str>, tool: &str| {
-        let origin = origin
-            .map(|o| format!("Origin: {o}\r\n"))
-            .unwrap_or_default();
-        format!(
-            "POST /api/{tool} HTTP/1.1\r\nHost: {host}\r\n{origin}{PB}Content-Length: {}\r\n\r\n",
+    let send = |host: String, extra: &str, tool: &str| {
+        let mut v = format!(
+            "POST /api/{tool} HTTP/1.1\r\nHost: {host}\r\n{extra}{PB}Content-Length: {}\r\n\r\n",
             body.len()
         )
-        .into_bytes()
+        .into_bytes();
+        v.extend_from_slice(&body);
+        v
     };
-    let with_body = |mut h: Vec<u8>| {
-        h.extend_from_slice(&body);
-        h
-    };
+    // what used to count as local proves nothing: loopback, a localhost Host
+    // (what a proxy that rewrites Host sends), the node's own origin
+    for (host, extra) in [
+        (n.host(), String::new()),
+        (format!("localhost:{}", n.addr.port()), String::new()),
+        (n.host(), format!("Origin: http://{}\r\n", n.host())),
+        ("sametra.example".into(), String::new()),
+    ] {
+        let r = n.raw(&send(host.clone(), &extra, "post")).await;
+        assert_eq!(r.status, 403, "{host} {extra:?}");
+        assert!(
+            pb::decode::<pb::Error>(&r.body)
+                .unwrap()
+                .message
+                .contains("API token")
+        );
+    }
+    // node-private state, likewise
+    assert_eq!(n.raw(&send(n.host(), "", "memory_get")).await.status, 403);
+    // with the token, from anywhere
     let r = n
-        .raw(&with_body(send(
-            n.host(),
-            Some("http://evil.example"),
-            "post",
-        )))
+        .raw(&send("sametra.example".into(), &n.auth(), "post"))
         .await;
-    assert_eq!(r.status, 403);
-    assert!(
-        pb::decode::<pb::Error>(&r.body)
-            .unwrap()
-            .message
-            .contains("cross-origin")
-    );
-    let r = n
-        .raw(&with_body(send("evil.example".into(), None, "post")))
-        .await;
-    assert_eq!(
-        r.status, 403,
-        "rebinding: attacker hostname resolving to 127.0.0.1"
-    );
-    let r = n
-        .raw(&with_body(send(
-            n.host(),
-            Some(&format!("http://{}", n.host())),
-            "post",
-        )))
-        .await;
-    assert_eq!(r.status, 200, "same-origin UI");
-    let r = n
-        .raw(&with_body(send(
-            format!("localhost:{}", n.addr.port()),
-            None,
-            "post",
-        )))
-        .await;
-    assert_eq!(r.status, 200);
-    // private state is a write tool too
-    let r = n
-        .raw(&with_body(send("evil.example".into(), None, "memory_get")))
-        .await;
-    assert_eq!(r.status, 403);
+    assert_eq!(r.status, 200, "{}", r.text());
     // public reads stay open to anyone (everything on the network is public)
     let r = n
-        .raw(&with_body(send(
+        .raw(&send(
             "evil.example".into(),
-            Some("http://evil.example"),
+            "Origin: http://evil.example\r\n",
             "info",
-        )))
+        ))
         .await;
     assert_eq!(r.status, 200);
     assert_eq!(

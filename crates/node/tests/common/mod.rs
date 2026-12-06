@@ -164,7 +164,16 @@ impl TestNode {
         self.raw(&[head.as_bytes(), body].concat()).await
     }
 
-    /// Protobuf API call; Err((status, message)) on failure.
+    /// The header that lets a client use this node's own key (its API token).
+    pub fn auth(&self) -> String {
+        format!(
+            "Authorization: Bearer {}\r\n",
+            self.node.cfg.api_token.as_deref().unwrap_or("")
+        )
+    }
+
+    /// Protobuf API call, as the node's owner (with its token); Err((status,
+    /// message)) on failure.
     pub async fn call<Q: MessageWrite, R: for<'a> MessageRead<'a>>(
         &self,
         tool: &str,
@@ -173,7 +182,7 @@ impl TestNode {
         let r = self
             .post_raw(
                 &format!("/api/{tool}"),
-                "Content-Type: application/x-protobuf\r\n",
+                &format!("Content-Type: application/x-protobuf\r\n{}", self.auth()),
                 &pb::encode(req),
             )
             .await;
@@ -347,7 +356,7 @@ pub fn under(k: &Keys, parent: &Event, content: &str) -> Event {
 pub fn id(i: &(impl AsId + ?Sized)) -> pb::IdRequest {
     pb::IdRequest {
         id: uid(i),
-        thread: false,
+        ..Default::default()
     }
 }
 /// Anything that names an event in a test: its text form (a UUID), the 16 bytes an

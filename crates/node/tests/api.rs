@@ -675,6 +675,7 @@ async fn pins_and_no_deletes() {
             &pb::IdRequest {
                 id: uid(&root.id),
                 thread: true,
+                ..Default::default()
             },
         )
         .await;
@@ -689,6 +690,7 @@ async fn pins_and_no_deletes() {
             &pb::IdRequest {
                 id: uid(&root.id),
                 thread: false,
+                ..Default::default()
             },
         )
         .await;

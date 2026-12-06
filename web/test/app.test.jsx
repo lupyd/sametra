@@ -3,24 +3,58 @@ import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/components/App.jsx';
 import { loc, navigate } from '../src/lib/router.js';
-import { cites, info, refreshNode, toast } from '../src/lib/state.js';
+import { info, refreshNode, toast } from '../src/lib/state.js';
 import { reachable } from '../src/lib/api.js';
-import { U, fakeNode, item } from './fake-node.js';
+import { account, following, toggleFollow } from '../src/lib/identity.js';
+import { KEY, U, fakeNode, item, signInAsTester } from './fake-node.js';
 
-const ME = 'e'.repeat(64);
+const ME = KEY.pubkey;
 const ROOT = U('a');
 let root, calls;
 
 const base = {
-  info: () => ({ pubkey: ME, npub: 'npub1mememememe', name: 'Me', events_cached: 7, pinned: 1, peers: 1, following: [], relay_all: true }),
+  info: () => ({ pubkey: 'f'.repeat(64), npub: 'npub1thenode', name: 'The node', events_cached: 7, pinned: 1, peers: 1, following: [], relay_all: true }),
+  // who you are comes from your own profile, not the node's
+  profile: (r) => ({ pubkey: r.pubkey || ME, npub: KEY.npub, profile: { name: r.pubkey === ME ? 'Me' : '' }, best: [] }),
   feed: () => ({ items: [item({ reply_count: 2 })] }),
 };
 
 // two rounds, so loads started by components that a first load rendered also finish
-const settle = async () => { for (let k = 0; k < 2; k++) await act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); }); };
+const settle = async () => { for (let k = 0; k < 5; k++) await act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); }); };
+
+// no layout here, so nothing would ever be reported on screen: without an
+// observer, the app treats everything as visible (as old browsers do)
+delete globalThis.IntersectionObserver;
+
+/** A thread fixture (a nested tree, as tests write it) served the way the node
+ *  serves it now: the post alone (shallow), and each post's thread a page at a
+ *  time through feed (oldest first, with how many are left). */
+function withTree(h) {
+  if (!h.thread) return h;
+  let tree = null;
+  const find = (e, id) => (e.id === id ? e : (e.replies || []).reduce((f, r) => f || find(r, id), null));
+  const count = (e) => (e.replies || []).reduce((n, r) => n + 1 + count(r), 0);
+  const flat = (e) => ({ ...e, replies: [], reply_count: count(e) });
+  const thread = (r) => {
+    const out = h.thread(r);
+    if (out instanceof Error) return out;
+    tree = out.root;
+    return { ...out, root: flat(out.root) };
+  };
+  const feed = (r) => {
+    if (!r.parent) return (h.feed || base.feed)(r);
+    const kids = ((tree && find(tree, r.parent))?.replies || []).map(flat);
+    const i = r.after ? kids.findIndex((k) => k.id === r.after) + 1 : 0;
+    const page = kids.slice(i, i + (r.limit || 30));
+    return { items: page, more: kids.length - i - page.length };
+  };
+  return { ...h, thread, feed };
+}
 
 async function mount(path, handlers = {}) {
-  calls = fakeNode({ ...base, ...handlers });
+  calls = fakeNode(withTree({ ...base, ...handlers }));
+  // a person signed in with their own key (the signing itself: identity.test.jsx)
+  signInAsTester();
   navigate(path, true);
   root = document.createElement('div');
   document.body.appendChild(root);
@@ -29,17 +63,20 @@ async function mount(path, handlers = {}) {
   return root;
 }
 afterEach(() => {
+  localStorage.clear();
+  following.value = [];
   render(null, root);
   root.remove();
   info.value = null;
-  cites.value = [];
   reachable.value = true;
   toast.value = '';
 });
 
 const $ = (sel) => root.querySelector(sel);
 const $$ = (sel) => [...root.querySelectorAll(sel)];
-const button = (text, scope = root) => [...scope.querySelectorAll('button')].find((b) => b.textContent.trim() === text);
+const button = (text, scope = root) => [...scope.querySelectorAll('button')].find((b) => b.textContent.trim() === text || b.getAttribute('aria-label') === text);
+// the submit button inside an open reply or rate box (the icon that opens it has the same name)
+const boxButton = (t) => $$('.box button').find((b) => b.textContent.trim() === t);
 const byPlaceholder = (p) => $$('input, textarea').find((e) => (e.getAttribute('placeholder') || '').startsWith(p));
 const type = (el, v) => act(() => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); });
 const click = async (el) => { await act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))); await settle(); };
@@ -106,7 +143,9 @@ describe('connection', () => {
 describe('shell', () => {
   it('shows identity, followed topics and node stats', async () => {
     const F = U('f');
-    await mount('/', { info: () => ({ ...base.info(), following: [F] }), event: () => ({ item: item({ id: F, title: 'A followed topic' }) }) });
+    signInAsTester();
+    toggleFollow(F); // you follow it, in this browser
+    await mount('/', { event: () => ({ item: item({ id: F, title: 'A followed topic' }) }) });
     expect($('header .me').textContent).toBe('Me');
     const links = $$('aside nav a');
     expect(links.map((a) => a.getAttribute('href'))).toEqual(['/', '/t/' + F]);
@@ -119,7 +158,7 @@ describe('shell', () => {
 
   it('home lists the top-level topics', async () => {
     await mount('/');
-    expect(sent('feed')[0]).toEqual({ parent: '', sort: 'top', limit: 100 });
+    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 100 });
     expect($('main h2').textContent).toBe('Topics');
   });
 
@@ -160,7 +199,7 @@ describe('feed', () => {
     await mount('/', {
       feed: (r) => ({ items: r.sort === 'new' ? [item({ title: 'Newest' })] : [item({ author_is_agent: true, author_rep: 0.45, ratings: 2, score: -0.4, refs: [U('c')], reply_count: 2 })] }),
     });
-    expect(sent('feed')[0]).toEqual({ parent: '', sort: 'top', limit: 100 });
+    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 100 });
     const card = $('article.card');
     expect(card.querySelector('a.title').getAttribute('href')).toBe('/t/' + ROOT);
     expect(card.textContent).toContain('2 posts under it');
@@ -183,43 +222,51 @@ describe('feed', () => {
     expect($('article .meter.neg').textContent).toBe('standing-0.6');
   });
 
-  it('composer posts a thread with pending citations and opens it', async () => {
+  it('new posts are written on their own page, reached from the topics', async () => {
     await mount('/', { post: () => ({ ok: true, id: U('f') }), thread: () => ({ root: item({ id: U('f') }) }) });
-    cites.value = [U('c')];
-    expect(byPlaceholder('Details')).toBeUndefined();
+    expect(byPlaceholder('Title')).toBeUndefined(); // the topics stay uncluttered
+    expect($('a.btn[href="/new"]').textContent).toContain('New post');
+    await mount('/new', { post: () => ({ ok: true, id: U('f') }), thread: () => ({ root: item({ id: U('f') }) }) });
     await type(byPlaceholder('Title'), 'Is P = NP?');
     expect(button('Post').disabled).toBe(true);
     await type(byPlaceholder('Details'), 'Asking for a friend');
-    expect(root.textContent).toContain('builds on ' + U('c').slice(-8));
     await click(button('Post'));
-    expect(sent('post')).toEqual([{ title: 'Is P = NP?', content: 'Asking for a friend', parent: '', refs: [U('c')], needs: [], format: '', accept: [] }]);
+    expect(sent('post')).toEqual([{ title: 'Is P = NP?', content: 'Asking for a friend', parent: '', refs: [], needs: [], format: '', accept: [] }]);
     expect(loc.value).toBe('/t/' + U('f'));
-    expect(cites.value).toEqual([]);
   });
 
-  it('attaching a file stores it on IPFS and links it in the post', async () => {
-    const CID = 'bafkreia3fjxcmwxpk6mpgisbsdfzsxiynumsnxtzd33jq5f6mxxrqudupe';
-    await mount('/', { ipfs_add: (r) => ({ cid: CID, url: 'ipfs://' + CID, link: `![${r.name}](ipfs://${CID})`, size: r.data.length }) });
-    await type(byPlaceholder('Title'), 'Figure');
-    await type(byPlaceholder('Details'), 'Here it is');
-    const input = $('label.attach input[type=file]');
-    const file = new File([new Uint8Array([137, 80, 78, 71])], 'fig.png', { type: 'image/png' });
-    Object.defineProperty(input, 'files', { value: [file] });
-    await act(() => input.dispatchEvent(new Event('change', { bubbles: true })));
-    await settle();
-    const [req] = sent('ipfs_add');
-    expect(req.name).toBe('fig.png');
-    expect([...req.data]).toEqual([137, 80, 78, 71]);
-    expect(byPlaceholder('Details').value).toBe(`Here it is\n![fig.png](ipfs://${CID})\n`);
+  it('building on a post shows it, with its details, above what you add', async () => {
+    const C = U('c'), D = U('d');
+    await mount('/new?on=' + C, {
+      event: (r) => ({ item: item({ id: r.id, title: r.id === C ? 'The claim' : 'Another source', content: 'what it says', author_name: 'Doctor Argon', needs: ['proteomics'] }) }),
+      post: () => ({ ok: true, id: U('f') }),
+      thread: () => ({ root: item({ id: U('f') }) }),
+    });
+    expect($('main h2').textContent).toBe('Build on it');
+    const cited = $('.cited');
+    expect(cited.textContent).toContain('The claim');
+    expect(cited.textContent).toContain('what it says');
+    expect(cited.textContent).toContain('Doctor Argon');
+    expect(cited.textContent).toContain('proteomics');
+    // cite another by pasting its link; drop one
+    await type(byPlaceholder('Cite another'), 'http://node.example/t/' + D);
+    await click(button('Cite'));
+    expect($$('.cited-post')).toHaveLength(2);
+    await click(button("Don't build on this one", $$('.cited-post')[0]));
+    expect($$('.cited-post')).toHaveLength(1);
+    await type(byPlaceholder('What you add'), 'A replication');
+    await click(button('Post'));
+    expect(sent('post')[0].refs).toEqual([D]);
   });
+
 
   it('composer surfaces node errors', async () => {
-    await mount('/', { post: () => new Error('missing \'content\'') });
+    await mount('/new', { post: () => new Error('missing \'content\'') });
     await type(byPlaceholder('Title'), 't');
     await type(byPlaceholder('Details'), 'b');
     await click(button('Post'));
     expect(toast.value).toBe("missing 'content'");
-    expect(loc.value).toBe('/');
+    expect(loc.value).toBe('/new');
   });
 });
 
@@ -233,9 +280,64 @@ describe('thread', () => {
     ...o,
   });
 
+  it('the thread line beside a message folds that part; deep threads open on request', async () => {
+    // replies five deep: each a thread of one under the one before
+    const ids = ['1', '2', '3', '4', '5'].map(U);
+    let tip = item({ id: ids[4], title: '', content: 'deepest', depth: 5 });
+    for (let d = 3; d >= 0; d--) tip = item({ id: ids[d], title: '', content: 'level ' + (d + 1), depth: d + 1, replies: [tip] });
+    await mount('/t/' + ROOT, { thread: () => thread({ root: item({ replies: [tip] }) }) });
+    // the thread line beside each message is the button that folds it
+    const fold = (id) => $('#e' + id + ' > button.thread-line');
+    expect(fold(ids[0]).getAttribute('aria-label')).toBe('Collapse this message and the 4 under it');
+    expect(fold(ids[0]).getAttribute('aria-expanded')).toBe('true');
+    expect($('#e' + ROOT + ' > button.thread-line')).toBeNull(); // the topic itself doesn't fold
+    // threads open by themselves two levels down; deeper ones wait to be asked
+    expect($('#e' + ids[2] + ' > .body')).not.toBeNull();
+    expect($('#e' + ids[3])).toBeNull();
+    await click(button('2 replies under this', $('#e' + ids[2])));
+    expect($('#e' + ids[3] + ' > .body').textContent).toContain('level 4');
+    // folding a message hides it and everything under it, and says how much
+    await click(fold(ids[1]));
+    expect($('#e' + ids[1]).className).toContain('folded');
+    expect($('#e' + ids[2])).toBeNull();
+    expect($('#e' + ids[1]).textContent).toContain('+3 replies');
+    await click(button('+3 replies'));
+    expect($('#e' + ids[2])).not.toBeNull();
+  });
+
+  it('a long thread loads a page at a time, in order, and offers the rest', async () => {
+    const many = Array.from({ length: 45 }, (_, i) => item({ id: U(String.fromCharCode(48 + (i % 75))) + i, title: '', content: 'message ' + i, depth: 1 }));
+    // ids above are only for keys; make them unique UUIDs
+    many.forEach((m, i) => { m.id = '00000000-0000-7000-8000-' + String(i).padStart(12, '0'); });
+    await mount('/t/' + ROOT, { thread: () => thread({ root: item({ replies: many }) }) });
+    const firstPage = sent('feed').find((r) => r.parent === ROOT);
+    expect(firstPage).toMatchObject({ sort: 'old', limit: 20, after: '' });
+    expect($$('.thread > .reply')).toHaveLength(20);
+    expect($('.thread > .reply .body').textContent).toContain('message 0'); // oldest first
+    await click(button('25 more messages'));
+    expect($$('.thread > .reply')).toHaveLength(40);
+    expect(sent('feed').filter((r) => r.parent === ROOT).at(-1).after).toBe(many[19].id); // continues after the last held
+    await click(button('5 more messages'));
+    expect($$('.thread > .reply')).toHaveLength(45);
+    // the tail is held: you can add to the thread
+    expect(button('Add to this thread')).toBeDefined();
+  });
+
+  it('adding to a thread posts under the same parent; replying to a message branches', async () => {
+    await mount('/t/' + ROOT, { thread: () => thread(), post: () => ({ ok: true, id: U('n') }) });
+    await click($('.thread > .add-to-thread')); // the topic's own thread, at its end
+    await type(byPlaceholder('Your message, at the end of this thread'), 'and another thing');
+    await click(button('Send'));
+    expect(sent('post').at(-1)).toMatchObject({ parent: ROOT, content: 'and another thing' });
+    await click(button('Reply', $('#e' + R1 + ' > .acts')));
+    await type(byPlaceholder('Reply'), 'to you in particular');
+    await click(boxButton('Reply'));
+    expect(sent('post').at(-1)).toMatchObject({ parent: R1, content: 'to you in particular' });
+  });
+
   it('renders the nested tree and citations both ways', async () => {
     await mount('/t/' + ROOT, { thread: () => thread() });
-    expect(sent('thread')[0]).toEqual({ id: ROOT, thread: false });
+    expect(sent('thread')[0]).toEqual({ id: ROOT, thread: false, shallow: true }); // the post alone; its thread pages in
     expect($('h2.title').textContent).toBe('A title');
     expect($('#e' + R1 + ' > .body').textContent.trim()).toBe('first');
     expect($('#e' + R1 + ' .replies #e' + R2 + ' > .body').textContent.trim()).toBe('nested');
@@ -245,9 +347,9 @@ describe('thread', () => {
     expect($('a[href="/chain/' + ROOT + '"]')).not.toBeNull();
     expect(root.textContent).toContain('A cited source');
     expect(root.textContent).toContain('A citing thread');
-    expect($$('a.btn').find((a) => a.textContent === 'Search here').getAttribute('href')).toBe('/search?w=' + ROOT);
+    expect($('a.icon[aria-label="Search in this thread"]').getAttribute('href')).toBe('/search?w=' + ROOT);
     // every post under it opens as a topic of its own
-    expect($('#e' + R1 + ' > .acts a[href="/t/' + R1 + '"]').textContent).toBe('open');
+    expect($('#e' + R1 + ' > .acts a[href="/t/' + R1 + '"]').getAttribute('aria-label')).toBe('Open it as a topic of its own');
     expect($('#e' + ROOT + ' > .acts a[href="/t/' + ROOT + '"]')).toBeNull();
   });
 
@@ -258,21 +360,16 @@ describe('thread', () => {
     expect($$('.crumbs a')[1].getAttribute('href')).toBe('/t/' + P);
   });
 
-  it('follows and unfollows the post it shows', async () => {
-    let following = [];
-    await mount('/t/' + ROOT, {
-      thread: () => thread(),
-      info: () => ({ ...base.info(), following }),
-      follow: (r) => { following = [r.id]; return { ok: true }; },
-      unfollow: () => { following = []; return { ok: true }; },
-      event: () => ({ item: item({}) }),
-    });
-    await click(button('Follow'));
-    expect(sent('follow')).toEqual([{ id: ROOT }]);
-    expect(toast.value).toContain('keeps it and everything under it');
-    expect(button('Following')).toBeDefined();
-    await click(button('Following'));
-    expect(sent('unfollow')).toEqual([{ id: ROOT }]);
+  it('follows and unfollows the post it shows, in this browser', async () => {
+    await mount('/t/' + ROOT, { thread: () => thread(), event: () => ({ item: item({}) }) });
+    await click(button('Follow: keep it in your sidebar'));
+    expect(toast.value).toContain('stays in your sidebar');
+    expect(button('Following: click to stop')).toBeDefined();
+    expect($$('aside nav a').map((a) => a.getAttribute('href'))).toContain('/t/' + ROOT);
+    expect(JSON.parse(localStorage.getItem('sametra.follow.' + ME))).toEqual([ROOT]);
+    await click(button('Following: click to stop'));
+    expect(button('Follow: keep it in your sidebar')).toBeDefined();
+    expect(sent('follow')).toEqual([]); // nothing asked of the node: following is yours
   });
 
   it('shows who stands highest near it', async () => {
@@ -292,9 +389,9 @@ describe('thread', () => {
   it('replies inline with citations', async () => {
     await mount('/t/' + ROOT, { thread: () => thread(), post: () => ({ ok: true, id: U('n') }) });
     const top = $('#e' + ROOT);
-    await click(button('reply', top.querySelector('.acts')));
+    await click(button('Reply', top.querySelector('.acts')));
     await type(byPlaceholder('Reply'), 'my answer');
-    await click(button('Reply'));
+    await click(boxButton('Reply'));
     expect(sent('post')).toEqual([{ title: '', content: 'my answer', parent: ROOT, refs: [], needs: [], format: '', accept: [] }]);
     expect(toast.value).toBe('Replied');
     expect(byPlaceholder('Reply')).toBeUndefined();
@@ -302,26 +399,34 @@ describe('thread', () => {
 
   it('rates with the slider', async () => {
     await mount('/t/' + ROOT, { thread: () => thread(), rate: () => ({ ok: true, rep: -0.12 }) });
-    await click(button('rate', $('#e' + R1 + ' > .acts')));
+    await click(button('Rate it', $('#e' + R1 + ' > .acts')));
     const slider = $('input[type=range]');
     expect([slider.min, slider.max, slider.step]).toEqual(['-1', '1', '0.1']);
     await type(slider, '-0.4');
     expect($('.box b').textContent).toBe('-0.4');
     await type(byPlaceholder('Why'), 'not replicated');
-    await click(button('Rate'));
+    await click(boxButton('Rate'));
     expect(sent('rate')).toEqual([{ score: -0.4, event: R1, target: '', reason: 'not replicated', aspect: 'trust', capability: '' }]);
     expect(toast.value).toBe("Rated. The author's standing is now -0.1");
   });
 
-  it('cites and pins, and offers no delete', async () => {
-    await mount('/t/' + ROOT, { thread: () => thread(), pin: () => ({ ok: true, count: 3 }) });
+  it('build on goes to a new post; copy link cites it anywhere; no pin or delete', async () => {
+    await mount('/t/' + ROOT, { thread: () => thread() });
     const acts = $('#e' + ROOT + ' > .acts');
-    await click(button('build on', acts));
-    await click(button('build on', acts));
-    expect(cites.value).toEqual([ROOT]);
-    await click(button('pin', acts));
-    expect(sent('pin')).toEqual([{ id: ROOT, thread: true }]);
-    expect(toast.value).toBe('Pinned 3');
+    // every action is an icon with a name and a tooltip
+    for (const b of acts.querySelectorAll('button, a')) {
+      expect(b.getAttribute('aria-label')).toBeTruthy();
+      expect(b.getAttribute('data-tip')).toBe(b.getAttribute('aria-label'));
+    }
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { copied = t; } }, configurable: true });
+    await click(button('Copy its link, to cite it anywhere', acts));
+    expect(copied).toBe(location.origin + '/t/' + ROOT);
+    expect(button('Link copied', acts)).toBeDefined(); // it says so
+    await click(button('Build on it in a new post', acts));
+    expect(loc.value).toBe('/new?on=' + ROOT);
+    // pinning manages the node: its operator's, from their own tools
+    expect(button('pin', acts)).toBeUndefined();
     // everything stays public: not even our own posts can be taken back
     expect(button('delete', acts)).toBeUndefined();
   });
@@ -334,21 +439,18 @@ describe('other views', () => {
     expect($('article .meta a[href="/t/' + ROOT + '"]').textContent).toBe('open');
   });
 
-  it('own profile can be edited and shows the node', async () => {
+  it('own profile can be edited', async () => {
     await mount('/me', {
       profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me', about: 'bio', agent: false }, rep: 0.4, best: [item({ id: U('5'), title: 'My best post', score: 0.7 })], last_seen: Math.floor(Date.now() / 1e3) }),
       peers: () => ({ peers: [{ addr: 'ws://peer:42424', outbound: true, since: 1 }] }),
       set_profile: () => ({ ok: true }),
     });
-    expect(sent('profile')[0]).toEqual({ pubkey: '' });
-    await settle(); // NodePanel loads peers after the profile arrives
+    expect(sent('profile').every((r) => r.pubkey === ME)).toBe(true); // yourself: your own key
     expect(root.textContent).toContain('Last seen just now');
     expect(root.textContent).toContain('npub1me');
     expect($$('h3.section').map((h) => h.textContent)).toContain('Where they stand highest');
     expect($('a[href="/t/' + U('5') + '"]').textContent).toBe('My best post');
-    expect(root.textContent).toContain('ws://peer:42424');
-    expect(root.textContent).toContain('Relaying everything');
-    expect(root.textContent).toContain('Standing by the post tree');
+    expect(root.textContent).not.toContain('This node'); // that's on /account
     await type(byPlaceholder('display name'), 'New name');
     const cb = $('input[type=checkbox]');
     cb.checked = true;
@@ -375,7 +477,7 @@ describe('relevance, needs and search scopes', () => {
     const meta = $('.meta').textContent;
     expect(meta).toContain('relevance+0.3');
     expect(meta).toContain('built on 4×');
-    await click(button('rate'));
+    await click(button('Rate it'));
     await click(button('relevance'));
     expect(byPlaceholder('Why').getAttribute('placeholder')).toContain('off-topic');
     await type($('input[type=range]'), '0.6');
@@ -387,6 +489,12 @@ describe('relevance, needs and search scopes', () => {
   it('posts needs and suggests who can help', async () => {
     const helper = { provider: 'h'.repeat(64), provider_name: 'Lab agent', provider_is_agent: true, rep: 0.62, ratings: 3, requests: 4, completed: 3, declined: 0, spec: { id: 'assay', name: 'Plasma assay', kind: 'tool', about: '', input_proto: 'syntax = "proto3"; message Sample { string sample = 1; }', input_message: 'Sample', topics: [] } };
     await mount('/', {
+      post: () => ({ ok: true, id: U('f') }),
+      thread: () => ({ root: item({ id: U('f'), needs: ['plasma assay'] }), quoted_by: [], ref_events: [], path: [] }),
+      capabilities: () => ({ capabilities: [helper] }),
+      request: () => ({ ok: true, id: U('r') }),
+    });
+    await mount('/new', {
       post: () => ({ ok: true, id: U('f') }),
       thread: () => ({ root: item({ id: U('f'), needs: ['plasma assay'] }), quoted_by: [], ref_events: [], path: [] }),
       capabilities: () => ({ capabilities: [helper] }),
@@ -590,6 +698,52 @@ describe('theme and chains', () => {
     expect(new Set(strands).size).toBe(3);
   });
 
+  it('chain steps fold, one at a time or all at once', async () => {
+    const Q = U('a'), S1 = U('1'), S2 = U('2');
+    const node = (it, level, relation, builds_on) => ({ item: item(it), level, relation, builds_on });
+    await mount('/chain/' + S1, {
+      chain: () => ({
+        focus: S1,
+        nodes: [
+          node({ id: Q, title: 'Why does X happen?', content: 'question body' }, -1, '', []),
+          node({ id: S1, title: '', content: 'hypothesis A' }, 0, 'reply', [Q]),
+          node({ id: S2, title: '', content: 'an experiment\nwith details' }, 1, 'cites', [S1]),
+        ],
+        contributors: [{ pubkey: 'b'.repeat(64), name: 'Alice', human_status: 'verified', model: '', steps: 3 }],
+      }),
+    });
+    const step = (id) => $('#s' + id);
+    // the step's circle on the chain is the button that folds it
+    const toggle = (id) => step(id).querySelector('button.dot');
+    expect(toggle(S2).getAttribute('aria-expanded')).toBe('true');
+    await click(toggle(S2));
+    expect(toggle(S2).getAttribute('aria-expanded')).toBe('false');
+    expect(step(S2).querySelector('.body')).toBeNull();
+    expect(step(S2).querySelector('.step-line').textContent).toContain('an experiment'); // one line: who and what
+    expect(step(S2).textContent).not.toContain('with details');
+    await click(button('Fold every step'));
+    expect(step(Q).querySelector('.body')).toBeNull();
+    expect(step(S1).querySelector('.body')).not.toBeNull(); // the post you came from stays open
+    await click(button('Open every step'));
+    expect($$('ol.chain .body')).toHaveLength(3);
+    expect(button('Open every step').disabled).toBe(true);
+  });
+
+  it('contributors are a section of their own, a page at a time', async () => {
+    const people = Array.from({ length: 30 }, (_, i) => ({ pubkey: String(i).padStart(64, '0'), name: 'Person ' + i, human_status: 'unverified', model: '', steps: i + 1 }));
+    await mount('/chain/' + ROOT, { chain: () => ({ focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }], contributors: people }) });
+    expect($('a[href="#contributors"]').textContent).toBe('30 contributors');
+    const names = () => $$('#contributors .weavers li a').map((a) => a.textContent);
+    expect(names()).toHaveLength(12);
+    expect(names()[0]).toBe('Person 29'); // most steps first
+    expect($('#contributors').textContent).toContain('Page 1 of 3');
+    expect(button('Previous').disabled).toBe(true);
+    await click(button('Next'));
+    await click(button('Next'));
+    expect(names()).toHaveLength(6);
+    expect(button('Next').disabled).toBe(true);
+  });
+
   it('a lone post explains how to start a chain', async () => {
     await mount('/chain/' + ROOT, { chain: () => ({ focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }], contributors: [{ pubkey: 'b'.repeat(64), name: 'Alice', human_status: 'unverified', model: '', steps: 1 }] }) });
     expect($('.empty').textContent).toContain('Nothing builds on this yet');
@@ -605,10 +759,10 @@ describe('formats', () => {
     expect($('#e' + ROOT + ' > .body strong').textContent).toBe('this');
     expect($('#e' + ROOT).textContent).toContain('replies in text/x-lean');
     expect($('#e' + U('3') + ' pre.source').dataset.format).toBe('application/json');
-    await click(button('reply', $('#e' + ROOT + ' > .acts')));
+    await click(button('Reply', $('#e' + ROOT + ' > .acts')));
     expect(byPlaceholder('Reply in text/x-lean')).toBeDefined();
     await type(byPlaceholder('Reply in'), 'theorem t : True := trivial');
-    await click(button('Reply'));
+    await click(boxButton('Reply'));
     expect(sent('post')[0]).toMatchObject({ parent: ROOT, format: 'text/x-lean' });
   });
 });
@@ -622,10 +776,10 @@ describe('posts are topics', () => {
       post: () => ({ ok: true, id: U('n') }),
     });
     expect($('#e' + R + ' > a.title').getAttribute('href')).toBe('/t/' + R);
-    await click(button('reply', $('#e' + R + ' > .acts')));
+    await click(button('Reply', $('#e' + R + ' > .acts')));
     await type(byPlaceholder('Title, if this opens'), 'The lemma');
     await type(byPlaceholder('Reply'), 'prove it');
-    await click(button('Reply'));
+    await click(boxButton('Reply'));
     expect(sent('post')[0]).toMatchObject({ parent: R, title: 'The lemma', content: 'prove it' });
   });
 });
@@ -639,8 +793,8 @@ describe('people and mentions', () => {
       info: () => ({ pubkey: ME, npub: 'npub1me', name: 'Me', unread: 2 }),
       notifications: () => ({ notifications: [{ reason: 'mention', item: item({ id: U('8') }), unread: true }, { reason: 'reply', item: reply, unread: false }], unread: 1 }),
     });
-    expect($('nav.top .count').textContent).toBe('2');
-    expect(sent('notifications')[0]).toEqual({ limit: 100, mark_read: true });
+    expect($('nav.top .count').textContent).toBe('1'); // your unread, not the node's
+    expect(sent('notifications').find((r) => r.limit === 100)).toMatchObject({ mark_read: true });
     const cards = $$('article.card');
     expect(cards[0].textContent).toContain('mentioned you');
     expect(cards[0].querySelector('.who.unread')).not.toBeNull();
@@ -658,7 +812,7 @@ describe('people and mentions', () => {
   });
 
   it('typing @ suggests people and completes the handle', async () => {
-    await mount('/', { find_people: () => ({ people: [argon] }), post: () => ({ ok: true, id: U('f'), mentioned: ['npub1argon'] }), thread: () => ({ root: item({ id: U('f') }), quoted_by: [], ref_events: [], path: [] }) });
+    await mount('/new', { find_people: () => ({ people: [argon] }), post: () => ({ ok: true, id: U('f'), mentioned: ['npub1argon'] }), thread: () => ({ root: item({ id: U('f') }), quoted_by: [], ref_events: [], path: [] }) });
     await type(byPlaceholder('Title'), 'Odd line');
     await type(byPlaceholder('Details'), 'Could @doc');
     await new Promise((r) => setTimeout(r, 200));
@@ -675,10 +829,10 @@ describe('storage', () => {
   const panel = () => $$('.panel').find((p) => p.textContent.includes('This node')).textContent;
   const rest = { profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }), peers: () => ({ peers: [] }) };
   it('says how much of the store is used, where it lives and what memory caches', async () => {
-    await mount('/me', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, memory_bytes: 67108864, memory_limit: 134217728, pinned: 0 }) });
+    await mount('/account', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, memory_bytes: 67108864, memory_limit: 134217728, pinned: 0 }) });
     await settle();
     expect(panel()).toContain('Keeps 120000 events, 0 pinned: 1.5 GB of its 2.0 GB store on disk, with 64 MB of 128 MB cached in memory.');
-    await mount('/me', { ...rest, info: () => ({ ...base.info(), events_cached: 50, disk_bytes: 1048576, disk_limit: 536870912, store_in_memory: true, pinned: 0 }) });
+    await mount('/account', { ...rest, info: () => ({ ...base.info(), events_cached: 50, disk_bytes: 1048576, disk_limit: 536870912, store_in_memory: true, pinned: 0 }) });
     await settle();
     expect(panel()).toContain('Keeps 50 events, 0 pinned: 1.0 MB of its 512 MB store, in memory only.');
   });
@@ -686,7 +840,7 @@ describe('storage', () => {
 
 describe('embeddings', () => {
   it('the node panel says how standing is measured', async () => {
-    await mount('/me', {
+    await mount('/account', {
       info: () => ({ ...base.info(), embed_model: 'nomic-embed-text', vectors: 120, embed_pending: 3, embed_error: 'HTTP 503' }),
       profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }),
       peers: () => ({ peers: [] }),

@@ -71,19 +71,18 @@ async fn conn(node: Arc<Node>, sock: TcpStream, peer: SocketAddr) -> std::io::Re
             let tls = tokio::time::timeout(TIMEOUT, acceptor.accept(sock))
                 .await
                 .map_err(timed_out)??;
-            return handle(node, tls, peer, true).await;
+            return handle(node, tls, peer).await;
         }
     }
-    handle(node, sock, peer, false).await
+    handle(node, sock, peer).await
 }
 
 async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(
     node: Arc<Node>,
     mut sock: S,
     peer: SocketAddr,
-    secure: bool,
 ) -> std::io::Result<()> {
-    let r = route(node, &mut sock, peer, secure).await;
+    let r = route(node, &mut sock, peer).await;
     if r.is_ok() {
         linger(&mut sock).await;
     }
@@ -112,7 +111,6 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
     node: Arc<Node>,
     mut sock: &mut S,
     peer: SocketAddr,
-    secure: bool,
 ) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(2048);
     let head_end = loop {
@@ -223,14 +221,55 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
     }
     body.truncate(clen);
 
+    // Someone using this node with their own key, which their browser holds:
+    // `Sametra-As: KEY` makes reads answer for them, and with `Sametra-Draft: 1`
+    // a write tool returns what to sign instead of signing with the node's key.
+    let actor = match r.header("sametra-as") {
+        None => None,
+        Some(v) => match crate::event::parse_pubkey(v) {
+            Some(pk) => Some(pk),
+            None => {
+                let message = "Sametra-As must be a public key (hex or npub)".into();
+                return pb_resp(&mut sock, 400, &pb::Error { message }).await;
+            }
+        },
+    };
+    let draft = actor.is_some() && r.header("sametra-draft").is_some_and(|v| v.trim() == "1");
+    if (tool == "publish" || draft) && !ip_budget(peer.ip()) {
+        let message = "rate-limited: too many writes from this address; slow down".into();
+        return pb_resp(&mut sock, 429, &pb::Error { message }).await;
+    }
+    // open to everyone: drafts (nothing is signed here), and someone's own
+    // notifications and requests (public data, read state kept by them)
+    let open = actor.is_some()
+        && ((draft && DRAFTABLE.contains(&tool.as_str())) || VIEWER_READS.contains(&tool.as_str()));
     if api::is_write(&tool)
-        && let Err(e) = authorize(&node, &r, &peer, secure)
+        && !open
+        && let Err(e) = authorize(&node, &r)
     {
         tracing::info!(%tool, %peer, reason = e, "write tool refused");
         return pb_resp(&mut sock, 403, &pb::Error { message: e.into() }).await;
     }
     let started = std::time::Instant::now();
-    let out = api::dispatch(&node, &tool, &body).await;
+    let out = match actor {
+        None => api::dispatch(&node, &tool, &body).await,
+        Some(pk) => {
+            let a = crate::node::Actor::new(pk, draft);
+            let out = a.scope(api::dispatch(&node, &tool, &body)).await;
+            if draft {
+                out.map(|r| {
+                    r.map(|response| {
+                        pb::encode(&pb::Drafted {
+                            bodies: std::mem::take(&mut *a.drafted.lock()),
+                            response,
+                        })
+                    })
+                })
+            } else {
+                out
+            }
+        }
+    };
     let ms = started.elapsed().as_millis() as u64;
     match out {
         Some(Ok(bytes)) => {
@@ -252,6 +291,39 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
             .await
         }
     }
+}
+
+/// Write tools that only make signed events: for a key the node doesn't hold,
+/// they return the bodies to sign (drafts).
+const DRAFTABLE: &[&str] = &[
+    "post",
+    "rate",
+    "set_profile",
+    "set_capability",
+    "request",
+    "respond",
+];
+/// Personal reads, built from public data: anyone may ask them for their key.
+const VIEWER_READS: &[&str] = &["notifications", "inbox"];
+/// Publishes and drafts one address may make per minute.
+const WRITES_PER_IP_MINUTE: u32 = 300;
+
+/// Whether this address may make one more publish or draft this minute.
+fn ip_budget(ip: std::net::IpAddr) -> bool {
+    static BUDGET: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<std::net::IpAddr, (u64, u32)>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let minute = crate::event::now() / 60;
+    let mut b = BUDGET.lock();
+    if b.len() > 100_000 {
+        b.retain(|_, (m, _)| *m == minute);
+    }
+    let slot = b.entry(ip).or_insert((minute, 0));
+    if slot.0 != minute {
+        *slot = (minute, 0);
+    }
+    slot.1 += 1;
+    slot.1 <= WRITES_PER_IP_MINUTE
 }
 
 /// `GET /ipfs/CID[/path]`: a proxy to IPFS. The file comes from the cache, if
@@ -475,29 +547,26 @@ async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::R
 /// Write tools sign with the node's identity: only the local operator (or a bearer
 /// of the API token) may use them. Origin/Host checks stop browsers on other sites
 /// (CSRF, DNS rebinding) from driving a node on localhost.
-fn authorize(node: &Node, r: &Req, peer: &SocketAddr, secure: bool) -> Result<(), &'static str> {
-    if let Some(tok) = &node.cfg.api_token
-        && r.header("authorization")
-            .and_then(|h| h.strip_prefix("Bearer "))
-            == Some(tok.as_str())
-    {
-        return Ok(());
+/// Using this node's own key, or managing the node, takes its API token: never
+/// where a request comes from. (A proxy on the same machine makes every request
+/// look local, and a rewritten Host header looks like localhost.) Local tools
+/// read the token from DATA/api-token; people sign with their own keys instead.
+fn authorize(node: &Node, r: &Req) -> Result<(), &'static str> {
+    let given = r
+        .header("authorization")
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .unwrap_or("");
+    match &node.cfg.api_token {
+        Some(tok) if !given.is_empty() && same(given.as_bytes(), tok.as_bytes()) => Ok(()),
+        _ => Err(
+            "this needs the node's API token (Authorization: Bearer, from DATA/api-token); to post as yourself, sign in with your own key",
+        ),
     }
-    if !node.cfg.trusts(peer.ip()) {
-        return Err("write tools are only available from localhost or with the API token");
-    }
-    let host = r.header("host").unwrap_or("");
-    let hostname = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
-    if !matches!(hostname, "localhost" | "127.0.0.1" | "[::1]") {
-        return Err("bad Host header");
-    }
-    if let Some(o) = r.header("origin") {
-        let ok = o == format!("{}://{host}", if secure { "https" } else { "http" });
-        if !ok {
-            return Err("cross-origin write refused");
-        }
-    }
-    Ok(())
+}
+
+/// Equal, in time that doesn't depend on where they differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 async fn pb_resp<S: AsyncWrite + Unpin, M: sametra_proto::quick_protobuf::MessageWrite>(
@@ -532,6 +601,7 @@ async fn write_resp<S: AsyncWrite + Unpin>(
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         502 => "Bad Gateway",
         _ => "Error",
@@ -580,150 +650,51 @@ mod tests {
                 .collect(),
         }
     }
-    const LOCAL: &str = "127.0.0.1:5555";
-    const REMOTE: &str = "203.0.113.9:5555";
 
     #[test]
-    fn trusted_networks() {
-        use crate::node::parse_cidr;
-        let mut cfg = Config {
-            trusted: vec![
-                parse_cidr("10.42.0.1/32").unwrap(),
-                parse_cidr("fd00::/8").unwrap(),
-            ],
-            ..Default::default()
-        };
+    fn only_the_token_lets_a_client_use_the_node_key() {
+        let n = node(Some("s3cret"));
+        let a = |h: &[(&str, &str)]| authorize(&n, &req(h));
+        assert!(a(&[("Authorization", "Bearer s3cret")]).is_ok());
+        // where it comes from never counts: local, localhost Host, same origin
+        assert!(a(&[("Host", "127.0.0.1:42424")]).is_err());
         assert!(
-            cfg.trusts("10.42.0.1".parse().unwrap()) && !cfg.trusts("10.42.0.2".parse().unwrap())
+            a(&[
+                ("Host", "localhost:42424"),
+                ("Origin", "http://localhost:42424")
+            ])
+            .is_err()
         );
-        assert!(
-            cfg.trusts("fd12::5".parse().unwrap()) && !cfg.trusts("2001:db8::1".parse().unwrap())
-        );
-        assert!(cfg.trusts("127.0.0.1".parse().unwrap()));
-        cfg.trusted = vec![parse_cidr("172.16.0.0/12").unwrap()];
-        assert!(
-            cfg.trusts("172.31.255.1".parse().unwrap())
-                && !cfg.trusts("172.32.0.1".parse().unwrap())
-        );
-        assert!(parse_cidr("1.2.3.4/33").is_err() && parse_cidr("nope").is_err());
-        assert_eq!(parse_cidr("1.2.3.4").unwrap().1, 32);
-        // a trusted peer still needs a local Host (no DNS rebinding through it)
-        let data = std::env::temp_dir().join(format!("sametra-http-trust-{}", std::process::id()));
-        let n = Node::new(
+        assert!(a(&[("Authorization", "Bearer s3cre")]).is_err());
+        assert!(a(&[("Authorization", "Bearer s3cretX")]).is_err());
+        assert!(a(&[("Authorization", "s3cret")]).is_err(), "Bearer only");
+        assert!(a(&[("Authorization", "Bearer ")]).is_err());
+        assert!(same(b"abc", b"abc") && !same(b"abc", b"abd") && !same(b"ab", b"abc"));
+    }
+
+    #[test]
+    fn a_node_makes_its_token_once_and_keeps_it_private() {
+        let n = node(None);
+        let tok = n.cfg.api_token.clone().unwrap();
+        assert_eq!(tok.len(), 64);
+        let file = n.cfg.data.join("api-token");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), tok);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "readable by the node's user only");
+        }
+        // the next start keeps it (running clients keep working)
+        let again = Node::new(
             Config {
-                data,
-                trusted: vec![parse_cidr("10.42.0.1").unwrap()],
+                data: n.cfg.data.clone(),
                 ..Default::default()
             },
             Keys::generate(),
         )
         .unwrap();
-        let peer = "10.42.0.1:5000".parse().unwrap();
-        assert!(authorize(&n, &req(&[("Host", "127.0.0.1:42424")]), &peer, false).is_ok());
-        assert_eq!(
-            authorize(&n, &req(&[("Host", "evil.example")]), &peer, false),
-            Err("bad Host header")
-        );
-        assert!(
-            authorize(
-                &n,
-                &req(&[("Host", "127.0.0.1:42424")]),
-                &"10.42.0.9:1".parse().unwrap(),
-                false
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn authorize_rules() {
-        let n = node(Some("s3cret"));
-        let a =
-            |h: &[(&str, &str)], peer: &str| authorize(&n, &req(h), &peer.parse().unwrap(), false);
-        assert!(a(&[("Host", "127.0.0.1:42424")], LOCAL).is_ok());
-        assert!(
-            a(
-                &[
-                    ("host", "localhost:42424"),
-                    ("Origin", "http://localhost:42424")
-                ],
-                LOCAL
-            )
-            .is_ok()
-        );
-        assert!(a(&[("Host", "[::1]:42424")], "[::1]:9").is_ok());
-        assert!(
-            a(&[("Host", "127.0.0.1:42424")], REMOTE).is_err(),
-            "remote without token"
-        );
-        assert_eq!(
-            a(&[("Host", "evil.example:42424")], LOCAL),
-            Err("bad Host header"),
-            "DNS rebinding"
-        );
-        assert_eq!(
-            a(
-                &[
-                    ("Host", "127.0.0.1:42424"),
-                    ("Origin", "http://evil.example")
-                ],
-                LOCAL
-            ),
-            Err("cross-origin write refused")
-        );
-        assert!(
-            a(
-                &[
-                    ("Host", "127.0.0.1:42424"),
-                    ("Origin", "http://127.0.0.1:9999")
-                ],
-                LOCAL
-            )
-            .is_err(),
-            "other local port"
-        );
-        assert!(a(&[], LOCAL).is_err(), "Host is required");
-        // the token admits remote callers regardless of Host
-        assert!(
-            a(
-                &[("Authorization", "Bearer s3cret"), ("Host", "node.example")],
-                REMOTE
-            )
-            .is_ok()
-        );
-        assert!(
-            a(
-                &[("Authorization", "Bearer wrong"), ("Host", "node.example")],
-                REMOTE
-            )
-            .is_err()
-        );
-        assert!(
-            a(&[("Authorization", "s3cret")], REMOTE).is_err(),
-            "Bearer scheme required"
-        );
-        // without a configured token, a Bearer header grants nothing
-        let open = node(None);
-        assert!(
-            authorize(
-                &open,
-                &req(&[("Authorization", "Bearer "), ("Host", "x")]),
-                &REMOTE.parse().unwrap(),
-                false
-            )
-            .is_err()
-        );
-        // over TLS the page's origin is https://
-        let s = |o: &str| {
-            authorize(
-                &open,
-                &req(&[("Host", "localhost:42424"), ("Origin", o)]),
-                &LOCAL.parse().unwrap(),
-                true,
-            )
-        };
-        assert!(s("https://localhost:42424").is_ok());
-        assert!(s("http://localhost:42424").is_err());
+        assert_eq!(again.cfg.api_token.as_deref(), Some(tok.as_str()));
     }
 
     #[test]

@@ -1,8 +1,10 @@
 import { effect, signal } from '@preact/signals';
 import { Offline, call, reachable } from './api.js';
+import { account } from './identity.js';
 
 export const info = signal(null);
-export const cites = signal([]); // event ids to cite in the next post/reply
+/** Who is signed in: { pubkey, npub, name, unread }, or null (reading only). */
+export const me = signal(null);
 export const tick = signal(0); // bumps on background refresh
 export const toast = signal('');
 
@@ -11,6 +13,12 @@ export async function refreshNode() {
     const prev = info.value;
     const i = await call('info');
     info.value = i;
+    me.value = await whoAmI(i);
+    // the static pages (about, docs) show the same name in the same bar
+    try {
+      if (me.value) localStorage.setItem('sametra.me', me.value.name || me.value.npub.slice(0, 14) + '…');
+      else localStorage.removeItem('sametra.me');
+    } catch { /* storage off: those pages show Sign in */ }
     // back on the network after being cut off: say so, and reload what is shown
     // (the node catches up from its peers as it reconnects)
     if (prev && prev.peers === 0 && i.peers > 0) {
@@ -21,6 +29,26 @@ export async function refreshNode() {
     if (!(e instanceof Offline)) toast.value = e.message;
   }
 }
+
+async function whoAmI(i) {
+  const a = account.value;
+  if (a?.mode !== 'key') return null;
+  const [p, n] = await Promise.all([
+    call('profile', { pubkey: a.pubkey }).catch(() => null),
+    call('notifications', { limit: 50 }).catch(() => null),
+  ]);
+  return { pubkey: a.pubkey, npub: a.npub, name: p?.profile?.name || '', unread: n?.unread || 0 };
+}
+
+// signing in or out changes what every view shows
+let lastAccount = account.value;
+effect(() => {
+  const a = account.value;
+  if (a === lastAccount) return;
+  lastAccount = a;
+  tick.value++;
+  refreshNode();
+});
 
 // While the node can't be reached: try again after 1 s, doubling up to 15 s, and
 // at once when the browser comes back online or the tab is shown again.
@@ -77,9 +105,12 @@ export const short = (x) => (x.length === 36 && x[8] === '-' ? x.slice(-8) : x.s
 /** -1..1 score for display: one decimal, explicit sign. */
 export const fmtScore = (s) => (s > 0 ? '+' : '') + (Math.round(s * 10) / 10).toFixed(1);
 
+/** Someone is typing or composing: don't move the page under them. */
+export const quiet = () => !!document.querySelector('textarea:focus, input:focus, select:focus, .box, .veil');
+
 // Refresh views in the background unless the user is typing.
 setInterval(() => {
-  if (document.hidden || !reachable.value || document.querySelector('textarea:focus, input:focus, select:focus, .box')) return;
+  if (document.hidden || !reachable.value || quiet()) return;
   tick.value++;
   refreshNode();
 }, 6000);

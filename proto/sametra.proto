@@ -63,6 +63,11 @@ message Filter {
   uint64 until = 6;
   uint32 limit = 7;
   string search = 8;            // NIP-50 full-text query; results ranked by relevance
+  // Posts directly under these (their parent is one of them), not deeper ones:
+  // what a client watching some threads subscribes to. The all-zero id stands
+  // for "no parent": top-level topics. (Nodes that predate it ignore it and send
+  // more; clients check the parent themselves.)
+  repeated bytes parents = 9;
 }
 
 // ---------------------------------------------------------------- gossip
@@ -129,6 +134,17 @@ message Error { string message = 1; }
 message Empty {}
 
 // Generic acknowledgement.
+// Events signed elsewhere, typically by a browser holding its own key: each is
+// checked like any event from the network, then kept and relayed. Anyone may
+// publish to any node; nodes limit the rate.
+message PublishRequest { repeated Event events = 1; }
+
+// A write tool run for a key this node doesn't hold (POST /api/TOOL with
+// `Sametra-As: KEY` and `Sametra-Draft: 1`): the event bodies the tool would have
+// signed, each exactly as it must be signed, and the tool's own answer, encoded.
+// Sign each body's digest and send the events with `publish`.
+message Drafted { repeated bytes bodies = 1; bytes response = 2; }
+
 message Ack {
   bool ok = 1;
   bytes id = 2;        // event id created, if any
@@ -183,7 +199,9 @@ message Mention { string pubkey = 1; string npub = 2; string name = 3; }
 // A machine-readable part of a body. kind: "code" | "math" | "inline-math".
 message Block { string kind = 1; string lang = 2; string text = 3; }
 
-message Items { repeated Item items = 1; }
+// more: how many further items match beyond these, in the page's direction
+// (so a client knows whether it holds a thread's tail).
+message Items { repeated Item items = 1; uint32 more = 2; }
 
 // ---------------------------------------------------------------- api: tools
 
@@ -226,13 +244,16 @@ message FollowRequest { bytes id = 1; }
 
 message FeedRequest {
   bytes parent = 1;   // empty: top-level topics; else the children of this post
-  string sort = 2;    // "top" (default) | "new"
+  string sort = 2;    // "top" (default) | "new" (newest first) | "old" (oldest first: a thread in order)
   uint32 limit = 3;   // default 30
+  bytes after = 4;    // "old"/"new": continue after this post (the last one you have)
+  bytes before = 5;   // "old": only posts before this one (earlier pages)
 }
 
 message IdRequest {
   bytes id = 1;
   bool thread = 2;    // pin/unpin: include all replies
+  bool shallow = 3;   // thread: the post, its path and citations, without the replies (load those a page at a time with feed)
 }
 
 message ThreadResponse {
@@ -430,7 +451,9 @@ message PeopleResponse { repeated Person people = 1; }
 
 // Things addressed to you: mentions, replies to your posts,
 // citations of your posts, capability requests. mark_read: count them as seen.
-message NotificationsRequest { uint32 limit = 1; bool mark_read = 2; }
+// seen_until: for someone using the node with their own key (Sametra-As), the
+// newest notification time they have seen; their read state lives with them.
+message NotificationsRequest { uint32 limit = 1; bool mark_read = 2; uint64 seen_until = 3; }
 message Notification { string reason = 1; Item item = 2; bool unread = 3; }
 message NotificationsResponse { repeated Notification notifications = 1; uint32 unread = 2; }
 

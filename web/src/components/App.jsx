@@ -1,23 +1,33 @@
 import { useEffect, useState } from 'preact/hooks';
-import { call, reachable } from '../lib/api.js';
+import { call, reachable, signInWanted } from '../lib/api.js';
+import { account, following as followed } from '../lib/identity.js';
 import { loc, match, navigate } from '../lib/router.js';
-import { info, refreshNode, retryAt, retryNow, short, tick, toast } from '../lib/state.js';
+import { info, me, refreshNode, retryAt, retryNow, short, tick, toast } from '../lib/state.js';
+import { AccountPage, Welcome } from './Account.jsx';
+import { startLive } from '../lib/live.js';
 import { FindHelp, Inbox } from './Capabilities.jsx';
 import { Chain } from './Chain.jsx';
 import { Mark, ThemeToggle } from './Mark.jsx';
-import { Feed, Profile, Search, Thread } from './Views.jsx';
+import { Feed, NewPost, Profile, Search, Thread } from './Views.jsx';
 import { useLoad } from './hooks.js';
 
 const ROUTES = [
   ['/', Feed],
+  ['/new', NewPost],
   ['/t/:id', Thread],
   ['/chain/:id', Chain],
   ['/u/:pk', Profile],
-  ['/me', Profile],
+  ['/me', Me],
   ['/search', Search],
   ['/help', FindHelp],
   ['/inbox', Inbox],
+  ['/account', AccountPage],
 ];
+
+/** Your own profile; without an identity, how to get one. */
+function Me() {
+  return me.value ? <Profile /> : <AccountPage />;
+}
 
 function route(path) {
   for (const [pat, C] of ROUTES) {
@@ -31,6 +41,8 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 export default function App() {
   useEffect(() => { refreshNode(); }, []);
+  // new posts appear as they arrive (not in tests: there is no node to subscribe to)
+  useEffect(() => (import.meta.env.MODE === 'test' ? undefined : startLive()), []);
   const path = loc.value.split('?')[0];
   const [menu, setMenu] = useState(false);
   useEffect(() => setMenu(false), [path]);
@@ -45,11 +57,13 @@ export default function App() {
         </form>
         <nav class="top">
           <a href="/help" class={on('/help')}>Find help</a>
-          <a href="/inbox" class={on('/inbox')}>Inbox{info.value?.unread > 0 && <b class="count" aria-label={`${info.value.unread} unread`}>{info.value.unread}</b>}</a>
+          <a href="/inbox" class={on('/inbox')}>Inbox{me.value?.unread > 0 && <b class="count" aria-label={`${me.value.unread} unread`}>{me.value.unread}</b>}</a>
           <a href="/about">About</a>
           <a href="/docs">Docs</a>
         </nav>
-        <a class="me" href="/me">{info.value ? (info.value.name || info.value.npub.slice(0, 14) + '…') : '…'}</a>
+        {me.value
+          ? <a class="me" href="/account">{me.value.name || me.value.npub.slice(0, 14) + '…'}</a>
+          : <button class="me ghost" onClick={() => (signInWanted.value = true)}>Sign in</button>}
         <ThemeToggle />
       </header>
       <Connection />
@@ -57,6 +71,7 @@ export default function App() {
         <aside class={menu ? 'open' : ''}><Sidebar path={path} /></aside>
         <main>{route(path)}</main>
       </div>
+      {(account.value === null || signInWanted.value) && <Welcome />}
       {toast.value && <div class="toast" role="status" onClick={() => (toast.value = '')}>{toast.value}</div>}
     </>
   );
@@ -110,7 +125,7 @@ function Connection() {
 /** The topics, and the posts this node follows. */
 function Sidebar({ path }) {
   const i = info.value;
-  const following = i?.following || [];
+  const following = followed.value;
   return (
     <>
       <nav>
@@ -118,7 +133,7 @@ function Sidebar({ path }) {
       </nav>
       <h3>Following</h3>
       <nav>
-        {following.length === 0 && <p class="muted small">Follow a topic to keep it, and everything under it, on this node.</p>}
+        {following.length === 0 && <p class="muted small">Follow a topic to keep it here, in your sidebar.</p>}
         {following.map((id) => <FollowedTopic key={id} id={id} on={path === '/t/' + id} />)}
       </nav>
       {i && <p class="stats">Connected to {plural(i.peers, 'peer', 'peers')}. {plural(i.events_cached, 'event', 'events')} kept on this node.</p>}

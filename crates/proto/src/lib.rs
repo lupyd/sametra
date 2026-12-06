@@ -49,6 +49,7 @@ macro_rules! tools {
             ipfs_get: IpfsGetRequest => IpfsGetResponse, true;
             ipfs_pin: IpfsPinRequest => Ack, true;
             files: FilesRequest => FilesResponse, false;
+            publish: PublishRequest => Ack, false;
         }
     };
 }

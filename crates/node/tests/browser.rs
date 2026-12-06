@@ -96,11 +96,13 @@ async fn spa_renders_node_data() {
     assert!(feed.contains("2 posts under it"));
     assert!(feed.contains("Dr Browser"));
 
+    // the topic and its own thread load at once; threads under its messages
+    // load as they near the screen (which a page dump never reports), so the
+    // reply under the first message is checked on its own page below
     let thread = run(&format!("/t/{}", hexid(&root.id))).await.unwrap();
     for s in [
         "Looking for cohort data.",
         "We saw it in 40 patients.",
-        "Which assay did you use?",
         "class=\"replies\"",
     ] {
         assert!(thread.contains(s), "thread view missing {s:?}");
@@ -114,11 +116,22 @@ async fn spa_renders_node_data() {
         "a reply opens as a topic, with where it sits"
     );
 
+    // a first visit: no identity chosen yet, so the app offers one
+    assert!(feed.contains("Welcome to Sametra") && feed.contains("Create a new identity"));
     let me = run("/me").await.unwrap();
     assert!(
-        me.contains("Dr Browser") && me.contains("tests UIs") && me.contains(&n.node.keys.npub())
+        me.contains("reading as a guest"),
+        "/me without an identity: {me}"
     );
-    assert!(me.contains("This node"));
+    // anyone's profile, the node's included, at its public address
+    let who = run(&format!("/u/{}", n.node.keys.pubkey.hex()))
+        .await
+        .unwrap();
+    assert!(
+        who.contains("Dr Browser")
+            && who.contains("tests UIs")
+            && who.contains(&n.node.keys.npub())
+    );
 
     let chain = run(&format!("/chain/{}", hexid(&r1.id))).await.unwrap();
     assert!(
@@ -171,17 +184,21 @@ async fn spa_renders_node_data() {
         String::new(),
     );
     n.node.ingest(job, 9, false).unwrap();
-    let me = run("/me").await.unwrap();
-    assert!(me.contains("Plasma marker assay") && me.contains("Offer a capability"));
+    // the node's capability, on its public profile
+    let who = run(&format!("/u/{}", n.node.keys.pubkey.hex()))
+        .await
+        .unwrap();
+    assert!(
+        who.contains("Plasma marker assay"),
+        "capabilities on the profile"
+    );
     let help = run("/help?q=proteomics").await.unwrap();
     assert!(help.contains("Plasma marker assay"));
     let thread = run(&format!("/t/{}", hexid(&need.id))).await.unwrap();
     assert!(thread.contains("Who can help") && thread.contains("proteomics"));
-    let inbox = run("/inbox").await.unwrap();
-    assert!(
-        inbox.contains("asked for your help") && inbox.contains("Open requests to me"),
-        "the inbox opens on what concerns you"
-    );
+    // the node panel, public, on the account page
+    let account = run("/account").await.unwrap();
+    assert!(account.contains("This node") && account.contains("reading as a guest"));
     let search = run("/search?q=marker&scope=network").await.unwrap();
     assert!(search.contains("Who can quantify marker X?") && search.contains("best effort"));
     let within = run(&format!("/search?q=assay&w={}", hexid(&root.id)))

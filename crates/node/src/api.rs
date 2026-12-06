@@ -106,7 +106,7 @@ impl Cx {
     /// Build before locking the store (computing humanity locks it).
     fn of(node: &Arc<Node>) -> Cx {
         Cx {
-            me: node.keys.pubkey,
+            me: node.me(),
             hum: node.humanity(),
         }
     }
@@ -514,7 +514,7 @@ pub(crate) fn file_meta(node: &Arc<Node>, cid: &str) -> Option<Ev> {
 async fn files(node: &Arc<Node>, r: FilesRequest) -> R<FilesResponse> {
     let limit = if r.limit == 0 { 50 } else { r.limit.min(500) } as usize;
     let author = if r.author.trim().is_empty() {
-        (r.query.trim().is_empty()).then_some(node.keys.pubkey)
+        (r.query.trim().is_empty()).then_some(node.me())
     } else {
         Some(parse_pubkey(r.author.trim()).ok_or("'author' must be a hex pubkey or npub")?)
     };
@@ -601,8 +601,13 @@ async fn unfollow(node: &Arc<Node>, r: FollowRequest) -> R<Ack> {
 /// Top-level topics, or the posts directly under `parent`, ranked or newest first.
 async fn feed(node: &Arc<Node>, r: FeedRequest) -> R<Items> {
     let parent = opt_id(&r.parent, "parent")?;
+    let after = opt_id(&r.after, "after")?;
+    let before = opt_id(&r.before, "before")?;
     let limit = if r.limit == 0 { 30 } else { r.limit.min(500) } as usize;
+    // a first look at a thread asks peers for it; later pages read what is here
     if let Some(p) = parent
+        && after.is_none()
+        && before.is_none()
         && node.peer_count() > 0
     {
         node.fetch_subtree(p, Duration::from_millis(2500)).await;
@@ -614,35 +619,59 @@ async fn feed(node: &Arc<Node>, r: FeedRequest) -> R<Items> {
         Some(p) => st.children(&p),
         None => st.top_level(5000),
     };
-    // rank everything cheaply, then build items only for what is returned
-    let new = r.sort == "new";
+    let item = |e: &Ev, n: Option<usize>| {
+        let mut v = view(&st, &m, e, false, &cx);
+        v.reply_count = n.unwrap_or_else(|| st.replies_under(&e.id)) as u32;
+        v
+    };
+    if r.sort == "old" || r.sort == "new" {
+        // a thread in time order (oldest first, as it was written) or newest
+        // first; pages continue after (or end before) a post the client holds
+        let key = |e: &Ev| (e.created_at, e.id);
+        let mut list: Vec<&Ev> = posts.iter().collect();
+        list.sort_by_key(|e| key(e));
+        if r.sort == "new" {
+            list.reverse();
+        }
+        let at = |id: &Option<Id>| id.and_then(|x| list.iter().position(|e| e.id == x));
+        let (from, to) = match (at(&after), at(&before)) {
+            (Some(i), _) => (i + 1, list.len()),
+            (None, Some(j)) => (j.saturating_sub(limit), j),
+            (None, None) => (0, list.len()),
+        };
+        // `before` returns the page just before it, still in order
+        let page: Vec<&Ev> = if before.is_some() && after.is_none() {
+            list[from..to].to_vec()
+        } else {
+            list[from..to].iter().take(limit).copied().collect()
+        };
+        let more = if before.is_some() && after.is_none() {
+            from
+        } else {
+            (to - from).saturating_sub(page.len())
+        };
+        return Ok(Items {
+            items: page.into_iter().map(|e| item(e, None)).collect(),
+            more: more as u32,
+        });
+    }
+    // "top": rank everything cheaply, then build items only for what is returned
     let mut ranked: Vec<(f64, usize, &Ev)> = posts
         .iter()
         .map(|e| {
-            if new {
-                (e.created_at as f64, usize::MAX, e)
-            } else {
-                let n = st.replies_under(&e.id);
-                (rank(&m, e, n, st.cited_by(&e.id)), n, e)
-            }
+            let n = st.replies_under(&e.id);
+            (rank(&m, e, n, st.cited_by(&e.id)), n, e)
         })
         .collect();
     ranked.sort_by(|x, y| y.0.total_cmp(&x.0).then(y.2.id.cmp(&x.2.id)));
+    let more = ranked.len().saturating_sub(limit) as u32;
     Ok(Items {
         items: ranked
             .into_iter()
             .take(limit)
-            .map(|(_, n, e)| {
-                let n = if n == usize::MAX {
-                    st.replies_under(&e.id)
-                } else {
-                    n
-                };
-                let mut v = view(&st, &m, e, false, &cx);
-                v.reply_count = n as u32;
-                v
-            })
+            .map(|(_, n, e)| item(e, Some(n)))
             .collect(),
+        more,
     })
 }
 
@@ -667,9 +696,18 @@ async fn thread(node: &Arc<Node>, r: IdRequest) -> R<ThreadResponse> {
     let m = node.model();
     let cx = Cx::of(node);
     let st = node.store.lock();
-    let mut budget = 5000;
+    // shallow: the post alone (with its reply count); its threads come a page
+    // at a time from feed, so a topic with thousands of them stays light
+    let top = if r.shallow {
+        let mut v = view(&st, &m, &root, true, &cx);
+        v.reply_count = st.replies_under(&id) as u32;
+        v
+    } else {
+        let mut budget = 5000;
+        tree(&st, &m, &root, 0, &mut budget, &cx)
+    };
     Ok(ThreadResponse {
-        root: Some(tree(&st, &m, &root, 0, &mut budget, &cx)),
+        root: Some(top),
         quoted_by: st
             .referencing(&id)
             .iter()
@@ -957,6 +995,7 @@ async fn search(node: &Arc<Node>, r: SearchRequest) -> R<Items> {
         }
     }
     Ok(Items {
+        more: 0,
         items: items.into_iter().map(|x| x.1).collect(),
     })
 }
@@ -1031,7 +1070,7 @@ async fn post(node: &Arc<Node>, r: PostRequest) -> R<Ack> {
         tags.push(t("accept", a));
     }
     let (content, mentioned, unresolved) =
-        resolve_mentions(&node.store.lock(), &node.keys.pubkey, &r.content);
+        resolve_mentions(&node.store.lock(), &node.me(), &r.content);
     // NIP-92: describe the files the post links to, from their metadata events
     for cid in crate::files::linked_cids(&content) {
         if let Some(im) = file_meta(node, &cid).and_then(|m| crate::files::imeta(&m)) {
@@ -1346,14 +1385,19 @@ fn addressed_to_me(st: &Store, me: &H32, since: u64, cap: usize) -> Vec<(&'stati
 /// What concerns me: mentions, replies, citations, capability requests.
 async fn notifications(node: &Arc<Node>, r: NotificationsRequest) -> R<NotificationsResponse> {
     let limit = if r.limit == 0 { 50 } else { r.limit.min(500) } as usize;
-    let read = node
-        .notifications_read
-        .load(std::sync::atomic::Ordering::Relaxed);
+    // someone using the node with their own key keeps their read state themselves
+    let viewer = crate::node::Actor::current().is_some();
+    let read = if viewer {
+        r.seen_until
+    } else {
+        node.notifications_read
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
     let m = node.model();
     let cx = Cx::of(node);
     let (out, newest) = {
         let st = node.store.lock();
-        let all = addressed_to_me(&st, &node.keys.pubkey, 0, limit);
+        let all = addressed_to_me(&st, &node.me(), 0, limit);
         let unread = all.iter().filter(|(_, e)| e.created_at > read).count() as u32;
         let newest = all.iter().map(|(_, e)| e.created_at).max().unwrap_or(0);
         let list = all
@@ -1372,12 +1416,65 @@ async fn notifications(node: &Arc<Node>, r: NotificationsRequest) -> R<Notificat
             newest,
         )
     };
-    if r.mark_read && newest > read {
+    if r.mark_read && !viewer && newest > read {
         node.notifications_read
             .store(newest, std::sync::atomic::Ordering::Relaxed);
         node.save_state();
     }
     Ok(out)
+}
+
+/// Events signed elsewhere, typically by a browser that holds its own key: each
+/// is checked like any event from the network, then kept here and relayed. Open
+/// to anyone (the signature is the authority); each key gets a rate budget.
+async fn publish(node: &Arc<Node>, r: PublishRequest) -> R<Ack> {
+    if r.events.is_empty() {
+        return Err("no events to publish".into());
+    }
+    if r.events.len() > MAX_PUBLISH {
+        return Err(format!("at most {MAX_PUBLISH} events at once"));
+    }
+    let origin = node
+        .next_conn
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut first = None;
+    let mut count = 0;
+    for p in r.events {
+        let e = Event::from_pb(p).ok_or("invalid: a malformed or non-canonical event")?;
+        if !within_budget(&e.pubkey) {
+            return Err("rate-limited: this key is publishing too fast; slow down".into());
+        }
+        let (e, new) = node.ingest(e, origin, true)?;
+        first.get_or_insert(e.id);
+        count += u32::from(new);
+    }
+    Ok(Ack {
+        count,
+        ..ack(first.as_ref())
+    })
+}
+
+/// Events in one `publish`.
+const MAX_PUBLISH: usize = 16;
+/// Events one key may publish through this node per minute.
+const PUBLISH_PER_MINUTE: u32 = 120;
+
+/// Whether this key may publish one more event this minute.
+fn within_budget(pk: &H32) -> bool {
+    static BUDGET: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<H32, (u64, u32)>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let minute = now() / 60;
+    let mut b = BUDGET.lock();
+    if b.len() > 100_000 {
+        b.retain(|_, (m, _)| *m == minute);
+    }
+    let slot = b.entry(*pk).or_insert((minute, 0));
+    if slot.0 != minute {
+        *slot = (minute, 0);
+    }
+    slot.1 += 1;
+    slot.1 <= PUBLISH_PER_MINUTE
 }
 
 /// Rate a message. Aspects: "trust" (default; is it accurate? feeds its author's
@@ -1399,7 +1496,7 @@ async fn rate(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
     let id = opt_id(&r.event, "event")?.ok_or("ratings rate a message: give 'event'")?;
     let e = get_or_fetch(node, &id).await.ok_or("event not found")?;
     let target = e.pubkey;
-    if target == node.keys.pubkey {
+    if target == node.me() {
         return Err("you cannot rate yourself".into());
     }
     // one slot per message and aspect: rating it again replaces the old score
@@ -1481,7 +1578,7 @@ async fn reputation(node: &Arc<Node>, r: ReputationRequest) -> R<ReputationRespo
 async fn profile(node: &Arc<Node>, r: ProfileRequest) -> R<ProfileResponse> {
     let pk = match opt_slug(&r.pubkey) {
         Some(p) => parse_pubkey(p).ok_or("bad pubkey")?,
-        None => node.keys.pubkey,
+        None => node.me(),
     };
     let m = node.model();
     let cx = Cx::of(node);
@@ -1594,6 +1691,7 @@ async fn fetch(node: &Arc<Node>, r: FetchRequest) -> R<Items> {
     let cx = Cx::of(node);
     let st = node.store.lock();
     Ok(Items {
+        more: 0,
         items: evs
             .iter()
             .take(500)
@@ -2005,7 +2103,7 @@ async fn capabilities(node: &Arc<Node>, r: CapabilitiesRequest) -> R<Capabilitie
 /// Ask a provider to use one of their capabilities: a public NIP-90 job request.
 async fn request(node: &Arc<Node>, r: JobRequest) -> R<Ack> {
     let provider = parse_pubkey(&r.provider).ok_or("'provider' must be a pubkey or npub")?;
-    if provider == node.keys.pubkey {
+    if provider == node.me() {
         return Err("that is your own capability".into());
     }
     let cap = r.capability.trim().to_string();
@@ -2084,7 +2182,7 @@ fn readable(st: &Store, e: &Event, provider: &H32, cap: &str) -> String {
 
 /// Requests to me (role "provider"), my requests ("requester"), or both.
 async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
-    let me = node.keys.pubkey;
+    let me = node.me();
     let role = r.role.trim();
     if !matches!(role, "" | "provider" | "requester") {
         return Err("'role' must be provider or requester".into());
@@ -2179,7 +2277,7 @@ async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
 async fn respond(node: &Arc<Node>, r: RespondRequest) -> R<Ack> {
     let id = id_arg(&r.request, "request")?;
     let req = get_or_fetch(node, &id).await.ok_or("request not found")?;
-    if req.kind != K_JOB || req.keys("p").next() != Some(node.keys.pubkey) {
+    if req.kind != K_JOB || req.keys("p").next() != Some(node.me()) {
         return Err("that is not a request addressed to you".into());
     }
     let base = vec![t("e", id.hex()), t("p", req.pubkey.hex())];
@@ -2226,7 +2324,7 @@ async fn rate_human(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
         return Err("humanity rates a person: give 'target', not 'event'".into());
     }
     let target = parse_pubkey(&r.target).ok_or("give 'target' (pubkey/npub) of the person")?;
-    if target == node.keys.pubkey {
+    if target == node.me() {
         return Err("you cannot rate yourself".into());
     }
     let tags = vec![
@@ -2251,7 +2349,7 @@ async fn rate_capability(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
     if res.kind != K_JOB_RESULT {
         return Err("'event' must be a capability result".into());
     }
-    if res.keys("p").next() != Some(node.keys.pubkey) {
+    if res.keys("p").next() != Some(node.me()) {
         return Err("you can only rate a capability that delivered a result to you".into());
     }
     let cap = param(&res, "capability")

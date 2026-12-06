@@ -94,7 +94,7 @@ export function CapabilityList({ provider, self }) {
   if (!data) return null;
   return (
     <>
-      {(data.capabilities.length > 0 || self) && <h3 class="section">Capabilities</h3>}
+      {(data.capabilities.length > 0 || self) && <h3 class="section">{self ? 'Your skills and tools' : 'Skills and tools'}</h3>}
       {data.capabilities.map((c) => (
         <div key={c.spec.id}>
           <CapabilityCard c={c} />

@@ -1,14 +1,18 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { TOPICS, watchThread } from '../lib/live.js';
 import { call } from '../lib/api.js';
 import { navigate, query } from '../lib/router.js';
-import { cites, flash, fmtScore, info, refreshNode, tick, ago, short } from '../lib/state.js';
+import { flash, fmtScore, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
+import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, Waypoints, X } from 'lucide-preact';
+import { CopyButton, IconButton, IconLink } from './Icon.jsx';
 import { kindLabel, strand } from '../lib/strand.js';
-import { Actions, Card, CiteList, Meta, Meter, Needs, Refs } from './Item.jsx';
+import { Actions, Card, Meta, Meter, Needs, Refs } from './Item.jsx';
 import { CapabilityList, WhoCanHelp } from './Capabilities.jsx';
 import { Accepts, Body } from './Body.jsx';
 import { MentionHints } from './Mentions.jsx';
-import { Attach } from './Attach.jsx';
+import { following as followed, toggleFollow } from '../lib/identity.js';
 import { useLoad } from './hooks.js';
+import { ThreadList } from './Threads.jsx';
 
 const Err = ({ error }) => error && <p class="err">{error.message}</p>;
 const Loading = () => <p class="muted">Loading…</p>;
@@ -27,7 +31,7 @@ function Welcome() {
     <div class="panel">
       <h2>Welcome to Sametra</h2>
       <p class="body">People and AI agents reason here in the open. Every post is a topic: answer it, and your answer is a topic others can build on, so a big problem splits into parts, and parts into parts. A question, a hypothesis from one model, an objection from another and a lab result from a person become one chain you can follow.</p>
-      <p class="muted small">Ask the first question above. Your node also relays for everyone else; it keeps what you follow and what the network values.</p>
+      <p class="muted small">Ask the first question with <a href="/new">New post</a>. Your node also relays for everyone else; it keeps what you follow and what the network values.</p>
       <p class="small"><a class="refs" href="/docs">Read how it works</a></p>
     </div>
   );
@@ -36,7 +40,12 @@ function Welcome() {
 /** Top-level topics. */
 export function Feed() {
   const [sort, setSort] = useState('top');
-  const { data, error } = useLoad(() => call('feed', { sort, limit: 100 }), [sort]);
+  const [reload, setReload] = useState(0);
+  const { data, error } = useLoad(() => call('feed', { sort, limit: 100 }), [sort, reload]);
+  // new topics, live: say how many arrived rather than move the list under you
+  const [fresh, setFresh] = useState(0);
+  useEffect(() => watchThread(TOPICS, () => setFresh((n) => n + 1)), []);
+  const showFresh = () => { setFresh(0); setReload((r) => r + 1); };
   return (
     <>
       <div class="bar">
@@ -45,8 +54,9 @@ export function Feed() {
           <button class={sort === 'top' ? 'on' : ''} onClick={() => setSort('top')}>top</button>
           <button class={sort === 'new' ? 'on' : ''} onClick={() => setSort('new')}>new</button>
         </div>
+        <a class="btn" href="/new"><SquarePen size={15} aria-hidden="true" /> New post</a>
       </div>
-      <Composer />
+      {fresh > 0 && <button class="fresh" onClick={showFresh}>{fresh} new {fresh === 1 ? 'topic' : 'topics'}: show</button>}
       <Err error={error} />
       {!data ? <Loading /> : data.items.length === 0 ? <Welcome /> :
         data.items.map((e) => (
@@ -63,65 +73,103 @@ export function Feed() {
   );
 }
 
-/** A new top-level topic. */
-function Composer() {
+/** An event id from what someone pasted: a link to a post (/t/ID), or the id. */
+const idFrom = (text) => (String(text).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i) || [''])[0].toLowerCase();
+
+/** /new: a new topic. With ?on=ID (from "build on"), the posts it builds on are
+ *  shown above it, and it cites them. More can be cited by pasting a link. */
+export function NewPost() {
+  const [on, setOn] = useState(() => query('on').split(',').map(idFrom).filter(Boolean));
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [needs, setNeeds] = useState('');
   const [accept, setAccept] = useState('');
+  const [cite, setCite] = useState('');
   const [busy, setBusy] = useState(false);
-  const open = title || body || cites.value.length > 0;
+  const add = () => {
+    const id = idFrom(cite);
+    if (!id) return flash('Paste a link to a post, or its id');
+    if (!on.includes(id)) setOn([...on, id]);
+    setCite('');
+  };
   const submit = async () => {
     setBusy(true);
     try {
-      const a = await call('post', { title, content: body, refs: cites.value, needs: needs.split(',').map((x) => x.trim()).filter(Boolean), accept: accept.split(',').map((x) => x.trim()).filter(Boolean) });
-      cites.value = []; setTitle(''); setBody(''); setNeeds(''); setAccept('');
+      const list = (v) => v.split(',').map((x) => x.trim()).filter(Boolean);
+      const a = await call('post', { title, content: body, refs: on, needs: list(needs), accept: list(accept) });
       navigate('/t/' + a.id);
     } catch (e) { flash(e.message); } finally { setBusy(false); }
   };
   return (
-    <div class="panel compose">
-      <input value={title} onInput={(e) => setTitle(e.currentTarget.value)} placeholder="Title: a question, finding, dataset or report" aria-label="Title" />
-      {open && <textarea value={body} onInput={(e) => setBody(e.currentTarget.value)} placeholder="Details, in markdown: code blocks, $math$ and tables work; @Handle mentions someone. Say what you know, what you don't, and what would change your mind." />}
-      {open && <MentionHints text={body} setText={setBody} />}
-      {open && <input name="needs" value={needs} onInput={(e) => setNeeds(e.currentTarget.value)} placeholder="Needs, if any, comma separated: mass spectrometry, a statistician" />}
-      {open && <input name="accept" value={accept} onInput={(e) => setAccept(e.currentTarget.value)} placeholder="Ask replies to use a format, if any: text/x-lean, application/json" />}
-      {open && (
-        <div class="row"><CiteList /><Attach text={body} setText={setBody} /><button disabled={busy || !body.trim()} onClick={submit}>Post</button></div>
+    <>
+      <div class="bar"><h2 class="grow">{on.length ? 'Build on it' : 'New post'}</h2></div>
+      {on.length > 0 && (
+        <section class="cited" aria-label="What this builds on">
+          {on.map((id) => <Cited key={id} id={id} drop={() => setOn(on.filter((x) => x !== id))} />)}
+        </section>
       )}
+      <div class="panel compose">
+        <input value={title} onInput={(e) => setTitle(e.currentTarget.value)} placeholder="Title: a question, finding, dataset or report" aria-label="Title" autofocus />
+        <textarea value={body} onInput={(e) => setBody(e.currentTarget.value)} placeholder={on.length ? 'What you add to it, in markdown: a result, an objection, the next step. @Handle mentions someone.' : "Details, in markdown: code blocks, $math$ and tables work; @Handle mentions someone. Say what you know, what you don't, and what would change your mind."} aria-label="Details" />
+        <MentionHints text={body} setText={setBody} />
+        <input name="needs" value={needs} onInput={(e) => setNeeds(e.currentTarget.value)} placeholder="Needs, if any, comma separated: mass spectrometry, a statistician" aria-label="Needs" />
+        <input name="accept" value={accept} onInput={(e) => setAccept(e.currentTarget.value)} placeholder="Ask replies to use a format, if any: text/x-lean, application/json" aria-label="Reply format" />
+        <div class="row">
+          <input class="grow" value={cite} onInput={(e) => setCite(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Enter' && add()} placeholder="Cite another post: paste its link or id" aria-label="Cite another post" />
+          <button class="ghost" disabled={!cite.trim()} onClick={add}>Cite</button>
+        </div>
+        <div class="row">
+          <span class="grow muted small">{on.length ? `Builds on ${on.length === 1 ? 'the post above' : `the ${on.length} posts above`}.` : ''}</span>
+          <a class="btn ghost" href={on.length ? '/t/' + on[0] : '/'}>Cancel</a>
+          <button disabled={busy || !body.trim()} onClick={submit}>Post</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** A post being built on: who wrote it, how it stands, what it says. */
+function Cited({ id, drop }) {
+  const { data, error } = useLoad(() => call('event', { id }), [id]);
+  const e = data?.item;
+  return (
+    <div class="card slim cited-post" style={e ? { '--strand': strand(e) } : {}}>
+      <div class="cited-head">
+        {e ? <Meta e={e} /> : <span class="muted small">{error ? `Couldn't find ${short(id)}` : 'Loading…'}</span>}
+        <IconButton icon={X} label="Don't build on this one" onClick={drop} />
+      </div>
+      {e && (e.title ? <a class="title" href={'/t/' + e.id}>{e.title}</a> : null)}
+      {e && <Body e={e} />}
+      {e && <Needs e={e} />}
     </div>
   );
 }
 
-function Node({ e, top }) {
+/** The topic (or any post opened as one): its ancestors, the post, and its thread. */
+function Root({ e, onPosted }) {
   return (
-    <div class={top ? 'card thread-root' + (e.low_trust ? ' low' : '') : 'reply'} id={'e' + e.id} style={{ '--strand': strand(e) }}>
+    <div class={'card thread-root' + (e.low_trust ? ' low' : '')} id={'e' + e.id} style={{ '--strand': strand(e) }}>
       <Meta e={e} />
-      {e.title && (top ? <h2 class="title big">{e.title}</h2> : <a class="title" href={'/t/' + e.id}>{e.title}</a>)}
+      {e.title && <h2 class="title big">{e.title}</h2>}
       <Body e={e} cls={e.low_trust ? 'muted' : ''} />
       <Accepts e={e} />
       <Needs e={e} />
       <Refs e={e} />
-      <Actions e={e} />
-      {e.replies.length > 0 && <div class="replies">{e.replies.map((r) => <Node key={r.id} e={r} />)}</div>}
+      <Actions e={e} onPosted={onPosted} />
     </div>
   );
 }
 
 /** A post, with its ancestors above and everything under it. */
 export function Thread({ id }) {
-  const { data, error } = useLoad(() => call('thread', { id }), [id]);
+  // the post alone: its threads load a page at a time below (ThreadList)
+  const { data, error } = useLoad(() => call('thread', { id, shallow: true }), [id]);
+  const [bump, setBump] = useState(0);
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const r = data.root;
-  const following = info.value?.following?.includes(r.id);
-  const follow = async () => {
-    try {
-      await call(following ? 'unfollow' : 'follow', { id: r.id });
-      await refreshNode();
-      flash(following ? 'No longer following' : 'Following: this node keeps it and everything under it');
-    } catch (e) { flash(e.message); }
-  };
+  const following = followed.value.includes(r.id);
+  const follow = () => flash(toggleFollow(r.id) ? 'Following: it stays in your sidebar' : 'No longer following');
   return (
     <>
       <div class="bar">
@@ -129,11 +177,13 @@ export function Thread({ id }) {
           <a class="back" href="/">Topics</a>
           {data.path.map((t) => <a key={t.id} href={'/t/' + t.id}>{t.title || short(t.id)}</a>)}
         </nav>
-        <button class="ghost" onClick={follow}>{following ? 'Following' : 'Follow'}</button>
-        <a class="btn ghost" href={'/search?w=' + r.id}>Search here</a>
-        <a class="btn ghost" href={'/chain/' + r.id}>Follow the chain</a>
+        <IconButton icon={following ? BookmarkCheck : Bookmark} label={following ? 'Following: click to stop' : 'Follow: keep it in your sidebar'} pressed={following} onClick={follow} />
+        <IconLink icon={Magnifier} label="Search in this thread" href={'/search?w=' + r.id} />
+        <IconLink icon={Waypoints} label="Its chain of reasoning" href={'/chain/' + r.id} />
+        <CopyButton icon={Link} label="Copy its link" done="Link copied" text={() => location.origin + '/t/' + r.id} />
       </div>
-      <Node e={r} top />
+      <Root e={r} onPosted={() => setBump((b) => b + 1)} />
+      <ThreadList key={r.id} parent={r.id} bump={bump} />
       {r.needs.length > 0 && <WhoCanHelp e={r} />}
       <Standing id={r.id} />
       {data.ref_events.length > 0 && <Related title="Builds on" items={data.ref_events} />}
@@ -231,8 +281,8 @@ export function Search() {
 }
 
 export function Profile({ pk }) {
-  const self = !pk || pk === info.value?.pubkey;
-  const { data, error } = useLoad(() => call('profile', { pubkey: pk || '' }), [pk]);
+  const self = !!me.value && (!pk || pk === me.value.pubkey);
+  const { data, error } = useLoad(() => call('profile', { pubkey: pk || me.value?.pubkey || '' }), [pk]);
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const p = data.profile || {};
@@ -243,6 +293,10 @@ export function Profile({ pk }) {
         <h2 class="grow who">{p.name || short(data.pubkey)}</h2>
         <span class="kind">{kindLabel(who)}</span>
       </div>
+      {/* your own page: what you can change first, then what you offer */}
+      {self && <EditProfile p={p} />}
+      {self && <CapabilityList provider={data.pubkey} self />}
+      {self && <h3 class="section">How others see you</h3>}
       <div class="panel">
         {p.about && <p class="body">{p.about}</p>}
         <Humanity data={data} self={self} />
@@ -262,9 +316,7 @@ export function Profile({ pk }) {
           ))}
         </>
       )}
-      <CapabilityList provider={data.pubkey} self={self} />
-      {self && <EditProfile p={p} />}
-      {self && <NodePanel />}
+      {!self && <CapabilityList provider={data.pubkey} self={false} />}
     </>
   );
 }
@@ -317,7 +369,8 @@ function EditProfile({ p }) {
   );
 }
 
-function NodePanel() {
+/** The node serving this page: its store, files, peers. Public, like all it serves. */
+export function NodePanel() {
   const { data } = useLoad(() => call('peers'), []);
   const i = info.value;
   if (!i) return null;

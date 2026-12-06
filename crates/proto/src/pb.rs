@@ -238,6 +238,7 @@ mod golden {
                 encode(&IdRequest {
                     id: "i".into(),
                     thread: true,
+                    shallow: false,
                 }),
             ),
         ]

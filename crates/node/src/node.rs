@@ -21,6 +21,39 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
 
+/// Who a request acts for, when it isn't this node's own key: someone using the
+/// node from a browser that holds their key. Set around one tool call
+/// ([`Actor::scope`]); [`Node::me`] reads it.
+pub struct Actor {
+    pub pubkey: H32,
+    /// write tools return the bodies they would sign (in `drafted`) instead of
+    /// signing; without it, a write as someone else is refused
+    pub draft: bool,
+    pub drafted: Mutex<Vec<Vec<u8>>>,
+}
+
+tokio::task_local! {
+    static ACTOR: Arc<Actor>;
+}
+
+impl Actor {
+    pub fn new(pubkey: H32, draft: bool) -> Arc<Actor> {
+        Arc::new(Actor {
+            pubkey,
+            draft,
+            drafted: Mutex::new(vec![]),
+        })
+    }
+    /// Run `f` acting for this key.
+    pub async fn scope<F: std::future::Future>(self: &Arc<Self>, f: F) -> F::Output {
+        ACTOR.scope(self.clone(), f).await
+    }
+    /// The actor of the current call, if it isn't the node itself.
+    pub fn current() -> Option<Arc<Actor>> {
+        ACTOR.try_with(|a| a.clone()).ok()
+    }
+}
+
 /// The event database's default size limit on disk: 2 GiB.
 pub const DEFAULT_DISK_CACHE: u64 = 2 << 30;
 /// Its default limit when it is kept in memory instead: 512 MiB.
@@ -51,54 +84,35 @@ pub struct Config {
     pub keep: Keep,
     /// Forget unprotected events older than this (seconds); None: only when full.
     pub max_age: Option<u64>,
+    /// The secret that lets a client use this node's own key and manage it
+    /// (`Authorization: Bearer`). None: read from DATA/api-token, made on first
+    /// start (readable only by the node's user), for local tools to read.
     pub api_token: Option<String>,
     /// Serve HTTPS/WSS on the same port as plain HTTP/WS (PEM chain and key).
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
-    /// Networks treated like localhost for write tools (e.g. the Docker bridge
-    /// gateway the host's requests come from). Host and Origin checks still apply.
-    pub trusted: Vec<(std::net::IpAddr, u8)>,
 }
 
-impl Config {
-    /// Is a request from `ip` as good as one from this machine?
-    pub fn trusts(&self, ip: std::net::IpAddr) -> bool {
-        ip.is_loopback()
-            || self
-                .trusted
-                .iter()
-                .any(|(net, bits)| in_net(ip, *net, *bits))
+/// DATA/api-token: the secret local tools use for this node's own key, made on
+/// first start (readable only by the node's user) and kept. Delete it to change it.
+fn api_token(data: &std::path::Path) -> std::io::Result<String> {
+    let path = data.join("api-token");
+    if let Ok(t) = std::fs::read_to_string(&path)
+        && t.trim().len() >= 32
+    {
+        return Ok(t.trim().to_string());
     }
-}
-
-fn in_net(ip: std::net::IpAddr, net: std::net::IpAddr, bits: u8) -> bool {
-    use std::net::IpAddr::*;
-    match (ip, net) {
-        (V4(a), V4(n)) => {
-            bits == 0 || u32::from(a) >> (32 - bits as u32) == u32::from(n) >> (32 - bits as u32)
-        }
-        (V6(a), V6(n)) => {
-            bits == 0
-                || u128::from(a) >> (128 - bits as u32) == u128::from(n) >> (128 - bits as u32)
-        }
-        _ => false,
-    }
-}
-
-/// `10.42.0.1/32`, `fd00::/8` or a bare address.
-pub fn parse_cidr(s: &str) -> Result<(std::net::IpAddr, u8), String> {
-    let (a, b) = s.trim().split_once('/').unwrap_or((s.trim(), ""));
-    let ip: std::net::IpAddr = a.parse().map_err(|_| format!("not an address: '{s}'"))?;
-    let max = if ip.is_ipv4() { 32 } else { 128 };
-    let bits = if b.is_empty() {
-        max
-    } else {
-        b.parse()
-            .ok()
-            .filter(|n| *n <= max)
-            .ok_or_else(|| format!("bad prefix length in '{s}'"))?
-    };
-    Ok((ip, bits))
+    std::fs::create_dir_all(data)?;
+    let mut b = [0u8; 32];
+    getrandom::getrandom(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let tok = hex::encode(b);
+    // created private, so it is never readable by others even for a moment
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::io::Write::write_all(&mut o.open(&path)?, tok.as_bytes())?;
+    Ok(tok)
 }
 
 impl Default for Config {
@@ -121,7 +135,6 @@ impl Default for Config {
             api_token: None,
             tls_cert: None,
             tls_key: None,
-            trusted: vec![],
         }
     }
 }
@@ -222,7 +235,7 @@ pub struct Node {
     /// humanity table (network-wide "human" ratings), rebuilt on demand
     human_cache: Mutex<Option<Arc<RepTable>>>,
     tx: broadcast::Sender<(Ev, u64)>,
-    next_conn: AtomicU64,
+    pub(crate) next_conn: AtomicU64,
     /// Present when the node serves TLS (`tls_cert` + `tls_key`).
     #[cfg(feature = "tls")]
     pub tls: Option<sametra_transport::tls::TlsAcceptor>,
@@ -256,7 +269,10 @@ pub(crate) const GLOBAL_KINDS: [u32; 7] = [
 pub const FAR: f64 = 0.1;
 
 impl Node {
-    pub fn new(cfg: Config, keys: Keys) -> std::io::Result<Arc<Node>> {
+    pub fn new(mut cfg: Config, keys: Keys) -> std::io::Result<Arc<Node>> {
+        if cfg.api_token.is_none() {
+            cfg.api_token = Some(api_token(&cfg.data)?);
+        }
         #[cfg(feature = "tls")]
         let tls = match (&cfg.tls_cert, &cfg.tls_key) {
             (Some(c), Some(k)) => {
@@ -497,6 +513,12 @@ impl Node {
         }
     }
 
+    /// Who this call acts for: the browser user's key under an [`Actor`], else
+    /// this node's own.
+    pub fn me(&self) -> H32 {
+        Actor::current().map_or(self.keys.pubkey, |a| a.pubkey)
+    }
+
     /// Sign and publish a text event (markdown).
     pub fn publish(
         &self,
@@ -515,12 +537,14 @@ impl Node {
         content: Vec<u8>,
         content_type: &str,
     ) -> Result<Ev, String> {
+        let actor = Actor::current();
+        let me = actor.as_ref().map_or(self.keys.pubkey, |a| a.pubkey);
         let mut t = now();
         // A replacement must be strictly newer than what it replaces: same-second
         // ties are broken by lowest id, which would drop quick edits at random.
         let probe = Event {
             id: Id::default(),
-            pubkey: self.keys.pubkey,
+            pubkey: me,
             created_at: t,
             kind,
             tags: parse_tags(tags),
@@ -536,9 +560,18 @@ impl Node {
             } else {
                 probe.d_tag()
             };
-            if let Some(old) = self.store.lock().replaceable(&self.keys.pubkey, kind, d) {
+            if let Some(old) = self.store.lock().replaceable(&me, kind, d) {
                 t = t.max(old.created_at + 1);
             }
+        }
+        if let Some(a) = actor {
+            // someone else's key: hand back what to sign, never sign or keep it here
+            if !a.draft {
+                return Err("this node signs only with its own key: sign in your browser".into());
+            }
+            let e = Event::draft(me, kind, probe.tags, probe.content, content_type, t);
+            a.drafted.lock().push(e.body());
+            return Ok(Arc::new(e));
         }
         let e = self
             .keys
