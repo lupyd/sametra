@@ -315,3 +315,16 @@ button.failed { border-color: var(--neg); color: var(--neg); background: var(--n
 button.fresh { display: block; margin: 0 auto 12px; padding: 5px 14px; border-radius: 999px; font-size: 13px; }
 /* a watched thread's tail drifted off screen: the way back to it */
 button.drift { position: sticky; bottom: 14px; display: block; margin: 8px auto 0; border-radius: 999px; padding: 6px 16px; font-size: 13px; box-shadow: 0 4px 14px rgb(0 0 0 / .18); z-index: 4; }
+
+/* a message's actions show when you point at it (or tab into it), and nothing
+   moves: the row keeps its place and only fades in. Pointing at a reply shows
+   that reply's actions, not its parents'. The topic's own stay visible. */
+.reply > .acts, .card:not(.thread-root) > .acts { opacity: 0; transition: opacity .12s ease; }
+.reply:hover:not(:has(.reply:hover)) > .acts,
+.card:hover > .acts,
+.reply:focus-within:not(:has(.reply:focus-within)) > .acts,
+.card:focus-within > .acts,
+.acts:has([aria-pressed="true"]) { opacity: 1; }
+/* touch screens (a coarse pointer, no hover): always shown */
+@media (pointer: coarse) { .reply > .acts, .card > .acts { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .reply > .acts, .card > .acts { transition: none; } }
