@@ -64,14 +64,26 @@ start() {
     else
       args="$args --no-default-peers"
     fi
-    # shellcheck disable=SC2086 # args is a word list on purpose
-    SAMETRA_PEERS=none "$BIN" $args >"$DIR/$name.log" 2>&1 &
-    echo $! >"$DIR/$name.pid"
-    # wait for its API before the next one dials it
-    i=0
-    until "$BIN" call info '{}' --api "http://127.0.0.1:$port" >/dev/null 2>&1; do
-      i=$((i + 1)); [ $i -lt 50 ] || { echo "$name did not start; see $DIR/$name.log" >&2; exit 1; }
-      sleep 0.2
+    # The demo ports lie in Linux's ephemeral range, so another node's outgoing
+    # connection can hold this port for a moment: if the bind fails, try again.
+    tries=0
+    while :; do
+      # shellcheck disable=SC2086 # args is a word list on purpose
+      SAMETRA_PEERS=none "$BIN" $args >"$DIR/$name.log" 2>&1 &
+      echo $! >"$DIR/$name.pid"
+      # wait for its API before the next one dials it
+      i=0
+      until "$BIN" call info '{}' --api "http://127.0.0.1:$port" >/dev/null 2>&1; do
+        kill -0 "$(cat "$DIR/$name.pid")" 2>/dev/null || break
+        i=$((i + 1)); [ $i -lt 50 ] || break
+        sleep 0.2
+      done
+      "$BIN" call info '{}' --api "http://127.0.0.1:$port" >/dev/null 2>&1 && break
+      tries=$((tries + 1))
+      if [ $tries -lt 5 ] && grep -q 'Address already in use' "$DIR/$name.log"; then
+        sleep 1; continue
+      fi
+      echo "$name did not start; see $DIR/$name.log" >&2; exit 1
     done
     echo "started $name on http://127.0.0.1:$port ($role)"
   done
