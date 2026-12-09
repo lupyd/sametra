@@ -11,10 +11,10 @@ A version with a suffix (`0.2.0-rc.1`) is a pre-release. It gets a GitHub pre-re
 
 | where | what | needs |
 |---|---|---|
-| GitHub release | `sametra-<target>.tar.gz` (+ `.sha256`, `SHA256SUMS`) for Linux glibc and static musl (x86_64, aarch64) and macOS (x86_64, aarch64) | nothing |
+| GitHub release | `sametra-<target>.tar.gz` (+ `.sha256`, `SHA256SUMS`) for Linux glibc and static musl (x86_64, aarch64) and macOS (x86_64, aarch64); `sametra-<target>.zip` for Windows (x86_64, aarch64), with the C runtime linked in | nothing |
 | `ghcr.io/lupyd/sametra` | `<version>`, `<major>.<minor>`, `latest`; amd64 and arm64, from the static builds | nothing (uses `GITHUB_TOKEN`) |
 | crates.io | `sametra-proto`, `sametra-transport`, `sametra-mcp`, `sametra` | `CARGO_REGISTRY_TOKEN`, or trusted publishing |
-| npm | `@lupyd/sametra-{linux,darwin}-{x64,arm64}`, then `@lupyd/sametra` | `NPM_TOKEN`, or trusted publishing |
+| npm | `@lupyd/sametra-{linux,darwin,win32}-{x64,arm64}`, then `@lupyd/sametra` | `NPM_TOKEN`, or trusted publishing |
 
 `install.sh` and `cargo binstall sametra` download the GitHub release builds. A registry with no credentials is skipped with a notice, and the rest of the release still goes out.
 
@@ -23,7 +23,7 @@ A version with a suffix (`0.2.0-rc.1`) is a pre-release. It gets a GitHub pre-re
 Secrets are repository secrets (Settings → Secrets and variables → Actions → New repository secret), under exactly these names. The workflow passes each one to the step that needs it; a secret never reaches a job unless the workflow names it.
 
 1. **crates.io**: publish the first version with a token. Create one at crates.io/settings/tokens with the `publish-new` and `publish-update` scopes, and store it as the repository secret `CARGO_REGISTRY_TOKEN`. After that, you can switch to trusted publishing (each crate's settings → Trusted Publishing: repository `lupyd/sametra`, workflow `release.yml`) and delete the secret.
-2. **npm**: the packages go under the `@lupyd` scope, so the token's account needs publish rights in the `lupyd` organization. Publish the first version with an automation token stored as `NPM_TOKEN`. Then you can add a trusted publisher for each of the five packages (repository `lupyd/sametra`, workflow `release.yml`) and delete the token.
+2. **npm**: the packages go under the `@lupyd` scope, so the token's account needs publish rights in the `lupyd` organization. Publish the first version with an automation token stored as `NPM_TOKEN`. Then you can add a trusted publisher for each of the seven packages (repository `lupyd/sametra`, workflow `release.yml`) and delete the token.
 3. **GHCR**: after the first push, make the `sametra` package public (organization → Packages → sametra → settings), so `docker pull` works without logging in.
 
 ## Checking before a tag

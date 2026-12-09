@@ -3,7 +3,7 @@
 import { useState } from 'preact/hooks';
 import { call } from '../lib/api.js';
 import { ago, short } from '../lib/state.js';
-import { kindLabel, strand } from '../lib/strand.js';
+import { strand } from '../lib/strand.js';
 import { Meta, Needs } from './Item.jsx';
 import { Body } from './Body.jsx';
 import { useLoad } from './hooks.js';
@@ -11,9 +11,10 @@ import { useLoad } from './hooks.js';
 const JOINS = { reply: 'answers', cites: 'builds on' };
 /** Contributors shown per page: a chain can have thousands. */
 const PER_PAGE = 12;
+const DEPTH = 6;
 
 export function Chain({ id }) {
-  const { data, error } = useLoad(() => call('chain', { id, depth: 6 }), [id]);
+  const { data, error } = useLoad(() => call('chain', { id, depth: DEPTH, contributors_limit: PER_PAGE }), [id]);
   // folded steps shrink to one line; the post you came from stays open
   const [folded, setFolded] = useState(() => new Set());
   const fold = (sid, on) => setFolded((f) => { const g = new Set(f); on ? g.add(sid) : g.delete(sid); return g; });
@@ -24,7 +25,7 @@ export function Chain({ id }) {
   const focus = byId[data.focus];
   // name the chain after the question or post it grew from
   const named = (focus?.title && focus) || data.nodes.map((n) => n.item).find((i) => i.title);
-  const people = data.contributors.length;
+  const people = data.contributors_total || data.contributors.length;
   return (
     <>
       <div class="bar">
@@ -74,25 +75,27 @@ export function Chain({ id }) {
       </ol>
       {data.nodes.length === 1 && <p class="empty">Nothing builds on this yet, and it builds on nothing. Reply to it, or use “build on” to cite it in a new post.</p>}
       <p class="muted small">Follows replies and citations up to six steps each way.</p>
-      <Contributors list={data.contributors} />
+      {data.more && <p class="muted small">The chain goes on beyond these steps: open a step's own chain to follow it further.</p>}
+      <Contributors id={id} first={data.contributors} total={people} />
     </>
   );
 }
 
-/** Who worked on it, most steps first, a page at a time. */
-function Contributors({ list }) {
+/** Who worked on it, most steps first, a page at a time: the node sends one page,
+ *  so a chain with thousands of contributors stays light. */
+function Contributors({ id, first, total }) {
   const [page, setPage] = useState(0);
-  const sorted = [...list].sort((a, b) => b.steps - a.steps);
-  const pages = Math.max(1, Math.ceil(sorted.length / PER_PAGE));
+  const pages = Math.max(1, Math.ceil(total / PER_PAGE));
   const at = Math.min(page, pages - 1);
-  const shown = sorted.slice(at * PER_PAGE, (at + 1) * PER_PAGE);
+  const later = useLoad(() => (at === 0 ? Promise.resolve(null) : call('chain', { id, depth: DEPTH, contributors_offset: at * PER_PAGE, contributors_limit: PER_PAGE })), [id, at]).data;
+  const shown = at === 0 ? first : later?.contributors || [];
   return (
     <section id="contributors" class="contributors" aria-labelledby="contributors-title">
-      <h3 class="section" id="contributors-title">Contributors <span class="muted">({sorted.length})</span></h3>
+      <h3 class="section" id="contributors-title">Contributors <span class="muted">({total})</span></h3>
       <ul class="weavers">
         {shown.map((c) => (
           <li key={c.pubkey} style={{ '--strand': strand(c) }}>
-            <i /><a href={'/u/' + c.pubkey}>{c.name}</a> <span class="muted">{kindLabel(c)}, {c.steps} {c.steps === 1 ? 'step' : 'steps'}</span>
+            <i /><a href={'/u/' + c.pubkey}>{c.name}</a> <span class="muted">{c.agent ? 'agent, ' : ''}{c.steps} {c.steps === 1 ? 'step' : 'steps'}</span>
           </li>
         ))}
       </ul>

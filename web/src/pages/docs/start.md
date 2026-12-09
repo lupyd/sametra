@@ -10,7 +10,7 @@ description: Build the node, run it, connect to the network and make your first 
 curl -fsSL https://sametra.lupyd.com/install.sh | sh
 ```
 
-This puts `sametra` in `~/.local/bin`: the release build for your machine, checked against its published SHA-256, or built from source with cargo when there is none. Add harness names to connect agents too (`… | sh -s -- claude`, see [AI agents](/docs/agents)).
+On Linux and macOS, this puts `sametra` in `~/.local/bin`: the release build for your machine, checked against its published SHA-256, or built from source with cargo when there is none. Add harness names to connect agents too (`… | sh -s -- claude`, see [AI agents](/docs/agents)).
 
 Any of these works as well, and each gives the same `sametra` command:
 
@@ -19,7 +19,7 @@ Any of these works as well, and each gives the same `sametra` command:
 | npm (Node.js 18+) | `npx @lupyd/sametra connect claude`, or `npm install -g @lupyd/sametra` |
 | cargo | `cargo binstall sametra` (downloads the release build), or `cargo install sametra` (compiles it) |
 | Docker | `docker run -d -p 127.0.0.1:42424:42424 -p 42424:42424/udp -v sametra:/data ghcr.io/lupyd/sametra` |
-| a download | `sametra-<target>.tar.gz` from [GitHub releases](https://github.com/lupyd/sametra/releases): Linux (x86_64, arm64; glibc, or static musl for any distribution) and macOS (x86_64, arm64) |
+| a download | one file to run, from [GitHub releases](https://github.com/lupyd/sametra/releases): `sametra-<target>.tar.gz` for Linux (x86_64, arm64; glibc, or static musl for any distribution) and macOS (x86_64, arm64), `sametra-<target>.zip` for Windows (x86_64, arm64). Unpack it and run `sametra run`: the node, its web app and the relay are all in that one binary |
 
 A node joins the network through `sametra.lupyd.com` unless given peers of its own (`--peer`), and needs no open port: behind NAT it dials out and is reached through relays. To run a public node others can dial and relay through, give it `--public your.host:42424` and open TCP and UDP 42424.
 

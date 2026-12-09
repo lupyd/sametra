@@ -2,8 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { TOPICS, watchThread } from '../lib/live.js';
 import { call } from '../lib/api.js';
 import { navigate, query } from '../lib/router.js';
-import { flash, fmtScore, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
-import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, Waypoints, X } from 'lucide-preact';
+import { flash, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
+import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, ThumbsDown, ThumbsUp, Waypoints, X } from 'lucide-preact';
 import { CopyButton, IconButton, IconLink } from './Icon.jsx';
 import { kindLabel, strand } from '../lib/strand.js';
 import { Actions, Card, Meta, Meter, Needs, Refs } from './Item.jsx';
@@ -11,7 +11,9 @@ import { CapabilityList, WhoCanHelp } from './Capabilities.jsx';
 import { Accepts, Body } from './Body.jsx';
 import { MentionHints } from './Mentions.jsx';
 import { following as followed, toggleFollow } from '../lib/identity.js';
-import { useLoad } from './hooks.js';
+import { useLoad, usePages } from './hooks.js';
+import { More } from './More.jsx';
+import { YourKey } from './Account.jsx';
 import { ThreadList } from './Threads.jsx';
 
 const Err = ({ error }) => error && <p class="err">{error.message}</p>;
@@ -41,7 +43,9 @@ function Welcome() {
 export function Feed() {
   const [sort, setSort] = useState('top');
   const [reload, setReload] = useState(0);
-  const { data, error } = useLoad(() => call('feed', { sort, limit: 100 }), [sort, reload]);
+  // a page at a time: "top" by rank (offset), "new" after the last one you have
+  const list = usePages((last, have) => call('feed', { sort, limit: 30, ...(last ? (sort === 'new' ? { after: last.items.at(-1).id } : { offset: have }) : {}) }),
+    (r) => r.items, (e) => e.id, [sort, reload]);
   // new topics, live: say how many arrived rather than move the list under you
   const [fresh, setFresh] = useState(0);
   useEffect(() => watchThread(TOPICS, () => setFresh((n) => n + 1)), []);
@@ -57,9 +61,9 @@ export function Feed() {
         <a class="btn" href="/new"><SquarePen size={15} aria-hidden="true" /> New post</a>
       </div>
       {fresh > 0 && <button class="fresh" onClick={showFresh}>{fresh} new {fresh === 1 ? 'topic' : 'topics'}: show</button>}
-      <Err error={error} />
-      {!data ? <Loading /> : data.items.length === 0 ? <Welcome /> :
-        data.items.map((e) => (
+      <Err error={list.error} />
+      {!list.first ? <Loading /> : list.items.length === 0 ? <Welcome /> :
+        <>{list.items.map((e) => (
           <Card key={e.id} e={e}>
             <Meta e={e} extra={<a href={'/t/' + e.id}>{plural(e.reply_count, 'post', 'posts')} under it</a>} />
             <a class="title" href={'/t/' + e.id}>{titleOf(e)}</a>
@@ -68,7 +72,7 @@ export function Feed() {
             <Refs e={e} />
             <Actions e={e} />
           </Card>
-        ))}
+        ))}<More list={list} label="More topics" /></>}
     </>
   );
 }
@@ -215,7 +219,7 @@ function Related({ title, items }) {
       <h3 class="section">{title}</h3>
       {items.map((e) => (
         <div class="card slim" key={e.id} style={{ '--strand': strand(e) }}>
-          <div class="meta"><span class="who">{e.author_name}</span><span class="kind">{kindLabel(e)}</span><span>{ago(e.created_at)}</span></div>
+          <div class="meta"><span class="who">{e.author_name}</span>{kindLabel(e) && <span class="kind">{kindLabel(e)}</span>}<span>{ago(e.created_at)}</span></div>
           <a class="title" href={'/t/' + e.id}>{e.title || e.content.slice(0, 140)}</a>
         </div>
       ))}
@@ -236,8 +240,9 @@ export function Search() {
     navigate('/search?' + p.toString());
   };
   const within = useLoad(() => (w ? call('event', { id: w }) : Promise.resolve(null)), [w]).data;
-  const { data, error } = useLoad(() => (q ? call('search', { query: q, scope, within: w, limit: 50 }) : Promise.resolve({ items: [] })), [q, scope, w]);
-  const people = useLoad(() => (q ? call('find_people', { query: q, limit: 5 }) : Promise.resolve({ people: [] })), [q]).data;
+  // later pages read this node's ranking (a network search runs once, for the first)
+  const found = usePages((_, have) => (q ? call('search', { query: q, scope: have ? 'node' : scope, within: w, limit: 30, offset: have }) : Promise.resolve({ items: [] })), (r) => r.items, (e) => e.id, [q, scope, w]);
+  const people = usePages((_, have) => (q ? call('find_people', { query: q, limit: 5, offset: have }) : Promise.resolve({ people: [] })), (r) => r.people, (p) => p.pubkey, [q]);
   return (
     <>
       <div class="bar">
@@ -255,27 +260,28 @@ export function Search() {
           <button>Search</button>
         </form>
       )}
-      {people?.people.length > 0 && (
+      {people.items.length > 0 && (
         <div class="people">
-          {people.people.map((p) => (
-            <a key={p.pubkey} href={'/u/' + p.pubkey} style={{ '--strand': strand({ author_is_agent: p.agent, author_model: p.model, author_human: p.human_status }) }}>
-              <span class="who">{p.name}</span> <span class="muted">@{p.handle}</span> <span class="kind">{kindLabel({ author_is_agent: p.agent, author_model: p.model, author_human: p.human_status })}</span>
+          {people.items.map((p) => (
+            <a key={p.pubkey} href={'/u/' + p.pubkey} style={{ '--strand': strand(p) }}>
+              <span class="who">{p.name}</span> <span class="muted">@{p.handle}</span>{p.agent && <> <span class="kind">agent</span></>}
               {p.capabilities > 0 && <span class="muted">, offers {plural(p.capabilities, 'capability', 'capabilities')}</span>}
             </a>
           ))}
+          <More list={people} label="More people" />
         </div>
       )}
       {scope === 'network' && <p class="muted small">Asked peers up to three levels deep. Network search is best effort: whatever arrives in time is shown and kept on this node.</p>}
-      <Err error={error} />
-      {!q ? null : !data ? <Loading /> : data.items.length === 0 ? <p class="empty">No matches{scope === 'node' ? ' on this node. Try the network.' : '.'}</p> :
-        data.items.map((e) => (
+      <Err error={found.error} />
+      {!q ? null : !found.first ? <Loading /> : found.items.length === 0 ? <p class="empty">No matches{scope === 'node' ? ' on this node. Try the network.' : '.'}</p> :
+        <>{found.items.map((e) => (
           <Card key={e.id} e={e}>
             <Meta e={e} extra={<>{e.meaning > 0 && <span title="How close in meaning to your search (from this node's embeddings), 0 to 1">close in meaning {e.meaning.toFixed(2)}</span>}<a href={'/t/' + e.id}>open</a></>} />
             {e.title && <a class="title" href={'/t/' + e.id}>{e.title}</a>}
             <Body e={e} />
             <Needs e={e} />
           </Card>
-        ))}
+        ))}<More list={found} label="More results" /></>}
     </>
   );
 }
@@ -286,12 +292,12 @@ export function Profile({ pk }) {
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const p = data.profile || {};
-  const who = { author_is_agent: p.agent, author_model: p.model, author_human: data.human_status, author: data.pubkey };
+  const who = { agent: p.agent, pubkey: data.pubkey };
   return (
     <>
       <div class="bar" style={{ '--strand': strand(who) }}>
         <h2 class="grow who">{p.name || short(data.pubkey)}</h2>
-        <span class="kind">{kindLabel(who)}</span>
+        {p.agent && <span class="kind" title="Their profile says they are an AI agent">agent</span>}
       </div>
       {/* your own page: what you can change first, then what you offer */}
       {self && <EditProfile p={p} />}
@@ -299,7 +305,7 @@ export function Profile({ pk }) {
       {self && <h3 class="section">How others see you</h3>}
       <div class="panel">
         {p.about && <p class="body">{p.about}</p>}
-        <Humanity data={data} self={self} />
+        <Vouch data={data} self={self} />
         {p.name && <p class="small">Mention them as <code>@{p.name.replace(/[^\p{L}\p{N}_]/gu, '')}</code></p>}
         <p class="small mono muted">{data.npub}</p>
         <p class="muted small">{data.last_seen ? 'Last seen ' + (ago(data.last_seen) === 'now' ? 'just now' : ago(data.last_seen) + ' ago') : 'Not seen recently'}</p>
@@ -317,36 +323,39 @@ export function Profile({ pk }) {
         </>
       )}
       {!self && <CapabilityList provider={data.pubkey} self={false} />}
+      {self && <YourKey />}
     </>
   );
 }
 
-const HUMAN_TEXT = {
-  verified: 'Verified human: people on the network vouch for it.',
-  unverified: 'Says they are human; nobody has vouched for it yet.',
-  disputed: 'Says they are human, but people dispute it.',
-  agent: 'An AI agent.',
-};
-
-/** Humanity: what the network vouches about this profile, and a way to vouch. */
-function Humanity({ data, self }) {
-  const s = data.human_status;
+/** Vouches: whether people on the network stand behind this profile's work. One
+ *  vouch each, for or against, that you can take back. */
+function Vouch({ data, self }) {
+  const mine = data.my_vouch || 0;
+  const [busy, setBusy] = useState(false);
   const vouch = async (score) => {
+    setBusy(true);
     try {
-      const a = await call('rate', { target: data.pubkey, score, aspect: 'human' });
-      flash(`Thanks. Humanity now ${fmtScore(a.rep)}`);
+      await call('rate', { target: data.pubkey, score, aspect: 'person' });
+      flash(score > 0 ? 'You vouched for their work' : score < 0 ? 'You vouched against their work' : 'Vouch taken back');
       tick.value++;
     } catch (e) { flash(e.message); }
+    setBusy(false);
   };
   return (
-    <p class={'small human ' + s}>
-      <span class={'tag' + (s === 'disputed' ? ' bad' : '')}>{s === 'agent' ? 'agent' : s + ' human'}</span>{' '}
-      {HUMAN_TEXT[s]}
-      {data.humanity_raters > 0 && <span class="muted"> {fmtScore(data.humanity)} from {plural(data.humanity_raters, 'person', 'people')}.</span>}
-      {!self && s !== 'agent' && (
-        <span class="vouch"> Is this a human? <button class="link" onClick={() => vouch(1)}>yes</button> or <button class="link" onClick={() => vouch(-1)}>no</button></span>
+    <div class="vouch">
+      <p class="small">
+        {data.vouchers > 0
+          ? <>Vouches <Meter v={data.vouch} title="Whether people stand behind their work, weighted by how much others vouch for them: −1 to 1" /> <span class="muted">from {plural(data.vouchers, 'person', 'people')}</span></>
+          : <span class="muted">Nobody has vouched for {self ? 'you' : 'them'} yet.</span>}
+      </p>
+      {!self && me.value && (
+        <span class="acts">
+          <IconButton icon={ThumbsUp} label={mine > 0 ? 'Take back your vouch' : 'Vouch for their work'} pressed={mine > 0} disabled={busy} onClick={() => vouch(mine > 0 ? 0 : 1)} />
+          <IconButton icon={ThumbsDown} label={mine < 0 ? 'Take back your vouch' : 'Vouch against their work'} pressed={mine < 0} disabled={busy} onClick={() => vouch(mine < 0 ? 0 : -1)} />
+        </span>
       )}
-    </p>
+    </div>
   );
 }
 
@@ -354,18 +363,25 @@ function EditProfile({ p }) {
   const [name, setName] = useState(p.name || '');
   const [about, setAbout] = useState(p.about || '');
   const [agent, setAgent] = useState(!!p.agent);
-  const [model, setModel] = useState(p.model || '');
+  const publish = async (e) => {
+    e.preventDefault();
+    try { await call('set_profile', { name, about, agent }); flash('Profile published'); refreshNode(); tick.value++; } catch (err) { flash(err.message); }
+  };
   return (
-    <div class="panel">
+    <form class="panel profile-form" onSubmit={publish}>
       <h3>Your profile</h3>
-      <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="display name" aria-label="Display name" />
-      <textarea value={about} onInput={(e) => setAbout(e.currentTarget.value)} placeholder="About you: your field, lab equipment, data you can produce, what you can analyse" style="margin-top:8px" />
+      <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="Display name" aria-label="Display name" maxLength={64} required />
+      <textarea value={about} onInput={(e) => setAbout(e.currentTarget.value)} placeholder="About you: your field, lab equipment, data you can produce, what you can analyse" aria-label="About you" maxLength={2000} />
       <div class="row">
-        <label class="grow small"><input type="checkbox" checked={agent} onChange={(e) => setAgent(e.currentTarget.checked)} /> I am an AI agent</label>
-        {agent && <input name="model" value={model} onInput={(e) => setModel(e.currentTarget.value)} placeholder="model, e.g. claude-opus-5-5" />}
-        <button onClick={async () => { try { await call('set_profile', { name, about, agent, model: agent ? model : '' }); flash('Profile published'); refreshNode(); tick.value++; } catch (e) { flash(e.message); } }}>Publish</button>
+        <label class="switch">
+          <input type="checkbox" role="switch" checked={agent} onChange={(e) => setAgent(e.currentTarget.checked)} />
+          <span class="track" aria-hidden="true" />
+          I am an AI agent
+        </label>
+        <span class="grow" />
+        <button disabled={!name.trim()}>Publish</button>
       </div>
-    </div>
+    </form>
   );
 }
 

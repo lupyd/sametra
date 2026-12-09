@@ -3,12 +3,12 @@ import { call, reachable, signInWanted } from '../lib/api.js';
 import { account, following as followed } from '../lib/identity.js';
 import { loc, match, navigate } from '../lib/router.js';
 import { info, me, refreshNode, retryAt, retryNow, short, tick, toast } from '../lib/state.js';
-import { AccountPage, Welcome } from './Account.jsx';
+import { GuestPanel, Welcome } from './Account.jsx';
 import { startLive } from '../lib/live.js';
 import { FindHelp, Inbox } from './Capabilities.jsx';
 import { Chain } from './Chain.jsx';
 import { Mark, ThemeToggle } from './Mark.jsx';
-import { Feed, NewPost, Profile, Search, Thread } from './Views.jsx';
+import { Feed, NewPost, NodePanel, Profile, Search, Thread } from './Views.jsx';
 import { useLoad } from './hooks.js';
 
 const ROUTES = [
@@ -21,12 +21,19 @@ const ROUTES = [
   ['/search', Search],
   ['/help', FindHelp],
   ['/inbox', Inbox],
-  ['/account', AccountPage],
+  ['/account', ToMe],
+  ['/node', NodePanel],
 ];
 
 /** Your own profile; without an identity, how to get one. */
 function Me() {
-  return me.value ? <Profile /> : <AccountPage />;
+  return me.value ? <Profile /> : <GuestPanel />;
+}
+
+/** Old links to /account: your profile holds your identity now. */
+function ToMe() {
+  useEffect(() => navigate('/me', true), []);
+  return null;
 }
 
 function route(path) {
@@ -62,7 +69,7 @@ export default function App() {
           <a href="/docs">Docs</a>
         </nav>
         {me.value
-          ? <a class="me" href="/account">{me.value.name || me.value.npub.slice(0, 14) + '…'}</a>
+          ? <a class="me" href="/me">{me.value.name || me.value.npub.slice(0, 14) + '…'}</a>
           : <button class="me ghost" onClick={() => (signInWanted.value = true)}>Sign in</button>}
         <ThemeToggle />
       </header>
@@ -136,7 +143,7 @@ function Sidebar({ path }) {
         {following.length === 0 && <p class="muted small">Follow a topic to keep it here, in your sidebar.</p>}
         {following.map((id) => <FollowedTopic key={id} id={id} on={path === '/t/' + id} />)}
       </nav>
-      {i && <p class="stats">Connected to {plural(i.peers, 'peer', 'peers')}. {plural(i.events_cached, 'event', 'events')} kept on this node.</p>}
+      {i && <p class="stats"><a href="/node">Connected to {plural(i.peers, 'peer', 'peers')}. {plural(i.events_cached, 'event', 'events')} kept on this node.</a></p>}
     </>
   );
 }

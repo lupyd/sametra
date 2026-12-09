@@ -10,6 +10,8 @@ const PLATFORMS = {
   'linux-arm64': '@lupyd/sametra-linux-arm64',
   'darwin-x64': '@lupyd/sametra-darwin-x64',
   'darwin-arm64': '@lupyd/sametra-darwin-arm64',
+  'win32-x64': '@lupyd/sametra-win32-x64',
+  'win32-arm64': '@lupyd/sametra-win32-arm64',
 };
 
 function binary() {
@@ -22,7 +24,8 @@ function binary() {
     process.exit(1);
   }
   try {
-    return path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'bin', 'sametra');
+    const exe = process.platform === 'win32' ? 'sametra.exe' : 'sametra';
+    return path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'bin', exe);
   } catch {
     console.error(
       `sametra: ${pkg} is not installed. It is an optional dependency, so it was ` +

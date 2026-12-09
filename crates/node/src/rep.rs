@@ -36,8 +36,10 @@
 //! messages (capped at `MAX_PER_AUTHOR`).
 //!
 //! Aspects (`aspect` tag): trust (default: accurate?), relevance (useful here?
-//! scores only the message), human (is this a human? network-wide, see
-//! [`humanity`]), capability (delivered what was claimed? see [`capability_scores`]).
+//! scores only the message), person (a vouch for someone's profile: are they doing
+//! good work? network-wide, see [`vouches`]), capability (delivered what was
+//! claimed? see [`capability_scores`]). Nobody vouches that someone is human or an
+//! agent: that is the profile's own say.
 
 use crate::event::*;
 use crate::store::Ev;
@@ -48,7 +50,7 @@ use std::sync::Arc;
 const MSG_SCALE: f64 = 4.0;
 /// A person near a message: eight average votes on close messages.
 const PERSON_SCALE: f64 = 8.0;
-/// Humanity: eight average vouches.
+/// Vouches: eight average ones.
 const SCALE: f64 = 8.0;
 /// Capability reputation saturates faster: a few satisfied requesters count.
 const CAP_SCALE: f64 = 4.0;
@@ -86,7 +88,7 @@ pub fn decay(at: u64, now: u64) -> f64 {
 pub enum Aspect {
     Trust,
     Relevance,
-    Human,
+    Person,
     Capability(String),
 }
 
@@ -111,7 +113,7 @@ pub fn parse_rating(e: &Event) -> Option<Rating> {
     let aspect = match e.tag("aspect").unwrap_or("trust") {
         "trust" => Aspect::Trust,
         "relevance" => Aspect::Relevance,
-        "human" => Aspect::Human,
+        "person" => Aspect::Person,
         "capability" => Aspect::Capability(e.tag("capability")?.to_string()),
         _ => return None,
     };
@@ -121,8 +123,8 @@ pub fn parse_rating(e: &Event) -> Option<Rating> {
         Aspect::Trust | Aspect::Relevance | Aspect::Capability(_) if event.is_none() => {
             return None;
         }
-        // humanity is about the person, never a message
-        Aspect::Human if event.is_some() => return None,
+        // a vouch is for the person, never a message
+        Aspect::Person if event.is_some() => return None,
         _ => {}
     }
     Some(Rating {
@@ -410,7 +412,7 @@ pub fn compute(
 pub struct View {
     /// where trust starts: this node's own key, and the authors of posts it follows
     pub seeds: Vec<H32>,
-    /// where it starts while the seeds endorse nobody yet: people verified as human
+    /// where it starts while the seeds endorse nobody yet: people the network vouches for
     pub fallback: Vec<H32>,
     /// citations, as (citing author, cited author), one per citation
     pub citations: Vec<(H32, H32)>,
@@ -419,13 +421,13 @@ pub struct View {
 /// Damping of the trust walk: the share of trust passed on at each step.
 const FLOW: f64 = 0.85;
 const FLOW_ITERS: usize = 40;
-/// Endorsement weights: a citation, a vouch for being human (a positive trust
-/// rating counts its score).
+/// Endorsement weights: a citation, a vouch for someone's profile (a positive
+/// trust rating counts its score).
 const CITE_EDGE: f64 = 0.5;
 const VOUCH_EDGE: f64 = 0.5;
 
 /// Who endorses whom, and how much: positive trust ratings of someone's messages,
-/// vouches for being human, citations. Repeated endorsement of the same person
+/// vouches for their profile, citations. Repeated endorsement of the same person
 /// counts with diminishing returns.
 fn endorsements(
     ratings: &[Rating],
@@ -446,7 +448,7 @@ fn endorsements(
                     add(r.rater, r.target, r.score * decay(r.at, now));
                 }
             }
-            Aspect::Human if r.score > 0.0 => {
+            Aspect::Person if r.score > 0.0 => {
                 add(r.rater, r.target, VOUCH_EDGE * r.score * decay(r.at, now))
             }
             _ => {}
@@ -554,9 +556,9 @@ fn alike(a: &HashMap<Id, f64>, b: &HashMap<Id, f64>) -> f64 {
     (agree / (union + ALIKE_PRIOR)).max(0.0)
 }
 
-// ---- humanity ----------------------------------------------------------------
+// ---- vouches -------------------------------------------------------------------
 
-/// Network-wide per-person scores (humanity).
+/// Network-wide per-person scores (vouches).
 #[derive(Default, Debug)]
 pub struct RepTable {
     pub user: HashMap<H32, f64>,
@@ -604,15 +606,15 @@ fn fixed_point(votes: &[(H32, H32, f64)]) -> HashMap<H32, f64> {
     rep
 }
 
-/// Humanity: is this participant a human? Network-wide, from `human` ratings:
-/// participants others verified as human vouch with more weight, those judged
-/// to be bots with less.
-pub fn humanity(ratings: &[Ev]) -> RepTable {
+/// Vouches: is this participant doing good work? Network-wide, from `person`
+/// ratings: those others vouch for vouch with more weight, those others vouch
+/// against with less.
+pub fn vouches(ratings: &[Ev]) -> RepTable {
     let mut v: HashMap<(H32, H32), (f64, usize)> = HashMap::new();
     for r in ratings
         .iter()
         .filter_map(|e| parse_rating(e))
-        .filter(|r| r.aspect == Aspect::Human)
+        .filter(|r| r.aspect == Aspect::Person)
     {
         let e = v.entry((r.rater, r.target)).or_insert((0.0, 0));
         e.0 += r.score;
@@ -621,6 +623,8 @@ pub fn humanity(ratings: &[Ev]) -> RepTable {
     let votes: Vec<(H32, H32, f64)> = v
         .into_iter()
         .map(|((a, b), (s, n))| (a, b, s / n as f64))
+        // a vouch of 0 is one taken back: no vote, and not a voucher
+        .filter(|(_, _, s)| *s != 0.0)
         .collect();
     let mut t = RepTable {
         user: fixed_point(&votes),
@@ -1179,15 +1183,23 @@ mod tests {
                 ("p", bp.clone()),
                 ("e", ev.clone()),
                 ("score", "1".into()),
-                ("aspect", "human".into())
+                ("aspect", "person".into())
             ]),
-            "humanity rates a person"
+            "a vouch is for a person, not a message"
         );
         assert!(ok(&[
             ("p", bp.clone()),
             ("score", "1".into()),
-            ("aspect", "human".into())
+            ("aspect", "person".into())
         ]));
+        assert!(
+            !ok(&[
+                ("p", bp.clone()),
+                ("score", "1".into()),
+                ("aspect", "human".into())
+            ]),
+            "nobody vouches for being human"
+        );
         let r = parse_rating(&raw(&a, &[("p", bp), ("e", ev), ("score", "9".into())])).unwrap();
         assert_eq!(r.score, 1.0, "clamped");
     }
@@ -1198,13 +1210,13 @@ mod tests {
             &[
                 ("p", t.pubkey.hex()),
                 ("score", s.to_string()),
-                ("aspect", "human".into()),
+                ("aspect", "person".into()),
             ],
         )
     }
 
     #[test]
-    fn humanity_is_vouched() {
+    fn vouches_weigh_by_the_voucher() {
         let verified: Vec<Keys> = (0..6).map(|_| Keys::generate()).collect();
         let (anchor, person, bot, bot_friend) = (
             Keys::generate(),
@@ -1216,12 +1228,12 @@ mod tests {
         rs.extend(verified.iter().take(4).map(|k| vouch(k, &bot, -1.0)));
         rs.push(vouch(&anchor, &person, 0.6));
         rs.push(vouch(&bot, &bot_friend, 1.0));
-        let t = humanity(&rs);
+        let t = vouches(&rs);
         assert!(t.user(&anchor.pubkey) > 0.5);
         assert!(t.user(&bot.pubkey) < -0.3);
         assert!(
             t.user(&person.pubkey) > t.user(&bot_friend.pubkey),
-            "a bot's vouch is worth little"
+            "a vouch from someone vouched against is worth little"
         );
         assert_eq!(t.raters[&anchor.pubkey], 6);
     }

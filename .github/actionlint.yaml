@@ -1,0 +1,4 @@
+# GitHub-hosted runner labels newer than actionlint knows
+self-hosted-runner:
+  labels:
+    - windows-11-arm

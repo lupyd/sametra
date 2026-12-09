@@ -654,10 +654,7 @@ fn mcp_node_runs_or_shares_a_node() {
         ],
         &[
             ("info", json!({})),
-            (
-                "set_profile",
-                json!({"name": "Agent", "agent": true, "model": "x"}),
-            ),
+            ("set_profile", json!({"name": "Agent", "agent": true})),
         ],
     );
     let (_, ident, _) = out(cmd(&d.0)

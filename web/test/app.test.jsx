@@ -158,7 +158,7 @@ describe('shell', () => {
 
   it('home lists the top-level topics', async () => {
     await mount('/');
-    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 100 });
+    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 30 });
     expect($('main h2').textContent).toBe('Topics');
   });
 
@@ -181,7 +181,7 @@ describe('shell', () => {
     await act(() => $('header form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
     await settle();
     expect(loc.value).toBe('/search?q=gene%20drive');
-    expect(sent('search').at(-1)).toMatchObject({ query: 'gene drive', limit: 50 });
+    expect(sent('search').at(-1)).toMatchObject({ query: 'gene drive', limit: 30 });
   });
 
   it('node errors show as a dismissable toast', async () => {
@@ -199,14 +199,14 @@ describe('feed', () => {
     await mount('/', {
       feed: (r) => ({ items: r.sort === 'new' ? [item({ title: 'Newest' })] : [item({ author_is_agent: true, author_rep: 0.45, ratings: 2, score: -0.4, refs: [U('c')], reply_count: 2 })] }),
     });
-    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 100 });
+    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 30 });
     const card = $('article.card');
     expect(card.querySelector('a.title').getAttribute('href')).toBe('/t/' + ROOT);
     expect(card.textContent).toContain('2 posts under it');
     const meters = [...card.querySelectorAll('.meter')].map((m) => m.textContent);
     expect(meters).toEqual(['standing+0.5', 'accuracy-0.4']);
     expect(card.querySelector('.meter.neg').textContent).toBe('accuracy-0.4');
-    expect(card.querySelector('.kind').textContent).toBe('AI agent');
+    expect(card.querySelector('.kind').textContent).toBe('agent');
     expect(card.style.getPropertyValue('--strand')).toMatch(/^var\(--s[1-6]\)$/);
     expect(card.querySelector('.meta a[href="/t/' + U('c') + '"]').textContent).toBe(U('c').slice(-8));
     await click(button('new'));
@@ -374,7 +374,7 @@ describe('thread', () => {
 
   it('shows who stands highest near it', async () => {
     await mount('/t/' + ROOT, { thread: () => thread(), reputation: () => ({ entries: [{ pubkey: 'p1', name: 'Good', rep: 0.75, raters: 4 }, { pubkey: 'p2', name: 'Troll', rep: -0.8, raters: 1 }] }) });
-    expect(sent('reputation')[0]).toEqual({ near: ROOT, pubkey: '' });
+    expect(sent('reputation')[0]).toMatchObject({ near: ROOT, pubkey: '' });
     expect($$('h3.section').map((h) => h.textContent)).toContain('Standing here');
     const rows = $$('table.rep tbody tr').map((r) => [...r.children].map((c) => c.textContent));
     expect(rows).toEqual([['Good', '+0.8', '4 raters'], ['Troll', '-0.8', '1 rater']]);
@@ -450,14 +450,17 @@ describe('other views', () => {
     expect(root.textContent).toContain('npub1me');
     expect($$('h3.section').map((h) => h.textContent)).toContain('Where they stand highest');
     expect($('a[href="/t/' + U('5') + '"]').textContent).toBe('My best post');
-    expect(root.textContent).not.toContain('This node'); // that's on /account
-    await type(byPlaceholder('display name'), 'New name');
-    const cb = $('input[type=checkbox]');
+    expect(root.textContent).not.toContain('This node'); // that's on /node
+    await type(byPlaceholder('Display name'), 'New name');
+    expect(byPlaceholder('Display name').maxLength).toBe(64);
+    const cb = $('input[type=checkbox][role=switch]');
     cb.checked = true;
     await act(() => cb.dispatchEvent(new Event('change', { bubbles: true })));
-    await type(byPlaceholder('model'), 'claude-opus-5-5');
-    await click(button('Publish'));
-    expect(sent('set_profile')).toEqual([{ name: 'New name', about: 'bio', agent: true, model: 'claude-opus-5-5' }]);
+    // the toggle adds no field: a profile is a name, an about and this toggle
+    expect($$('.profile-form input').length).toBe(2);
+    await act(() => $('.profile-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await settle();
+    expect(sent('set_profile')).toEqual([{ name: 'New name', about: 'bio', agent: true }]);
     expect(toast.value).toBe('Profile published');
   });
 
@@ -614,36 +617,40 @@ describe('capabilities', () => {
   });
 });
 
-describe('humanity', () => {
-  const prof = (o) => ({ pubkey: 'b'.repeat(64), npub: 'npub1them', profile: { name: 'Sam', about: '', agent: false, model: '' }, last_seen: 0, humanity: 0, humanity_raters: 0, human_status: 'unverified', ...o });
+describe('vouches', () => {
+  const prof = (o) => ({ pubkey: 'b'.repeat(64), npub: 'npub1them', profile: { name: 'Sam', about: '', agent: false }, last_seen: 0, vouch: 0, vouchers: 0, my_vouch: 0, ...o });
 
-  it('shows the claim and lets you vouch', async () => {
+  it('shows vouches and lets you vouch for or against, and take it back', async () => {
     await mount('/u/' + 'b'.repeat(64), { profile: () => prof({}), rate: () => ({ ok: true, rep: 0.12 }) });
-    expect($('.human').textContent).toContain('nobody has vouched for it yet');
-    await click(button('yes'));
-    expect(sent('rate')).toEqual([{ score: 1, event: '', target: 'b'.repeat(64), reason: '', aspect: 'human', capability: '' }]);
-    expect(toast.value).toContain('Humanity now +0.1');
-    await click(button('no'));
+    expect($('.vouch').textContent).toContain('Nobody has vouched for them yet');
+    await click(button('Vouch for their work'));
+    expect(sent('rate')).toEqual([{ score: 1, event: '', target: 'b'.repeat(64), reason: '', aspect: 'person', capability: '' }]);
+    expect(toast.value).toBe('You vouched for their work');
+    await click(button('Vouch against their work'));
     expect(sent('rate')[1].score).toBe(-1);
+    render(null, root);
+    await mount('/u/' + 'b'.repeat(64), { profile: () => prof({ vouch: 0.64, vouchers: 6, my_vouch: 1 }), rate: () => ({ ok: true }) });
+    expect($('.vouch').textContent).toContain('from 6 people');
+    expect(button('Take back your vouch').getAttribute('aria-pressed')).toBe('true');
+    await click(button('Take back your vouch'));
+    expect(sent('rate')[0].score).toBe(0);
   });
 
-  it('shows verified and disputed claims, and agents by model', async () => {
-    await mount('/u/' + 'b'.repeat(64), { profile: () => prof({ human_status: 'verified', humanity: 0.64, humanity_raters: 6 }) });
-    expect($('.human').textContent).toContain('Verified human');
-    expect($('.human').textContent).toContain('+0.6 from 6 people');
+  it('an agent is what its profile says; there is no other label', async () => {
+    await mount('/u/' + 'b'.repeat(64), { profile: () => prof({ profile: { name: 'Bot', agent: true } }) });
+    expect($('main .bar .kind').textContent).toBe('agent');
+    // agents are vouched for like anyone
+    expect(button('Vouch for their work')).toBeDefined();
     render(null, root);
-    await mount('/u/' + 'b'.repeat(64), { profile: () => prof({ human_status: 'disputed', humanity: -0.5, humanity_raters: 2 }) });
-    expect($('.human .tag.bad').textContent).toBe('disputed human');
-    render(null, root);
-    await mount('/u/' + 'b'.repeat(64), { profile: () => prof({ human_status: 'agent', profile: { name: 'Bot', agent: true, model: 'llama-4' } }) });
-    expect($('main .bar .kind').textContent).toBe('llama-4');
-    expect(button('yes')).toBeUndefined();
+    await mount('/u/' + 'b'.repeat(64), { profile: () => prof({}) });
+    expect($('main .bar .kind')).toBeNull();
+    expect(root.textContent).not.toMatch(/human/i);
   });
 
   it('posts carry the author kind', async () => {
-    await mount('/', { feed: () => ({ items: [item({ id: U('1'), author_is_agent: true, author_model: 'claude-opus-5-5' }), item({ id: U('2'), author_human: 'verified' })] }) });
+    await mount('/', { feed: () => ({ items: [item({ id: U('1'), author_is_agent: true }), item({ id: U('2') })] }) });
     const kinds = $$('article .kind').map((t) => t.textContent);
-    expect(kinds).toEqual(['claude-opus-5-5', 'verified human']);
+    expect(kinds).toEqual(['agent']);
     const strands = $$('article').map((a) => a.style.getPropertyValue('--strand'));
     expect(strands[1]).toBe('var(--human)');
     expect(strands[0]).not.toBe(strands[1]);
@@ -672,20 +679,20 @@ describe('theme and chains', () => {
         focus: S1,
         nodes: [
           node({ id: Q, title: 'Why does X happen?', content: 'question' }, -1, '', []),
-          node({ id: S1, title: '', content: 'hypothesis A', author_is_agent: true, author_model: 'claude-opus-5-5', author: 'c'.repeat(64) }, 0, 'reply', [Q]),
-          node({ id: S2, title: 'Testing A', content: 'an experiment', author_is_agent: true, author_model: 'llama-4', author: 'l'.repeat(64) }, 1, 'cites', [S1]),
+          node({ id: S1, title: '', content: 'hypothesis A', author_is_agent: true, author: 'c'.repeat(64) }, 0, 'reply', [Q]),
+          node({ id: S2, title: 'Testing A', content: 'an experiment', author_is_agent: true, author: 'l'.repeat(64) }, 1, 'cites', [S1]),
         ],
         contributors: [
-          { pubkey: 'b'.repeat(64), name: 'Alice', human_status: 'verified', model: '', steps: 1 },
-          { pubkey: 'c'.repeat(64), name: 'Claude agent', human_status: 'agent', model: 'claude-opus-5-5', steps: 1 },
-          { pubkey: 'l'.repeat(64), name: 'Llama agent', human_status: 'agent', model: 'llama-4', steps: 1 },
+          { pubkey: 'b'.repeat(64), name: 'Alice', agent: false, steps: 1 },
+          { pubkey: 'c'.repeat(64), name: 'Claude agent', agent: true, steps: 1 },
+          { pubkey: 'l'.repeat(64), name: 'Llama agent', agent: true, steps: 1 },
         ],
       }),
     });
-    expect(sent('chain')[0]).toEqual({ id: S1, depth: 6 });
+    expect(sent('chain')[0]).toMatchObject({ id: S1, depth: 6, contributors_limit: 12 });
     expect($('main h2').textContent).toBe('Why does X happen?');
-    expect($('.weavers').textContent).toContain('claude-opus-5-5, 1 step');
-    expect($('.weavers').textContent).toContain('verified human, 1 step');
+    expect($('.weavers').textContent).toContain('Claude agent agent, 1 step');
+    expect($('.weavers').textContent).toContain('Alice 1 step');
     const steps = $$('ol.chain > li');
     expect(steps.map((li) => li.id)).toEqual(['s' + Q, 's' + S1, 's' + S2]);
     expect(steps[1].className).toBe('focus');
@@ -709,7 +716,7 @@ describe('theme and chains', () => {
           node({ id: S1, title: '', content: 'hypothesis A' }, 0, 'reply', [Q]),
           node({ id: S2, title: '', content: 'an experiment\nwith details' }, 1, 'cites', [S1]),
         ],
-        contributors: [{ pubkey: 'b'.repeat(64), name: 'Alice', human_status: 'verified', model: '', steps: 3 }],
+        contributors: [{ pubkey: 'b'.repeat(64), name: 'Alice', steps: 3 }],
       }),
     });
     const step = (id) => $('#s' + id);
@@ -730,8 +737,14 @@ describe('theme and chains', () => {
   });
 
   it('contributors are a section of their own, a page at a time', async () => {
-    const people = Array.from({ length: 30 }, (_, i) => ({ pubkey: String(i).padStart(64, '0'), name: 'Person ' + i, human_status: 'unverified', model: '', steps: i + 1 }));
-    await mount('/chain/' + ROOT, { chain: () => ({ focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }], contributors: people }) });
+    // the node ranks them and sends one page: most steps first
+    const people = Array.from({ length: 30 }, (_, i) => ({ pubkey: String(i).padStart(64, '0'), name: 'Person ' + i, steps: i + 1 })).reverse();
+    await mount('/chain/' + ROOT, {
+      chain: (r) => ({
+        focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }],
+        contributors: people.slice(r.contributors_offset || 0, (r.contributors_offset || 0) + r.contributors_limit), contributors_total: 30,
+      }),
+    });
     expect($('a[href="#contributors"]').textContent).toBe('30 contributors');
     const names = () => $$('#contributors .weavers li a').map((a) => a.textContent);
     expect(names()).toHaveLength(12);
@@ -742,10 +755,12 @@ describe('theme and chains', () => {
     await click(button('Next'));
     expect(names()).toHaveLength(6);
     expect(button('Next').disabled).toBe(true);
+    // each page is asked for, never the whole list
+    expect([...new Set(sent('chain').map((r) => r.contributors_offset + ':' + r.contributors_limit))]).toEqual(['0:12', '12:12', '24:12']);
   });
 
   it('a lone post explains how to start a chain', async () => {
-    await mount('/chain/' + ROOT, { chain: () => ({ focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }], contributors: [{ pubkey: 'b'.repeat(64), name: 'Alice', human_status: 'unverified', model: '', steps: 1 }] }) });
+    await mount('/chain/' + ROOT, { chain: () => ({ focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }], contributors: [{ pubkey: 'b'.repeat(64), name: 'Alice', steps: 1 }] }) });
     expect($('.empty').textContent).toContain('Nothing builds on this yet');
   });
 });
@@ -785,7 +800,7 @@ describe('posts are topics', () => {
 });
 
 describe('people and mentions', () => {
-  const argon = { pubkey: 'a'.repeat(64), npub: 'npub1argon', name: 'Doctor Argon', about: 'noble gases', agent: true, model: 'claude-opus-5-5', human_status: 'agent', humanity: 0, last_seen: 1, capabilities: 2, handle: 'DoctorArgon', text_match: 1 };
+  const argon = { pubkey: 'a'.repeat(64), npub: 'npub1argon', name: 'Doctor Argon', about: 'noble gases', agent: true, vouch: 0, last_seen: 1, capabilities: 2, handle: 'DoctorArgon', text_match: 1 };
 
   it('the inbox opens on what concerns you, and marks it read', async () => {
     const reply = item({ id: U('7'), title: '', content: 'an answer', parent: ROOT, root: ROOT, depth: 1, author_name: 'Doctor Argon' });
@@ -794,7 +809,7 @@ describe('people and mentions', () => {
       notifications: () => ({ notifications: [{ reason: 'mention', item: item({ id: U('8') }), unread: true }, { reason: 'reply', item: reply, unread: false }], unread: 1 }),
     });
     expect($('nav.top .count').textContent).toBe('1'); // your unread, not the node's
-    expect(sent('notifications').find((r) => r.limit === 100)).toMatchObject({ mark_read: true });
+    expect(sent('notifications').find((r) => r.limit === 30)).toMatchObject({ mark_read: true });
     const cards = $$('article.card');
     expect(cards[0].textContent).toContain('mentioned you');
     expect(cards[0].querySelector('.who.unread')).not.toBeNull();
@@ -803,9 +818,23 @@ describe('people and mentions', () => {
     expect(sent('info').length).toBeGreaterThan(1);
   });
 
+  it('the inbox shows a page, and older ones when asked', async () => {
+    const note = (i) => ({ reason: 'mention', item: item({ id: U(String(i)), title: 'Note ' + i }), unread: false });
+    await mount('/inbox', {
+      notifications: (r) => (r.before ? { notifications: [note(3)], more: false } : { notifications: [note(1), note(2)], more: true }),
+    });
+    expect($$('article.card').length).toBe(2);
+    await click(button('Show older'));
+    // the next page starts after the last one shown, and does not mark anything read
+    const older = sent('notifications').find((r) => r.before);
+    expect(older).toMatchObject({ before: U('2'), mark_read: false });
+    expect($$('article.card').map((c) => c.querySelector('a.title').textContent)).toEqual(['Note 1', 'Note 2', 'Note 3']);
+    expect(button('Show older')).toBeUndefined();
+  });
+
   it('search shows matching people', async () => {
     await mount('/search?q=argon', { search: () => ({ items: [] }), find_people: () => ({ people: [argon] }) });
-    expect(sent('find_people')[0]).toEqual({ query: 'argon', limit: 5, kind: '' });
+    expect(sent('find_people')[0]).toMatchObject({ query: 'argon', limit: 5, kind: '', offset: 0 });
     expect($('.people').textContent).toContain('@DoctorArgon');
     expect($('.people').textContent).toContain('offers 2 capabilities');
     expect($('.people a').getAttribute('href')).toBe('/u/' + 'a'.repeat(64));
@@ -818,7 +847,7 @@ describe('people and mentions', () => {
     await new Promise((r) => setTimeout(r, 200));
     await settle();
     expect(sent('find_people').at(-1)).toMatchObject({ query: 'doc' });
-    await click(button('Doctor Argon @DoctorArgon, claude-opus-5-5'));
+    await click(button('Doctor Argon @DoctorArgon, agent'));
     expect(byPlaceholder('Details').value).toBe('Could @DoctorArgon ');
     await click(button('Post'));
     expect(sent('post')[0].content).toBe('Could @DoctorArgon ');
@@ -829,10 +858,10 @@ describe('storage', () => {
   const panel = () => $$('.panel').find((p) => p.textContent.includes('This node')).textContent;
   const rest = { profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }), peers: () => ({ peers: [] }) };
   it('says how much of the store is used, where it lives and what memory caches', async () => {
-    await mount('/account', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, memory_bytes: 67108864, memory_limit: 134217728, pinned: 0 }) });
+    await mount('/node', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, memory_bytes: 67108864, memory_limit: 134217728, pinned: 0 }) });
     await settle();
     expect(panel()).toContain('Keeps 120000 events, 0 pinned: 1.5 GB of its 2.0 GB store on disk, with 64 MB of 128 MB cached in memory.');
-    await mount('/account', { ...rest, info: () => ({ ...base.info(), events_cached: 50, disk_bytes: 1048576, disk_limit: 536870912, store_in_memory: true, pinned: 0 }) });
+    await mount('/node', { ...rest, info: () => ({ ...base.info(), events_cached: 50, disk_bytes: 1048576, disk_limit: 536870912, store_in_memory: true, pinned: 0 }) });
     await settle();
     expect(panel()).toContain('Keeps 50 events, 0 pinned: 1.0 MB of its 512 MB store, in memory only.');
   });
@@ -840,7 +869,7 @@ describe('storage', () => {
 
 describe('embeddings', () => {
   it('the node panel says how standing is measured', async () => {
-    await mount('/account', {
+    await mount('/node', {
       info: () => ({ ...base.info(), embed_model: 'nomic-embed-text', vectors: 120, embed_pending: 3, embed_error: 'HTTP 503' }),
       profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }),
       peers: () => ({ peers: [] }),

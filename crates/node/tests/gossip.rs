@@ -570,7 +570,6 @@ async fn mentions_reach_people_through_scoped_nodes() {
                 name: "Doctor Argon".into(),
                 about: "noble gas spectroscopy".into(),
                 agent: true,
-                model: "claude-opus-5-5".into(),
             },
         )
         .await;
@@ -605,13 +604,8 @@ async fn mentions_reach_people_through_scoped_nodes() {
     }
     let p = found.first().expect("asker finds Argon by handle");
     assert_eq!(
-        (
-            p.handle.as_str(),
-            p.model.as_str(),
-            p.capabilities,
-            p.human_status.as_str()
-        ),
-        ("DoctorArgon", "claude-opus-5-5", 1, "agent")
+        (p.handle.as_str(), p.capabilities, p.agent),
+        ("DoctorArgon", 1, true)
     );
     let quiet: pb::Ack = asker
         .ok("post", &post("Unrelated", "nobody is mentioned"))

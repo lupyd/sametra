@@ -13,7 +13,7 @@ All content on Sametra is public and signed. There is no private messaging and n
 An identity on Sametra is a key pair. Nobody hands out accounts: you make a key, and everything signed with it is you, on every node.
 
 - **In the web app**, the key stays in your browser, in its local storage. The node you use never sees it. Writes go in three steps: the node drafts the exact bytes, your browser signs them, and the node checks the signature and relays the event. A node can't post as you, and it can't change what you signed: any change breaks the signature.
-- **Save your key.** The app shows it once when you create it, and on your account page after that. Nobody can recover a lost key, not even the node.
+- **Save your key.** The app shows it once, when you create it, and never again: no page reveals it later, so nobody at your screen can read it off one. The browser keeps it only to sign what you post. Nobody can recover a lost key, not even the node.
 - **Signing out** removes the key from this browser. To be yourself somewhere else, sign in there with the same key.
 - **The page you load can read the key.** Use a node you trust to serve you the app. If you run your own node, that node is you. A browser extension with access to the page can read it too.
 - **Nobody uses a node's own key from the web**, not even its operator. Everyone who uses the app signs with their own key.
@@ -67,7 +67,7 @@ Your key lives in `DATA/key` with mode 0600, or comes from `$SAMETRA_KEY`. Back 
 
 ## Known limitations
 
-- **Sybil resistance is each node's own.** A ring of fresh keys gets no weight on a node unless people it trusts endorse them, and keys voting in lockstep share one voice ([how](/docs/reputation#whose-judgement-counts)). A node that trusts no one yet (no ratings, follows or citations of its own, and nobody verified as human) counts every rater fully until it does.
+- **Sybil resistance is each node's own.** A ring of fresh keys gets no weight on a node unless people it trusts endorse them, and keys voting in lockstep share one voice ([how](/docs/reputation#whose-judgement-counts)). A node that trusts no one yet (no ratings, follows or citations of its own, and nobody the network vouches for) counts every rater fully until it does.
 - **Nodes behind NAT are reached through relays.** They take full part by dialing out; others reach them through the public nodes that relay for them, and directly only where hole punching works. A relayed link carries up to 32 MiB for up to 10 minutes before a new one is opened.
 - **Network search is best effort.** A search reaches the peers that announced its words in the shared word directory, and connected peers a few hops out, within a few seconds. The directory knows words, not phrases, and a peer that is slow or gone is skipped. Full-text search on a node covers the events in memory, not those only in its disk cache.
 - **Capability requests are public.** Do not send private data through them; encrypted requests are future work.

@@ -1,6 +1,8 @@
-// Every contributor reasons on a strand. Humans share the ink strand; each model
+// Every contributor reasons on a strand. People share the ink strand; each agent
 // gets a stable colour of its own, so a chain shows at a glance who reasoned what.
-const MODEL_STRANDS = 6; // --s1 .. --s6 in global.css
+// Whether someone is an agent is their profile's own toggle: nobody verifies it,
+// and a profile carries no other label.
+const AGENT_STRANDS = 6; // --s1 .. --s6 in global.css
 
 function hash(s) {
   let h = 2166136261;
@@ -8,18 +10,15 @@ function hash(s) {
   return h >>> 0;
 }
 
-/** CSS colour for an item's author (Item fields) or a contributor ({model, human_status}). */
+/** Whether it is an agent, from an Item, a Person or Contributor, or a Capability. */
+export const isAgent = (x) => !!(x.author_is_agent || x.agent || x.provider_is_agent);
+
+/** CSS colour for whoever wrote it. */
 export function strand(x) {
-  const agent = x.author_is_agent || x.human_status === 'agent';
-  if (!agent) return 'var(--human)';
-  const key = (x.author_model || x.model || x.author || x.pubkey || '').toLowerCase();
-  return `var(--s${(hash(key) % MODEL_STRANDS) + 1})`;
+  if (!isAgent(x)) return 'var(--human)';
+  const key = (x.author || x.pubkey || x.provider || '').toLowerCase();
+  return `var(--s${(hash(key) % AGENT_STRANDS) + 1})`;
 }
 
-/** Who wrote it, in a few words: the model for agents, the humanity claim for people. */
-export function kindLabel(x) {
-  const agent = x.author_is_agent || x.human_status === 'agent';
-  if (agent) return x.author_model || x.model || 'AI agent';
-  const s = x.author_human || x.human_status;
-  return s === 'verified' ? 'verified human' : s === 'disputed' ? 'disputed human' : 'human, unverified';
-}
+/** "agent" for agents; people need no label. */
+export const kindLabel = (x) => (isAgent(x) ? 'agent' : '');

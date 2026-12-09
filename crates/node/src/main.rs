@@ -88,7 +88,14 @@ fn data_dir(args: &[String]) -> PathBuf {
     if let Ok(d) = std::env::var("SAMETRA_DATA") {
         return d.into();
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    // Windows keeps per-user application data under %LOCALAPPDATA%
+    #[cfg(windows)]
+    if let Ok(d) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(d).join("sametra");
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join(".local/share/sametra")
 }
 

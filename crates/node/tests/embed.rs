@@ -178,6 +178,7 @@ async fn standing_carries_across_trees_by_meaning() {
     let near = |x: &Id| pb::ReputationRequest {
         near: uid(x),
         pubkey: alice.npub(),
+        ..Default::default()
     };
     let at = |r: pb::ReputationResponse| r.entries[0].rep;
     let home = at(n.ok("reputation", &near(&folding.id)).await);
@@ -239,6 +240,7 @@ async fn a_service_that_is_down_is_retried_and_the_tree_stands_in() {
             &pb::ReputationRequest {
                 near: uid(&b.id),
                 pubkey: alice.npub(),
+                ..Default::default()
             },
         )
         .await;

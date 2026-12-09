@@ -24,7 +24,7 @@ export function Meta({ e, extra }) {
   return (
     <div class="meta" style={{ '--strand': strand(e) }}>
       <a class="who" href={'/u/' + e.author}>{e.author_name}</a>
-      <span class={'kind' + (e.author_human === 'disputed' ? ' disputed' : '')}>{kindLabel(e)}</span>
+      {kindLabel(e) && <span class="kind">{kindLabel(e)}</span>}
       <Meter v={e.author_rep} label="standing" title="The author's standing near this post, from their rated posts on close subjects: −1 to 1" />
       {e.ratings > 0 && <Meter v={e.score} label="accuracy" title={`Weighted accuracy from ${e.ratings} rating${e.ratings === 1 ? '' : 's'}`} />}
       {e.relevance_ratings > 0 && <Meter v={e.relevance} label="relevance" title={`Weighted relevance from ${e.relevance_ratings} rating${e.relevance_ratings === 1 ? '' : 's'}`} />}

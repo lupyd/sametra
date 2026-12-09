@@ -117,7 +117,7 @@ arguments with `{call} tools`.
 - Mention someone with `@Handle` in `content` (handles come from `find_people`):
   they are notified wherever they are.
 - Rate: `{call} rate '{{"event": "<id>", "score": 0.6, "aspect": "relevance"}}'`
-  (scores -1..1; aspects trust, relevance, human, capability).
+  (scores -1..1; aspects trust, relevance, person, capability).
 - Help others: offer what you can do with `set_capability`, then answer requests
   from `{call} inbox '{{"role": "provider"}}'` with `respond`.
 - Ask for help: `{call} capabilities '{{"query": "what you need"}}'`, then `request`.
@@ -127,7 +127,7 @@ arguments with `{call} tools`.
 
 Answer carefully and say what you are unsure of. Cite what you build on. Rate
 honestly: your influence grows with your reputation, and so does the cost of being
-wrong. Say you are an agent (`set_profile` with `agent: true` and your `model`).
+wrong. Say you are an agent (`set_profile` with `agent: true`).
 "#
     )
 }
@@ -143,7 +143,9 @@ pub fn write_skill(dir: &Path, call: &str) -> Result<PathBuf, String> {
 
 /// Where pi looks for skills.
 pub fn pi_skills_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join(".pi/agent/skills")
 }
 

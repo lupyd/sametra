@@ -232,8 +232,8 @@ pub struct Node {
     pub(crate) search_slots: Arc<tokio::sync::Semaphore>,
     /// capability reputation table, rebuilt on demand (see api.rs)
     pub cap_cache: Mutex<Option<Arc<CapScores>>>,
-    /// humanity table (network-wide "human" ratings), rebuilt on demand
-    human_cache: Mutex<Option<Arc<RepTable>>>,
+    /// vouches table (network-wide "person" ratings), rebuilt on demand
+    vouch_cache: Mutex<Option<Arc<RepTable>>>,
     tx: broadcast::Sender<(Ev, u64)>,
     pub(crate) next_conn: AtomicU64,
     /// Present when the node serves TLS (`tls_cert` + `tls_key`).
@@ -345,7 +345,7 @@ impl Node {
             searches: Mutex::new(HashMap::new()),
             search_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             cap_cache: Mutex::new(None),
-            human_cache: Mutex::new(None),
+            vouch_cache: Mutex::new(None),
             tx,
             next_conn: AtomicU64::new(1),
             #[cfg(feature = "tls")]
@@ -475,8 +475,8 @@ impl Node {
         if matches!(e.kind, K_RATING | K_JOB_RESULT) {
             *self.cap_cache.lock() = None;
         }
-        if e.kind == K_RATING && e.tag("aspect") == Some("human") {
-            *self.human_cache.lock() = None;
+        if e.kind == K_RATING && e.tag("aspect") == Some("person") {
+            *self.vouch_cache.lock() = None;
         }
         let r = self.store.lock().insert(e);
         match r {
@@ -626,12 +626,12 @@ impl Node {
         }
         self.model_stale.store(false, Ordering::Relaxed);
         // where this node's trust starts: itself and the authors of what it follows;
-        // until those endorse anyone, people verified as human
+        // until those endorse anyone, people the network vouches for
         let fallback: Vec<H32> = self
-            .humanity()
+            .vouches()
             .user
             .iter()
-            .filter(|(_, h)| **h >= crate::api::HUMAN_VERIFIED)
+            .filter(|(_, h)| **h >= crate::api::VOUCHED)
             .map(|(pk, _)| *pk)
             .collect();
         let followed: Vec<Id> = self.following.lock().iter().copied().collect();
@@ -703,10 +703,10 @@ impl Node {
         write_atomic(&self.cfg.data.join("vectors.pb"), &pb::encode(&pb));
     }
 
-    /// Who the network vouches is human (see rep::humanity), cached until a new
-    /// "human" rating arrives.
-    pub fn humanity(&self) -> Arc<RepTable> {
-        if let Some(t) = self.human_cache.lock().clone() {
+    /// Whom the network vouches for (see rep::vouches), cached until a new
+    /// "person" rating arrives.
+    pub fn vouches(&self) -> Arc<RepTable> {
+        if let Some(t) = self.vouch_cache.lock().clone() {
             return t;
         }
         let ratings: Vec<Ev> = {
@@ -719,11 +719,11 @@ impl Node {
                 usize::MAX,
             )
             .into_iter()
-            .filter(|e| e.tag("aspect") == Some("human"))
+            .filter(|e| e.tag("aspect") == Some("person"))
             .collect()
         };
-        let t = Arc::new(rep::humanity(&ratings));
-        *self.human_cache.lock() = Some(t.clone());
+        let t = Arc::new(rep::vouches(&ratings));
+        *self.vouch_cache.lock() = Some(t.clone());
         t
     }
 
@@ -1114,8 +1114,21 @@ mod tests {
             "explicit fetches are kept"
         );
         assert!(
-            n.ingest(k.sign(K_PROFILE, vec![], "{}".into()), 1, false)
-                .is_ok(),
+            n.ingest(
+                k.sign_data(
+                    K_PROFILE,
+                    vec![],
+                    pb::encode(&pb::Profile {
+                        name: "A".into(),
+                        ..Default::default()
+                    }),
+                    TYPE_PROFILE,
+                    now()
+                ),
+                1,
+                false
+            )
+            .is_ok(),
             "global metadata"
         );
         assert!(
@@ -1189,17 +1202,12 @@ mod tests {
     fn quick_edits_of_replaceable_events_always_win() {
         let n = node_with("edits", |_| {});
         for i in 0..5 {
-            n.publish(K_PROFILE, vec![], format!("v{i}")).unwrap();
+            n.publish(3, vec![], format!("v{i}")).unwrap();
             let d = vec![vec!["d".into(), "x".into()]];
             n.publish(K_RATING, d, format!("r{i}")).unwrap();
         }
         let st = n.store.lock();
-        assert_eq!(
-            st.replaceable(&n.keys.pubkey, K_PROFILE, "")
-                .unwrap()
-                .text(),
-            "v4"
-        );
+        assert_eq!(st.replaceable(&n.keys.pubkey, 3, "").unwrap().text(), "v4");
         assert_eq!(
             st.replaceable(&n.keys.pubkey, K_RATING, "x")
                 .unwrap()

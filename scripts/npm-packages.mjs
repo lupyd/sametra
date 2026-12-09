@@ -3,7 +3,7 @@
 //
 //   node scripts/npm-packages.mjs DIST OUT VERSION
 //
-// DIST holds sametra-<target>.tar.gz (from the release build). OUT gets one
+// DIST holds sametra-<target>.tar.gz, or .zip for Windows (from the release build). OUT gets one
 // directory per platform package (@lupyd/sametra-<os>-<arch>, holding the
 // binary) and `sametra` (the @lupyd/sametra launcher, from npm/sametra), all at
 // VERSION. Publish the platform packages first, then the launcher.
@@ -24,6 +24,8 @@ const PLATFORMS = [
   { name: 'linux-arm64', os: 'linux', cpu: 'arm64', target: 'aarch64-unknown-linux-musl' },
   { name: 'darwin-x64', os: 'darwin', cpu: 'x64', target: 'x86_64-apple-darwin' },
   { name: 'darwin-arm64', os: 'darwin', cpu: 'arm64', target: 'aarch64-apple-darwin' },
+  { name: 'win32-x64', os: 'win32', cpu: 'x64', target: 'x86_64-pc-windows-msvc', exe: 'sametra.exe' },
+  { name: 'win32-arm64', os: 'win32', cpu: 'arm64', target: 'aarch64-pc-windows-msvc', exe: 'sametra.exe' },
 ];
 
 const root = resolve(import.meta.dirname, '..');
@@ -37,19 +39,21 @@ const common = {
 
 rmSync(out, { recursive: true, force: true });
 for (const p of PLATFORMS) {
-  const tarball = join(dist, `sametra-${p.target}.tar.gz`);
-  if (!existsSync(tarball)) throw new Error(`missing ${tarball}`);
+  const exe = p.exe || 'sametra';
+  const archive = join(dist, `sametra-${p.target}.${p.exe ? 'zip' : 'tar.gz'}`);
+  if (!existsSync(archive)) throw new Error(`missing ${archive}`);
   const dir = join(out, p.name);
   mkdirSync(join(dir, 'bin'), { recursive: true });
-  execFileSync('tar', ['-xzf', tarball, '-C', join(dir, 'bin'), 'sametra']);
-  chmodSync(join(dir, 'bin', 'sametra'), 0o755);
+  if (p.exe) execFileSync('unzip', ['-q', '-o', archive, exe, '-d', join(dir, 'bin')]);
+  else execFileSync('tar', ['-xzf', archive, '-C', join(dir, 'bin'), exe]);
+  chmodSync(join(dir, 'bin', exe), 0o755);
   const pkg = {
     name: `@lupyd/sametra-${p.name}`,
     description: `The sametra binary for ${p.os} ${p.cpu}; installed by @lupyd/sametra`,
     ...common,
     os: [p.os],
     cpu: [p.cpu],
-    files: ['bin/sametra'],
+    files: [`bin/${exe}`],
     preferUnplugged: true,
   };
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');

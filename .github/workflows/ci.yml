@@ -1,6 +1,7 @@
 # Checks on every pull request: formatting, lints, the Rust tests on Linux and
-# macOS, the web app's tests and builds, the scripts, the Docker build, and that
-# every crate still packages for crates.io. (Releases: release.yml, on tags.)
+# macOS, a Windows build that must start, the web app's tests and builds, the
+# scripts, the Docker build, and that every crate still packages for crates.io.
+# (Releases: release.yml, on tags.)
 name: ci
 
 on:
@@ -75,6 +76,33 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
+
+  # Windows: the release builds a static .exe; it must build, start, and pass
+  # the protocol tests there (the node tests drive Unix shells and permissions)
+  windows:
+    needs: web
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p sametra -p sametra-mcp
+      - run: cargo test --locked -p sametra-proto
+      - name: The node starts and answers
+        shell: bash
+        run: |
+          b=target/release/sametra.exe
+          "$b" --version
+          "$b" run --listen 127.0.0.1:42424 --no-default-peers --data "$RUNNER_TEMP/node" &
+          for _ in $(seq 60); do "$b" call info --api http://127.0.0.1:42424 >/dev/null 2>&1 && break; sleep 1; done
+          "$b" call info --api http://127.0.0.1:42424
+          kill %1
 
   package:
     runs-on: ubuntu-latest

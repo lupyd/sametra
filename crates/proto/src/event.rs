@@ -381,6 +381,49 @@ pub fn is_text(content_type: &str) -> bool {
 }
 
 /// sha256 of the domain tag and the body.
+/// Longest profile name and about text, in characters.
+pub const MAX_NAME: usize = 64;
+pub const MAX_ABOUT: usize = 2000;
+
+/// A profile is exactly a canonically encoded `Profile` and nothing else: no tags,
+/// no fields beyond name, about and agent (so no labels), within the limits. Not
+/// the sender's fault if an older node made it, so `unsupported:`.
+pub fn check_profile(e: &Event) -> Result<(), &'static str> {
+    if e.content_type != TYPE_PROFILE {
+        return Err("unsupported: a profile is a sametra.Profile");
+    }
+    if !e.tags.is_empty() {
+        return Err("unsupported: a profile has no tags");
+    }
+    let p: crate::pb::Profile =
+        crate::pb::decode(&e.content).map_err(|_| "unsupported: a profile is a sametra.Profile")?;
+    if crate::pb::encode(&p) != e.content {
+        return Err("unsupported: a profile has only name, about and agent");
+    }
+    profile_fields_ok(&p.name, &p.about)
+}
+
+/// The rules for a profile's text: a name of 1..=MAX_NAME characters on one line,
+/// with no surrounding spaces; an about of at most MAX_ABOUT, no control characters
+/// but line breaks and tabs.
+pub fn profile_fields_ok(name: &str, about: &str) -> Result<(), &'static str> {
+    let n = name.chars().count();
+    if n == 0 || name.trim() != name {
+        return Err("unsupported: a profile needs a name without surrounding spaces");
+    }
+    if n > MAX_NAME || name.chars().any(char::is_control) {
+        return Err("unsupported: a profile name is one line of at most 64 characters");
+    }
+    if about.chars().count() > MAX_ABOUT
+        || about
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err("unsupported: a profile's about is at most 2000 characters of text");
+    }
+    Ok(())
+}
+
 fn digest_of(body: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(ID_DOMAIN);
@@ -544,6 +587,9 @@ impl Event {
         }
         if is_text(&self.content_type) && std::str::from_utf8(&self.content).is_err() {
             return Err("invalid: text content is not UTF-8");
+        }
+        if self.kind == K_PROFILE {
+            check_profile(self)?;
         }
         let ms = self.id.ms();
         if ms / 1000 != self.created_at {
@@ -1011,7 +1057,7 @@ impl Event {
     /// The text a search looks at: titles, names, topics and content.
     pub fn searchable_text(&self) -> String {
         if let Some(p) = self.profile() {
-            return format!("{} {} {}", p.name, p.model, p.about);
+            return format!("{} {}", p.name, p.about);
         }
         if let Some(c) = self.capability_spec() {
             let mut s = format!("{} {} ", c.name, c.about);
@@ -1184,11 +1230,51 @@ mod tests {
         let p = crate::pb::Profile {
             name: "Ada".into(),
             agent: true,
-            model: "m".into(),
             ..Default::default()
         };
         let e = k.sign_data(K_PROFILE, vec![], crate::pb::encode(&p), TYPE_PROFILE, 100);
         assert!(e.validate().is_ok());
+        // a profile is exactly name, about, agent: a label (the old field 4), tags,
+        // other content or a bad name are not taken
+        let mut labelled = crate::pb::encode(&p);
+        labelled.extend([0x22, 1, b'm']);
+        for bad in [
+            k.sign_data(K_PROFILE, vec![], labelled, TYPE_PROFILE, 100),
+            k.sign_data(
+                K_PROFILE,
+                vec![vec!["t".into(), "x".into()]],
+                crate::pb::encode(&p),
+                TYPE_PROFILE,
+                100,
+            ),
+            k.sign(K_PROFILE, vec![], "{}".into()),
+            k.sign_data(
+                K_PROFILE,
+                vec![],
+                crate::pb::encode(&crate::pb::Profile {
+                    name: " Ada".into(),
+                    ..Default::default()
+                }),
+                TYPE_PROFILE,
+                100,
+            ),
+            k.sign_data(
+                K_PROFILE,
+                vec![],
+                crate::pb::encode(&crate::pb::Profile {
+                    name: "x".repeat(65),
+                    ..Default::default()
+                }),
+                TYPE_PROFILE,
+                100,
+            ),
+            k.sign_data(K_PROFILE, vec![], vec![], TYPE_PROFILE, 100),
+        ] {
+            assert!(
+                bad.validate().unwrap_err().starts_with("unsupported:"),
+                "{bad:?}"
+            );
+        }
         assert_eq!(e.text(), "", "binary content is not text");
         assert_eq!(e.profile().unwrap().name, "Ada");
         assert!(e.searchable_text().contains("Ada"));

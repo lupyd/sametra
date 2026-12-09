@@ -65,12 +65,17 @@ export function CopyButton({ icon, label, text, done = 'Copied' }) {
   return <IconButton icon={state === 'done' ? Check : icon} label={tip} onClick={copy} cls={state} />;
 }
 
-/** The same, as a text button (for places where words read better). */
+/** The same, as a text button (for places where words read better). The labels
+ *  it is not showing hold their width (as hidden ::before/::after), so it keeps
+ *  its size as it changes. `children` is its label text. */
 export function CopyText({ text, children, done = 'Copied', cls = 'ghost', onBlocked }) {
   const [state, copy] = useCopy(text, onBlocked);
+  const labels = { '': children, done: '\u2713\u2002' + done, failed: 'Copy blocked' };
+  const [a, b] = Object.keys(labels).filter((k) => k !== state).map((k) => labels[k]);
   return (
-    <button type="button" class={cls + (state ? ' ' + state : '')} onClick={copy} aria-live="polite">
-      {state === 'done' ? <><Check size={14} aria-hidden="true" /> {done}</> : state === 'failed' ? 'Copy blocked: select it by hand' : children}
+    <button type="button" class={cls + ' copytext' + (state ? ' ' + state : '')} onClick={copy} aria-live="polite" data-a={a} data-b={b}
+      title={state === 'failed' ? 'This browser blocked copying: select the text by hand' : undefined}>
+      <span>{state === 'done' ? <><Check size={14} aria-hidden="true" /> {done}</> : labels[state]}</span>
     </button>
   );
 }
