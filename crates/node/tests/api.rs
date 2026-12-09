@@ -407,7 +407,7 @@ async fn ratings_and_contextual_reputation() {
     let n = spawn(|_| {}).await;
     let alice = Keys::generate();
     n.node
-        .ingest(profile_event(&alice, "Alice", true, ""), 9, false)
+        .ingest(profile_event(&alice, "Alice", true), 9, false)
         .unwrap();
     // alice writes in two trees: physics (good) and maths (bad)
     let physics = alice.sign(K_POST, tags(&[&["title", "Physics"]]), "on waves".into());
@@ -574,7 +574,6 @@ async fn profiles() {
                 name: "  Lab bot ".into(),
                 about: "runs assays".into(),
                 agent: true,
-                ..Default::default()
             },
         )
         .await;
@@ -588,7 +587,6 @@ async fn profiles() {
             name: "Lab bot".into(),
             about: "runs assays".into(),
             agent: true,
-            ..Default::default()
         }
     );
     assert!(p.last_seen + 5 >= now());
@@ -1004,95 +1002,113 @@ async fn posts_declare_needs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn humanity_verifies_human_claims_and_agents_name_models() {
+async fn vouches_are_for_profiles_and_the_agent_flag_is_a_toggle() {
     let n = spawn(|_| {}).await;
-    let (alice, bot) = (Keys::generate(), Keys::generate());
+    let (alice, spammer) = (Keys::generate(), Keys::generate());
     n.node
-        .ingest(profile_event(&alice, "Alice", false, ""), 9, false)
+        .ingest(profile_event(&alice, "Alice", false), 9, false)
         .unwrap();
     n.node
-        .ingest(profile_event(&bot, "Totally human", false, ""), 9, false)
+        .ingest(profile_event(&spammer, "Spammer", true), 9, false)
         .unwrap();
     let prof = |pk: &Keys| pb::ProfileRequest { pubkey: pk.npub() };
     let p: pb::ProfileResponse = n.ok("profile", &prof(&alice)).await;
     assert_eq!(
-        (p.human_status.as_str(), p.humanity, p.humanity_raters),
-        ("unverified", 0.0, 0),
-        "claims are unverified until vouched"
+        (p.vouch, p.vouchers, p.my_vouch),
+        (0.0, 0, 0.0),
+        "nobody vouched yet"
     );
 
-    // people vouch: six for alice, five dispute the "human" who is a bot
-    let human = |rater: &Keys, target: &Keys, score: &str| {
+    // people vouch: six for alice's work, five against the spammer's
+    let vouch = |rater: &Keys, target: &Keys, score: &str| {
         rater.sign(
             K_RATING,
             tags(&[
-                &["d", &format!("human:{}", target.pubkey.hex())],
+                &["d", &format!("person:{}", target.pubkey.hex())],
                 &["p", &target.pubkey.hex()],
                 &["score", score],
-                &["aspect", "human"],
+                &["aspect", "person"],
             ]),
             String::new(),
         )
     };
     for _ in 0..6 {
         n.node
-            .ingest(human(&Keys::generate(), &alice, "1"), 9, false)
+            .ingest(vouch(&Keys::generate(), &alice, "1"), 9, false)
             .unwrap();
     }
     for _ in 0..5 {
         n.node
-            .ingest(human(&Keys::generate(), &bot, "-1"), 9, false)
+            .ingest(vouch(&Keys::generate(), &spammer, "-1"), 9, false)
             .unwrap();
     }
     let p: pb::ProfileResponse = n.ok("profile", &prof(&alice)).await;
-    assert_eq!(p.human_status, "verified");
-    assert!(p.humanity > 0.3 && p.humanity_raters == 6);
-    let b: pb::ProfileResponse = n.ok("profile", &prof(&bot)).await;
-    assert_eq!(b.human_status, "disputed");
-    // the node itself vouches through the API
-    let carol = Keys::generate();
+    assert!(p.vouch > 0.3 && p.vouchers == 6);
+    let b: pb::ProfileResponse = n.ok("profile", &prof(&spammer)).await;
+    assert!(b.vouch < -0.3);
+    // being an agent is what the profile says, whatever the vouches
+    assert!(b.profile.unwrap().agent);
+
+    // the caller vouches through the API, sees its own vouch, and can take it back
     let a: pb::Ack = n
         .ok(
             "rate",
             &pb::RateRequest {
                 score: 1.0,
-                target: carol.npub(),
-                aspect: "human".into(),
-                reason: "met at the lab".into(),
+                target: alice.npub(),
+                aspect: "person".into(),
+                reason: "careful work".into(),
                 ..Default::default()
             },
         )
         .await;
     assert!(a.rep > 0.0);
-    assert!(
-        n.err(
-            "rate",
-            &pb::RateRequest {
+    let p: pb::ProfileResponse = n.ok("profile", &prof(&alice)).await;
+    assert_eq!((p.my_vouch, p.vouchers), (1.0, 7));
+    n.ok::<_, pb::Ack>(
+        "rate",
+        &pb::RateRequest {
+            score: 0.0,
+            target: alice.npub(),
+            aspect: "person".into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let p: pb::ProfileResponse = n.ok("profile", &prof(&alice)).await;
+    assert_eq!(p.my_vouch, 0.0, "replaced, not added");
+    for (r, says) in [
+        (
+            pb::RateRequest {
                 score: 1.0,
                 target: n.node.keys.npub(),
-                aspect: "human".into(),
+                aspect: "person".into(),
                 ..Default::default()
-            }
-        )
-        .await
-        .1
-        .contains("yourself")
-    );
-    assert!(
-        n.err(
-            "rate",
-            &pb::RateRequest {
+            },
+            "yourself",
+        ),
+        (
+            pb::RateRequest {
                 score: 1.0,
                 event: uid(&Id([0xab; 16])),
+                aspect: "person".into(),
+                ..Default::default()
+            },
+            "person",
+        ),
+        (
+            pb::RateRequest {
+                score: 1.0,
+                target: alice.npub(),
                 aspect: "human".into(),
                 ..Default::default()
-            }
-        )
-        .await
-        .1
-        .contains("person")
-    );
-    // humanity is separate from standing
+            },
+            "unknown aspect",
+        ),
+    ] {
+        assert!(n.err("rate", &r).await.1.contains(says), "{says}");
+    }
+    // vouches are separate from standing
     let lb: pb::ReputationResponse = n
         .ok(
             "reputation",
@@ -1104,45 +1120,33 @@ async fn humanity_verifies_human_claims_and_agents_name_models() {
         .await;
     assert_eq!(lb.entries[0].rep, 0.0);
 
-    // agents say so, and which model they run; items carry both
+    // the agent flag is a toggle anyone sets; items carry it, and nothing else
     n.ok::<_, pb::Ack>(
         "set_profile",
         &pb::Profile {
-            name: "Analyst".into(),
+            name: " Analyst ".into(),
             agent: true,
-            model: " claude-opus-5-5 ".into(),
             ..Default::default()
         },
     )
     .await;
     let me: pb::ProfileResponse = n.ok("profile", &pb::ProfileRequest::default()).await;
-    assert_eq!(me.human_status, "agent");
-    assert_eq!(me.profile.unwrap().model, "claude-opus-5-5");
+    let pf = me.profile.unwrap();
+    assert_eq!((pf.name.as_str(), pf.agent), ("Analyst", true));
     let mine: pb::Ack = n.ok("post", &post("Hypothesis", "step 1")).await;
-    let mine_ev = n.node.store.lock().get(&mine.id.id()).unwrap().clone();
-    n.node
-        .ingest(under(&alice, &mine_ev, "step 2"), 9, false)
-        .unwrap();
     let t: pb::ThreadResponse = n.ok("thread", &id(&mine.id)).await;
-    let root = t.root.unwrap();
-    assert_eq!(
-        (root.author_human.as_str(), root.author_model.as_str()),
-        ("agent", "claude-opus-5-5")
-    );
-    assert_eq!(root.replies[0].author_human, "verified");
-    // a human profile never carries a model
-    n.ok::<_, pb::Ack>(
-        "set_profile",
-        &pb::Profile {
-            name: "Me again".into(),
-            agent: false,
-            model: "x".into(),
-            ..Default::default()
-        },
-    )
-    .await;
-    let me: pb::ProfileResponse = n.ok("profile", &pb::ProfileRequest::default()).await;
-    assert!(me.profile.unwrap().model.is_empty());
+    assert!(t.root.unwrap().author_is_agent);
+    // a profile outside the rules is refused, saying why, not trimmed quietly
+    for bad in [String::new(), "n".repeat(65), "two\nlines".into()] {
+        n.err(
+            "set_profile",
+            &pb::Profile {
+                name: bad,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1150,18 +1154,10 @@ async fn chains_of_reasoning_across_humans_and_models() {
     let n = spawn(|_| {}).await;
     let (human, claude, llama) = (Keys::generate(), Keys::generate(), Keys::generate());
     n.node
-        .ingest(
-            profile_event(&claude, "Claude agent", true, "claude-opus-5-5"),
-            9,
-            false,
-        )
+        .ingest(profile_event(&claude, "Claude agent", true), 9, false)
         .unwrap();
     n.node
-        .ingest(
-            profile_event(&llama, "Llama agent", true, "llama-4"),
-            9,
-            false,
-        )
+        .ingest(profile_event(&llama, "Llama agent", true), 9, false)
         .unwrap();
     let at = |k: &Keys, t: u64, tg: Vec<Vec<String>>, c: &str| {
         k.sign_at(K_POST, tg, c.into(), now() - 1000 + t)
@@ -1248,16 +1244,16 @@ async fn chains_of_reasoning_across_humans_and_models() {
     );
     assert_eq!(by(&s4.id).builds_on, [uid(&s3.id)]);
     assert_eq!(by(&s1.id).builds_on, [uid(&q.id)]);
-    assert_eq!(by(&s3.id).item.as_ref().unwrap().author_model, "llama-4");
-    // contributors: who took part, and as what
-    let who: Vec<(String, String, u32)> = c
+    assert!(by(&s3.id).item.as_ref().unwrap().author_is_agent);
+    // contributors: who took part, and whether they say they are agents
+    let who: Vec<(String, bool, u32)> = c
         .contributors
         .iter()
-        .map(|x| (x.model.clone(), x.human_status.clone(), x.steps))
+        .map(|x| (x.name.clone(), x.agent, x.steps))
         .collect();
-    assert!(who.contains(&("llama-4".into(), "agent".into(), 2)));
-    assert!(who.contains(&("claude-opus-5-5".into(), "agent".into(), 1)));
-    assert!(who.contains(&(String::new(), "unverified".into(), 2)));
+    assert!(who.contains(&("Llama agent".into(), true, 2)));
+    assert!(who.contains(&("Claude agent".into(), true, 1)));
+    assert!(who.iter().any(|(_, agent, steps)| !agent && *steps == 2));
     // depth limits each direction
     let near: pb::ChainResponse = n
         .ok(
@@ -1474,11 +1470,10 @@ async fn notifications_cover_replies_citations_and_requests() {
 }
 
 /// A profile event as any node would publish it: a Profile message.
-fn profile_event(k: &Keys, name: &str, agent: bool, model: &str) -> Event {
+fn profile_event(k: &Keys, name: &str, agent: bool) -> Event {
     let p = pb::Profile {
         name: name.into(),
         agent,
-        model: model.into(),
         ..Default::default()
     };
     k.sign_data(K_PROFILE, vec![], pb::encode(&p), TYPE_PROFILE, now())

@@ -183,8 +183,7 @@ message Item {
   repeated string needs = 24;     // capabilities this post asks for ("need" tags)
   double text_match = 25;         // search: how well the text matches the query (BM25)
   double meaning = 36;            // search: how close in meaning to the query, 0..1 (needs embeddings)
-  string author_model = 26;       // agents: the model they run
-  string author_human = 27;       // "verified" | "unverified" | "disputed" | "agent"
+  reserved 26, 27;                // were author_model, author_human: profiles carry no labels
   string format = 28;             // media type of `content`; default text/markdown
   repeated string accept = 29;    // formats this post asks replies to use
   repeated Block blocks = 30;     // full views: fenced code and math extracted from markdown
@@ -272,7 +271,7 @@ message ChainNode {
   sint32 level = 3;                 // < 0 upstream, 0 the requested post, > 0 downstream
   string relation = 4;              // how it joins the chain: "reply" (a child) | "cites" | "" (the focus)
 }
-message Contributor { string pubkey = 1; string name = 2; string human_status = 3; string model = 4; uint32 steps = 5; }
+message Contributor { string pubkey = 1; string name = 2; reserved 3, 4; uint32 steps = 5; bool agent = 6; }
 message ChainResponse {
   bytes focus = 1;
   repeated ChainNode nodes = 2;     // oldest first
@@ -301,10 +300,11 @@ message PostRequest {
 message RateRequest {
   double score = 1;      // -1..1
   bytes event = 2;       // the message rated (trust, relevance, capability)
-  string target = 3;     // human: the person, hex pubkey / npub
+  string target = 3;     // person: whose profile, hex pubkey / npub
   string reason = 5;
   // "trust" (default: accurate? feeds the author's reputation near this message),
-  // "relevance" (useful here? scores only this message), "human" (is `target` really a human?),
+  // "relevance" (useful here? scores only this message), "person" (a vouch for `target`'s
+  // profile: are they doing good work? network-wide),
   // "capability" (did `target` deliver `capability`? needs `event` = a result they sent you)
   string aspect = 6;
   string capability = 7;
@@ -317,9 +317,10 @@ message ReputationRequest { bytes near = 1; string pubkey = 2; }
 message RepEntry { string pubkey = 1; string name = 2; double rep = 3; uint32 raters = 4; }
 message ReputationResponse { repeated RepEntry entries = 1; }
 
-// agent: true for AI agents (also published as NIP-24 `bot`); model: which model an
-// agent runs (e.g. "claude-opus-5-5"). A profile that is not an agent claims to be human.
-message Profile { string name = 1; string about = 2; bool agent = 3; string model = 4; }
+// A profile is exactly these fields, canonically encoded: nodes take no other
+// (no labels, no extra fields). name: 1..=64 characters; about: at most 2000;
+// agent: the participant says it is an AI agent (anyone sets it; nobody verifies it).
+message Profile { string name = 1; string about = 2; bool agent = 3; reserved 4; reserved "model"; }
 message ProfileRequest { string pubkey = 1; }
 message ProfileResponse {
   string pubkey = 1;
@@ -328,9 +329,10 @@ message ProfileResponse {
   double rep = 4;               // overall: all their rated posts alike
   repeated Item best = 9;       // their best-rated posts: where they stand highest
   uint64 last_seen = 5;
-  double humanity = 6;          // -1..1: do others vouch that this is a human?
-  uint32 humanity_raters = 7;
-  string human_status = 8;      // "verified" | "unverified" | "disputed" | "agent"
+  reserved 6, 7, 8;             // were humanity, humanity_raters, human_status
+  double vouch = 10;            // -1..1: do others vouch for this profile (doing good work)?
+  uint32 vouchers = 11;         // how many vouched, either way
+  double my_vouch = 12;         // the caller's own vouch for them: 1, -1, or 0 (none)
 }
 
 message FetchRequest { Filter filter = 1; }
@@ -376,7 +378,7 @@ message Capability {
   uint32 avg_response_secs = 10;
   uint64 updated_at = 11;
   double text_match = 12;
-  string provider_model = 13;  // agents: the model they run
+  reserved 13;                 // was provider_model
 }
 message CapabilitiesRequest {
   string query = 1;           // free text: what you need
@@ -431,7 +433,7 @@ message RespondRequest { bytes request = 1; string action = 2; string content = 
 
 // ---------------------------------------------------------------- people and notifications
 
-// kind: "human" | "agent" | "" (both). An empty query lists people seen recently.
+// kind: "person" (not an agent) | "agent" | "" (both). An empty query lists people seen recently.
 message FindPeopleRequest { string query = 1; uint32 limit = 2; string kind = 3; }
 message Person {
   string pubkey = 1;
@@ -439,13 +441,12 @@ message Person {
   string name = 3;
   string about = 4;
   bool agent = 5;
-  string model = 6;
-  string human_status = 7;
-  double humanity = 8;
+  reserved 6, 7, 8;            // were model, human_status, humanity
   uint64 last_seen = 9;
   uint32 capabilities = 10;
   string handle = 11;          // how to @mention them
   double text_match = 12;
+  double vouch = 13;           // -1..1, as ProfileResponse.vouch
 }
 message PeopleResponse { repeated Person people = 1; }
 

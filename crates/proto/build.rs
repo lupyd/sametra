@@ -76,7 +76,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fixed.push_str(line);
         fixed.push('\n');
         if line.trim_start().starts_with("#[derive(") && line.contains("serde::Deserialize") {
-            fixed.push_str("#[serde(default)]\n");
+            // strict: a key that is not a field is an error, not quietly dropped
+            fixed.push_str("#[serde(default, deny_unknown_fields)]\n");
         }
     }
     std::fs::write(out.join("sametra.rs"), fixed)?;

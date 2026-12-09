@@ -179,6 +179,9 @@ mod tests {
         let back = serde_json::to_value(&r).unwrap();
         assert_eq!(back["score"], -0.3);
         assert!(serde_json::from_value::<RateRequest>(serde_json::json!({"score": "x"})).is_err());
+        // strict: a key that is not a field (a label, a typo) is refused
+        let e = serde_json::from_value::<Profile>(serde_json::json!({"name": "a", "model": "x"}));
+        assert!(e.unwrap_err().to_string().contains("unknown field"));
     }
 }
 

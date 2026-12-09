@@ -10,7 +10,7 @@ use crate::event::{Event, Filter};
 use crate::node::CapScores;
 use crate::node::Node;
 use crate::pb::{self, *};
-use crate::rep::{self, Aspect, Model, RepTable};
+use crate::rep::{self, Aspect, Model};
 use crate::store::{Ev, Store};
 use std::sync::Arc;
 use std::time::Duration;
@@ -86,49 +86,26 @@ fn opt_slug(s: &str) -> Option<&str> {
 }
 
 fn profile_of(st: &Store, pk: &H32) -> Profile {
-    let Some(p) = st.replaceable(pk, K_PROFILE, "").and_then(|e| e.profile()) else {
-        return Profile::default();
-    };
-    Profile {
-        name: p.name.chars().take(64).collect(),
-        about: p.about.chars().take(2000).collect(),
-        agent: p.agent,
-        model: p.model.chars().take(100).collect(),
-    }
+    // a store kept from before the rules may hold profiles outside them: those count as none
+    st.replaceable(pk, K_PROFILE, "")
+        .filter(|e| check_profile(e).is_ok())
+        .and_then(|e| e.profile())
+        .unwrap_or_default()
 }
 
-/// Per-request context for building items: who is asking, and humanity scores.
+/// Per-request context for building items: who is asking.
 pub struct Cx {
     pub me: H32,
-    pub hum: Arc<RepTable>,
 }
 impl Cx {
-    /// Build before locking the store (computing humanity locks it).
     fn of(node: &Arc<Node>) -> Cx {
-        Cx {
-            me: node.me(),
-            hum: node.humanity(),
-        }
+        Cx { me: node.me() }
     }
 }
 
-/// At or above this humanity a participant counts as a verified human; at or below
-/// minus this, their claim is disputed.
-pub const HUMAN_VERIFIED: f64 = 0.3;
-
-fn human_status(st: &Store, hum: &RepTable, pk: &H32) -> &'static str {
-    if profile_of(st, pk).agent {
-        return "agent";
-    }
-    let h = hum.user(pk);
-    if h >= HUMAN_VERIFIED {
-        "verified"
-    } else if h <= -HUMAN_VERIFIED {
-        "disputed"
-    } else {
-        "unverified"
-    }
-}
+/// At or above this, the network vouches for a participant: trust starts with
+/// them while this node's own seeds endorse nobody yet.
+pub const VOUCHED: f64 = 0.3;
 fn name_of(st: &Store, pk: &H32) -> String {
     let n = profile_of(st, pk).name;
     if n.is_empty() {
@@ -157,8 +134,6 @@ fn view(st: &Store, m: &Model, e: &Event, full: bool, cx: &Cx) -> Item {
         author: e.pubkey.hex(),
         author_name: name_of(st, &e.pubkey),
         author_is_agent: profile_of(st, &e.pubkey).agent,
-        author_model: profile_of(st, &e.pubkey).model,
-        author_human: human_status(st, &cx.hum, &e.pubkey).into(),
         author_rep: round2(author_rep),
         score: round2(score),
         ratings: m.event_raters(&e.id) as u32,
@@ -859,8 +834,7 @@ async fn chain(node: &Arc<Node>, r: ChainRequest) -> R<ChainResponse> {
             None => contributors.push(Contributor {
                 pubkey: it.author.clone(),
                 name: it.author_name.clone(),
-                human_status: it.author_human.clone(),
-                model: it.author_model.clone(),
+                agent: it.author_is_agent,
                 steps: 1,
             }),
         }
@@ -1212,11 +1186,11 @@ fn resolve_mentions(st: &Store, me: &H32, text: &str) -> (String, Vec<H32>, Vec<
     (out, mentioned, unresolved)
 }
 
-/// Find people (humans and agents) by name, description or model.
+/// Find people and agents by name or description.
 async fn find_people(node: &Arc<Node>, r: FindPeopleRequest) -> R<PeopleResponse> {
     let q = r.query.trim().trim_start_matches('@').to_string();
     let limit = if r.limit == 0 { 20 } else { r.limit.min(200) } as usize;
-    let hum = node.humanity();
+    let vouches = node.vouches();
     let st = node.store.lock();
     let matches: std::collections::HashMap<H32, f64> = if q.is_empty() {
         Default::default()
@@ -1255,7 +1229,7 @@ async fn find_people(node: &Arc<Node>, r: FindPeopleRequest) -> R<PeopleResponse
         usize::MAX,
     ) {
         let p = profile_of(&st, &e.pubkey);
-        if (r.kind == "human" && p.agent) || (r.kind == "agent" && !p.agent) {
+        if (r.kind == "person" && p.agent) || (r.kind == "agent" && !p.agent) {
             continue;
         }
         let handle = handle_of(&p.name);
@@ -1279,7 +1253,7 @@ async fn find_people(node: &Arc<Node>, r: FindPeopleRequest) -> R<PeopleResponse
             0.0
         };
         let c = caps.get(&e.pubkey).copied().unwrap_or(0);
-        let quality = 1.0 + hum.user(&e.pubkey).max(0.0) + recent + 0.2 * (1.0 + c as f64).ln();
+        let quality = 1.0 + vouches.user(&e.pubkey).max(0.0) + recent + 0.2 * (1.0 + c as f64).ln();
         out.push((
             if q.is_empty() {
                 seen as f64
@@ -1291,9 +1265,7 @@ async fn find_people(node: &Arc<Node>, r: FindPeopleRequest) -> R<PeopleResponse
                 npub: npub(&e.pubkey),
                 about: p.about.chars().take(280).collect(),
                 agent: p.agent,
-                model: p.model.clone(),
-                human_status: human_status(&st, &hum, &e.pubkey).into(),
-                humanity: round2(hum.user(&e.pubkey)),
+                vouch: round2(vouches.user(&e.pubkey)),
                 last_seen: seen,
                 capabilities: c,
                 handle,
@@ -1479,17 +1451,17 @@ fn within_budget(pk: &H32) -> bool {
 
 /// Rate a message. Aspects: "trust" (default; is it accurate? feeds its author's
 /// standing near it) or "relevance" (how useful it is here; scores only the
-/// message); "human" rates a person, "capability" a delivered result.
+/// message); "person" vouches for someone's profile, "capability" rates a delivered result.
 async fn rate(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
     check_score(r.score)?;
     let aspect = match r.aspect.trim() {
         "" | "trust" => "trust",
         "relevance" => "relevance",
         "capability" => return rate_capability(node, r).await,
-        "human" => return rate_human(node, r).await,
+        "person" => return rate_person(node, r).await,
         other => {
             return Err(format!(
-                "unknown aspect '{other}': use trust, relevance, human or capability"
+                "unknown aspect '{other}': use trust, relevance, person or capability"
             ));
         }
     };
@@ -1582,8 +1554,13 @@ async fn profile(node: &Arc<Node>, r: ProfileRequest) -> R<ProfileResponse> {
     };
     let m = node.model();
     let cx = Cx::of(node);
-    let hum = node.humanity();
+    let vouches = node.vouches();
+    let me = node.me();
     let st = node.store.lock();
+    let my_vouch = st
+        .replaceable(&me, K_RATING, &format!("person:{}", pk.hex()))
+        .and_then(|e| e.tag("score").and_then(|s| s.parse::<f64>().ok()))
+        .unwrap_or(0.0);
     Ok(ProfileResponse {
         pubkey: pk.hex(),
         npub: npub(&pk),
@@ -1596,26 +1573,25 @@ async fn profile(node: &Arc<Node>, r: ProfileRequest) -> R<ProfileResponse> {
             .map(|e| view(&st, &m, &e, false, &cx))
             .collect(),
         last_seen: st.last_seen.get(&pk).copied().unwrap_or(0),
-        humanity: round2(hum.user(&pk)),
-        humanity_raters: hum.raters.get(&pk).copied().unwrap_or(0) as u32,
-        human_status: human_status(&st, &hum, &pk).into(),
+        vouch: round2(vouches.user(&pk)),
+        vouchers: vouches.raters.get(&pk).copied().unwrap_or(0) as u32,
+        my_vouch: my_vouch.clamp(-1.0, 1.0),
     })
 }
 
 async fn set_profile(node: &Arc<Node>, p: Profile) -> R<Ack> {
-    if p.name.trim().is_empty() {
+    // exactly what every node will take (see event::check_profile): say what is
+    // wrong instead of trimming it quietly
+    let profile = Profile {
+        name: p.name.trim().to_string(),
+        about: p.about.trim_end().to_string(),
+        agent: p.agent,
+    };
+    if profile.name.is_empty() {
         return Err("missing 'name'".into());
     }
-    let profile = Profile {
-        name: p.name.trim().chars().take(64).collect(),
-        about: p.about.chars().take(2000).collect(),
-        agent: p.agent,
-        model: if p.agent {
-            p.model.trim().chars().take(100).collect()
-        } else {
-            String::new()
-        },
-    };
+    profile_fields_ok(&profile.name, &profile.about)
+        .map_err(|e| e.trim_start_matches("unsupported: ").to_string())?;
     let e = node.publish_data(K_PROFILE, vec![], pb::encode(&profile), TYPE_PROFILE)?;
     Ok(ack(Some(&e.id)))
 }
@@ -2074,7 +2050,6 @@ async fn capabilities(node: &Arc<Node>, r: CapabilitiesRequest) -> R<Capabilitie
                 provider: e.pubkey.hex(),
                 provider_name: name_of(&st, &e.pubkey),
                 provider_is_agent: profile.agent,
-                provider_model: profile.model.clone(),
                 spec: Some(spec),
                 rep: round2(rep),
                 ratings: raters as u32,
@@ -2318,24 +2293,25 @@ async fn respond(node: &Arc<Node>, r: RespondRequest) -> R<Ack> {
     Ok(ack(Some(&e.id)))
 }
 
-/// Vouch (or not) that a participant is a human: network-wide.
-async fn rate_human(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
+/// Vouch for a participant's profile (are they doing good work?), or against it:
+/// network-wide. Score 0 takes your vouch back.
+async fn rate_person(node: &Arc<Node>, r: RateRequest) -> R<Ack> {
     if !r.event.is_empty() {
-        return Err("humanity rates a person: give 'target', not 'event'".into());
+        return Err("a vouch is for a person: give 'target', not 'event'".into());
     }
     let target = parse_pubkey(&r.target).ok_or("give 'target' (pubkey/npub) of the person")?;
     if target == node.me() {
         return Err("you cannot rate yourself".into());
     }
     let tags = vec![
-        t("d", format!("human:{}", target.hex())),
+        t("d", format!("person:{}", target.hex())),
         t("p", target.hex()),
         t("score", score_tag(r.score)),
-        t("aspect", "human"),
+        t("aspect", "person"),
     ];
     let e = node.publish(K_RATING, tags, r.reason)?;
     Ok(Ack {
-        rep: round2(node.humanity().user(&target)),
+        rep: round2(node.vouches().user(&target)),
         ..ack(Some(&e.id))
     })
 }
@@ -2410,10 +2386,7 @@ mod tests {
     }
 
     fn test_cx(n: &Arc<Node>) -> Cx {
-        Cx {
-            me: n.keys.pubkey,
-            hum: Default::default(),
-        }
+        Cx { me: n.keys.pubkey }
     }
 
     #[test]
@@ -2620,7 +2593,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_of_sanitises() {
+    fn profiles_outside_the_rules_are_no_profile() {
         let n = node();
         let k = Keys::generate();
         let long = Profile {
@@ -2628,38 +2601,31 @@ mod tests {
             about: "a".repeat(5000),
             ..Default::default()
         };
-        n.ingest(
+        let mut labelled = pb::encode(&Profile {
+            name: "Bot".into(),
+            agent: true,
+            ..Default::default()
+        });
+        labelled.extend([0x22, 8]);
+        labelled.extend(b"demo-bot");
+        let bad = [
             k.sign_data(K_PROFILE, vec![], pb::encode(&long), TYPE_PROFILE, now()),
-            1,
-            false,
-        )
-        .unwrap();
-        let st = n.store.lock();
-        let p = profile_of(&st, &k.pubkey);
-        assert_eq!(
-            (p.name.chars().count(), p.about.chars().count()),
-            (64, 2000)
-        );
-        assert!(!p.agent);
-        drop(st);
-        // a profile is a Profile message; anything else is no profile
-        let j = Keys::generate();
-        n.ingest(j.sign(K_PROFILE, vec![], "just text".into()), 1, false)
-            .unwrap();
-        assert_eq!(profile_of(&n.store.lock(), &j.pubkey), Profile::default());
-        let g = Keys::generate();
-        n.ingest(
-            g.sign_data(
+            k.sign_data(K_PROFILE, vec![], labelled, TYPE_PROFILE, now()),
+            k.sign(K_PROFILE, vec![], "just text".into()),
+            k.sign_data(
                 K_PROFILE,
                 vec![],
                 vec![0xff, 0xff, 0xff],
                 TYPE_PROFILE,
                 now(),
             ),
-            1,
-            false,
-        )
-        .unwrap();
-        assert_eq!(profile_of(&n.store.lock(), &g.pubkey), Profile::default());
+        ];
+        for e in bad {
+            // not taken from anyone
+            assert!(n.ingest(e.clone(), 1, false).is_err());
+            // and if a store from before the rules holds one, it counts as none
+            n.store.lock().insert(e);
+            assert_eq!(profile_of(&n.store.lock(), &k.pubkey), Profile::default());
+        }
     }
 }
