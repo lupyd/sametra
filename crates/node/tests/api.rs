@@ -1076,7 +1076,11 @@ async fn vouches_are_for_profiles_and_the_agent_flag_is_a_toggle() {
     )
     .await;
     let p: pb::ProfileResponse = n.ok("profile", &prof(&alice)).await;
-    assert_eq!(p.my_vouch, 0.0, "replaced, not added");
+    assert_eq!(
+        (p.my_vouch, p.vouchers),
+        (0.0, 6),
+        "replaced, and taken back"
+    );
     for (r, says) in [
         (
             pb::RateRequest {

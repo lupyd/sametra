@@ -623,6 +623,8 @@ pub fn vouches(ratings: &[Ev]) -> RepTable {
     let votes: Vec<(H32, H32, f64)> = v
         .into_iter()
         .map(|((a, b), (s, n))| (a, b, s / n as f64))
+        // a vouch of 0 is one taken back: no vote, and not a voucher
+        .filter(|(_, _, s)| *s != 0.0)
         .collect();
     let mut t = RepTable {
         user: fixed_point(&votes),

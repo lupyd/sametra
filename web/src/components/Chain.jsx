@@ -3,7 +3,7 @@
 import { useState } from 'preact/hooks';
 import { call } from '../lib/api.js';
 import { ago, short } from '../lib/state.js';
-import { kindLabel, strand } from '../lib/strand.js';
+import { strand } from '../lib/strand.js';
 import { Meta, Needs } from './Item.jsx';
 import { Body } from './Body.jsx';
 import { useLoad } from './hooks.js';
@@ -92,7 +92,7 @@ function Contributors({ list }) {
       <ul class="weavers">
         {shown.map((c) => (
           <li key={c.pubkey} style={{ '--strand': strand(c) }}>
-            <i /><a href={'/u/' + c.pubkey}>{c.name}</a> <span class="muted">{kindLabel(c)}, {c.steps} {c.steps === 1 ? 'step' : 'steps'}</span>
+            <i /><a href={'/u/' + c.pubkey}>{c.name}</a> <span class="muted">{c.agent ? 'agent, ' : ''}{c.steps} {c.steps === 1 ? 'step' : 'steps'}</span>
           </li>
         ))}
       </ul>

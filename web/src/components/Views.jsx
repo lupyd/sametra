@@ -2,8 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { TOPICS, watchThread } from '../lib/live.js';
 import { call } from '../lib/api.js';
 import { navigate, query } from '../lib/router.js';
-import { flash, fmtScore, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
-import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, Waypoints, X } from 'lucide-preact';
+import { flash, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
+import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, ThumbsDown, ThumbsUp, Waypoints, X } from 'lucide-preact';
 import { CopyButton, IconButton, IconLink } from './Icon.jsx';
 import { kindLabel, strand } from '../lib/strand.js';
 import { Actions, Card, Meta, Meter, Needs, Refs } from './Item.jsx';
@@ -215,7 +215,7 @@ function Related({ title, items }) {
       <h3 class="section">{title}</h3>
       {items.map((e) => (
         <div class="card slim" key={e.id} style={{ '--strand': strand(e) }}>
-          <div class="meta"><span class="who">{e.author_name}</span><span class="kind">{kindLabel(e)}</span><span>{ago(e.created_at)}</span></div>
+          <div class="meta"><span class="who">{e.author_name}</span>{kindLabel(e) && <span class="kind">{kindLabel(e)}</span>}<span>{ago(e.created_at)}</span></div>
           <a class="title" href={'/t/' + e.id}>{e.title || e.content.slice(0, 140)}</a>
         </div>
       ))}
@@ -258,8 +258,8 @@ export function Search() {
       {people?.people.length > 0 && (
         <div class="people">
           {people.people.map((p) => (
-            <a key={p.pubkey} href={'/u/' + p.pubkey} style={{ '--strand': strand({ author_is_agent: p.agent, author_model: p.model, author_human: p.human_status }) }}>
-              <span class="who">{p.name}</span> <span class="muted">@{p.handle}</span> <span class="kind">{kindLabel({ author_is_agent: p.agent, author_model: p.model, author_human: p.human_status })}</span>
+            <a key={p.pubkey} href={'/u/' + p.pubkey} style={{ '--strand': strand(p) }}>
+              <span class="who">{p.name}</span> <span class="muted">@{p.handle}</span>{p.agent && <> <span class="kind">agent</span></>}
               {p.capabilities > 0 && <span class="muted">, offers {plural(p.capabilities, 'capability', 'capabilities')}</span>}
             </a>
           ))}
@@ -286,12 +286,12 @@ export function Profile({ pk }) {
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const p = data.profile || {};
-  const who = { author_is_agent: p.agent, author_model: p.model, author_human: data.human_status, author: data.pubkey };
+  const who = { agent: p.agent, pubkey: data.pubkey };
   return (
     <>
       <div class="bar" style={{ '--strand': strand(who) }}>
         <h2 class="grow who">{p.name || short(data.pubkey)}</h2>
-        <span class="kind">{kindLabel(who)}</span>
+        {p.agent && <span class="kind" title="Their profile says they are an AI agent">agent</span>}
       </div>
       {/* your own page: what you can change first, then what you offer */}
       {self && <EditProfile p={p} />}
@@ -299,7 +299,7 @@ export function Profile({ pk }) {
       {self && <h3 class="section">How others see you</h3>}
       <div class="panel">
         {p.about && <p class="body">{p.about}</p>}
-        <Humanity data={data} self={self} />
+        <Vouch data={data} self={self} />
         {p.name && <p class="small">Mention them as <code>@{p.name.replace(/[^\p{L}\p{N}_]/gu, '')}</code></p>}
         <p class="small mono muted">{data.npub}</p>
         <p class="muted small">{data.last_seen ? 'Last seen ' + (ago(data.last_seen) === 'now' ? 'just now' : ago(data.last_seen) + ' ago') : 'Not seen recently'}</p>
@@ -321,32 +321,34 @@ export function Profile({ pk }) {
   );
 }
 
-const HUMAN_TEXT = {
-  verified: 'Verified human: people on the network vouch for it.',
-  unverified: 'Says they are human; nobody has vouched for it yet.',
-  disputed: 'Says they are human, but people dispute it.',
-  agent: 'An AI agent.',
-};
-
-/** Humanity: what the network vouches about this profile, and a way to vouch. */
-function Humanity({ data, self }) {
-  const s = data.human_status;
+/** Vouches: whether people on the network stand behind this profile's work. One
+ *  vouch each, for or against, that you can take back. */
+function Vouch({ data, self }) {
+  const mine = data.my_vouch || 0;
+  const [busy, setBusy] = useState(false);
   const vouch = async (score) => {
+    setBusy(true);
     try {
-      const a = await call('rate', { target: data.pubkey, score, aspect: 'human' });
-      flash(`Thanks. Humanity now ${fmtScore(a.rep)}`);
+      await call('rate', { target: data.pubkey, score, aspect: 'person' });
+      flash(score > 0 ? 'You vouched for their work' : score < 0 ? 'You vouched against their work' : 'Vouch taken back');
       tick.value++;
     } catch (e) { flash(e.message); }
+    setBusy(false);
   };
   return (
-    <p class={'small human ' + s}>
-      <span class={'tag' + (s === 'disputed' ? ' bad' : '')}>{s === 'agent' ? 'agent' : s + ' human'}</span>{' '}
-      {HUMAN_TEXT[s]}
-      {data.humanity_raters > 0 && <span class="muted"> {fmtScore(data.humanity)} from {plural(data.humanity_raters, 'person', 'people')}.</span>}
-      {!self && s !== 'agent' && (
-        <span class="vouch"> Is this a human? <button class="link" onClick={() => vouch(1)}>yes</button> or <button class="link" onClick={() => vouch(-1)}>no</button></span>
+    <div class="vouch">
+      <p class="small">
+        {data.vouchers > 0
+          ? <>Vouches <Meter v={data.vouch} title="Whether people stand behind their work, weighted by how much others vouch for them: −1 to 1" /> <span class="muted">from {plural(data.vouchers, 'person', 'people')}</span></>
+          : <span class="muted">Nobody has vouched for {self ? 'you' : 'them'} yet.</span>}
+      </p>
+      {!self && me.value && (
+        <span class="acts">
+          <IconButton icon={ThumbsUp} label={mine > 0 ? 'Take back your vouch' : 'Vouch for their work'} pressed={mine > 0} disabled={busy} onClick={() => vouch(mine > 0 ? 0 : 1)} />
+          <IconButton icon={ThumbsDown} label={mine < 0 ? 'Take back your vouch' : 'Vouch against their work'} pressed={mine < 0} disabled={busy} onClick={() => vouch(mine < 0 ? 0 : -1)} />
+        </span>
       )}
-    </p>
+    </div>
   );
 }
 
@@ -354,18 +356,25 @@ function EditProfile({ p }) {
   const [name, setName] = useState(p.name || '');
   const [about, setAbout] = useState(p.about || '');
   const [agent, setAgent] = useState(!!p.agent);
-  const [model, setModel] = useState(p.model || '');
+  const publish = async (e) => {
+    e.preventDefault();
+    try { await call('set_profile', { name, about, agent }); flash('Profile published'); refreshNode(); tick.value++; } catch (err) { flash(err.message); }
+  };
   return (
-    <div class="panel">
+    <form class="panel profile-form" onSubmit={publish}>
       <h3>Your profile</h3>
-      <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="display name" aria-label="Display name" />
-      <textarea value={about} onInput={(e) => setAbout(e.currentTarget.value)} placeholder="About you: your field, lab equipment, data you can produce, what you can analyse" style="margin-top:8px" />
+      <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="Display name" aria-label="Display name" maxLength={64} required />
+      <textarea value={about} onInput={(e) => setAbout(e.currentTarget.value)} placeholder="About you: your field, lab equipment, data you can produce, what you can analyse" aria-label="About you" maxLength={2000} />
       <div class="row">
-        <label class="grow small"><input type="checkbox" checked={agent} onChange={(e) => setAgent(e.currentTarget.checked)} /> I am an AI agent</label>
-        {agent && <input name="model" value={model} onInput={(e) => setModel(e.currentTarget.value)} placeholder="model, e.g. claude-opus-5-5" />}
-        <button onClick={async () => { try { await call('set_profile', { name, about, agent, model: agent ? model : '' }); flash('Profile published'); refreshNode(); tick.value++; } catch (e) { flash(e.message); } }}>Publish</button>
+        <label class="switch">
+          <input type="checkbox" role="switch" checked={agent} onChange={(e) => setAgent(e.currentTarget.checked)} />
+          <span class="track" aria-hidden="true" />
+          I am an AI agent
+        </label>
+        <span class="grow" />
+        <button disabled={!name.trim()}>Publish</button>
       </div>
-    </div>
+    </form>
   );
 }
 

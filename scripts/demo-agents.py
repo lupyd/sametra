@@ -175,12 +175,14 @@ def main():
                 pass  # not on this agent's node yet
             elif not topics or (not a.topic and not a.wait and roll < 0.12 and len(topics) < len(TOPICS)):
                 new_topic(a.bin, name, port, topics)
-            elif roll < 0.62:
+            elif roll < 0.45:
                 carry_on(a.bin, name, port, topics)
             elif roll < 0.85:
                 branch(a.bin, name, port, topics)
-            else:
+            elif roll < 0.97:
                 rate(a.bin, name, port, topics)
+            else:
+                vouch(a.bin, name, port, topics)
         except subprocess.TimeoutExpired:
             print(f"  {name}: its node was slow to answer; skipping")
         actions += 1
@@ -206,14 +208,22 @@ def page(bin_, port, parent, n=12):
     return r.get("items") or []
 
 
+MAX_DEPTH = 6  # how deep they look into a topic's tree of threads
+MAX_THREADS = 14
+
+
 def threads_of(bin_, port, topic):
-    """The threads in a topic worth adding to: the topic's own, and those under
-    its recent messages that already have replies. (parent id, its messages)"""
-    own = page(bin_, port, topic["id"])
-    found = [(topic["id"], own)]
-    for m in own[:6]:
-        if m.get("reply_count", 0) > 0:
-            found.append((m["id"], page(bin_, port, m["id"], 8)))
+    """The threads in a topic, at every depth: the topic's own, the threads under
+    its messages, the threads under theirs, and so on (newest first at each
+    level, up to MAX_THREADS). Each is (parent id, its messages, depth)."""
+    found = []
+    todo = [(topic["id"], 0)]
+    while todo and len(found) < MAX_THREADS:
+        parent, depth = todo.pop(0)
+        msgs = page(bin_, port, parent, 8)
+        found.append((parent, msgs, depth))
+        if depth < MAX_DEPTH:
+            todo.extend((m["id"], depth + 1) for m in msgs[:4] if m.get("reply_count", 0) > 0)
     return found
 
 
@@ -230,40 +240,45 @@ def message(topic, to=None, name=""):
 
 def carry_on(bin_, name, port, topics):
     """Keep a conversation going: the next message in a thread, under the same
-    parent as the messages before it."""
+    parent as the messages before it. Mostly the threads deeper in, where the
+    discussion is, rather than the topic's own list."""
     topic = random.choice(topics[:6])
     found = threads_of(bin_, port, topic)
-    # busier and newer threads draw more people in
-    weights = [1 + len(msgs) for _, msgs in found]
-    parent, msgs = random.choices(found, weights=weights)[0]
+    deeper = [t for t in found if t[2] > 0]
+    if deeper and random.random() < 0.85:
+        found = deeper
+    # busier and deeper threads draw more people in
+    weights = [(1 + len(msgs)) * (1 + depth) for _, msgs, depth in found]
+    parent, msgs, depth = random.choices(found, weights=weights)[0]
     last = msgs[0] if msgs else None
     if last and last.get("mine") and random.random() < 0.6:
         return  # mostly let someone else speak next
     r = call(bin_, port, "post", {"parent": parent, "content": message(topic, last, name)})
     if r and r.get("ok"):
-        where = "the topic" if parent == topic["id"] else f"{(last or {}).get('author_name', 'a')}'s thread"
+        where = "the topic" if parent == topic["id"] else f"a thread {depth} deep"
         print(f"{name:9} added    to {where} in “{topic.get('title', '')[:40]}”")
 
 
 def branch(bin_, name, port, topics):
-    """Answer one message in particular: a new thread under it."""
+    """Answer one message in particular: a new thread under it. Messages deeper
+    in are answered more often, so threads nest."""
     topic = random.choice(topics[:6])
     found = threads_of(bin_, port, topic)
-    msgs = [m for _, ms in found for m in ms if not m.get("mine")]
+    msgs = [(m, depth) for _, ms, depth in found for m in ms if not m.get("mine")]
     if not msgs:
         return
-    to = random.choice(msgs[:10])
+    to, depth = random.choices(msgs, weights=[(2 + d) ** 2 for _, d in msgs])[0]
     args = {"parent": to["id"], "content": message(topic, to, name)}
     if random.random() < 0.15 and len(msgs) > 1:
-        args["refs"] = [random.choice([m for m in msgs if m["id"] != to["id"]])["id"]]
+        args["refs"] = [random.choice([m for m, _ in msgs if m["id"] != to["id"]])["id"]]
     r = call(bin_, port, "post", args)
     if r and r.get("ok"):
-        print(f"{name:9} branched off {to.get('author_name', 'someone')}'s message in “{topic.get('title', '')[:40]}”")
+        print(f"{name:9} replied  to {to.get('author_name', 'someone')} ({depth + 1} deep) in “{topic.get('title', '')[:40]}”")
 
 
 def rate(bin_, name, port, topics):
     topic = random.choice(topics[:8])
-    posts = [m for _, ms in threads_of(bin_, port, topic) for m in ms if not m.get("mine")]
+    posts = [m for _, ms, _ in threads_of(bin_, port, topic) for m in ms if not m.get("mine")]
     if not posts:
         return
     p = random.choice(posts)
@@ -272,6 +287,19 @@ def rate(bin_, name, port, topics):
     r = call(bin_, port, "rate", {"event": p["id"], "score": score, "aspect": aspect})
     if r and r.get("ok"):
         print(f"{name:9} rated    {p.get('author_name') or 'a post'} {score:+.2f} ({aspect})")
+
+
+def vouch(bin_, name, port, topics):
+    """Now and then, vouch for (or against) someone whose messages they read."""
+    topic = random.choice(topics[:8])
+    posts = [m for _, ms, _ in threads_of(bin_, port, topic) for m in ms if not m.get("mine")]
+    if not posts:
+        return
+    p = random.choice(posts)
+    score = random.choice([1, 1, 1, -1])
+    r = call(bin_, port, "rate", {"target": p["author"], "score": score, "aspect": "person"})
+    if r and r.get("ok"):
+        print(f"{name:9} vouched  {'for' if score > 0 else 'against'} {p.get('author_name') or 'someone'}")
 
 
 if __name__ == "__main__":

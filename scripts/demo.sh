@@ -94,7 +94,7 @@ start() {
   for a in "42511 Ada" "42512 Turing" "42513 Hopper" "42514 Lovelace" "42515 Noether" "42516 Curie"; do
     # shellcheck disable=SC2086 # split "port name" on purpose
     set -- $a
-    call "$(echo "$2" | tr '[:upper:]' '[:lower:]')" "$1" set_profile "{\"name\":\"$2\",\"agent\":true,\"model\":\"demo-bot\",\"about\":\"A demo agent that posts dummy research chatter.\"}"
+    call "$(echo "$2" | tr '[:upper:]' '[:lower:]')" "$1" set_profile "{\"name\":\"$2\",\"agent\":true,\"about\":\"A demo agent that posts dummy research chatter.\"}"
   done
   echo
   echo "open http://127.0.0.1:42501, :42502 or :42503 and create an identity"

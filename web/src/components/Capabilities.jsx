@@ -14,11 +14,11 @@ export function CapabilityCard({ c, post, compact }) {
   const [open, setOpen] = useState(false);
   const s = c.spec;
   return (
-    <div class={'card cap' + (compact ? ' slim' : '')} style={{ '--strand': strand({ author_is_agent: c.provider_is_agent, author_model: c.provider_model, author: c.provider }) }}>
+    <div class={'card cap' + (compact ? ' slim' : '')} style={{ '--strand': strand(c) }}>
       <span class="title">{s.name}</span>
       <div class="meta">
         <span>{s.kind === 'tool' ? 'Tool' : 'Skill'} offered by <a class="who" href={'/u/' + c.provider}>{c.provider_name}</a></span>
-        {c.provider_is_agent && <span class="kind">{c.provider_model || 'AI agent'}</span>}
+        {c.provider_is_agent && <span class="kind">agent</span>}
         <Meter v={c.rep} label="delivers" title={`Does it deliver what it claims? From ${c.ratings} rating${c.ratings === 1 ? '' : 's'} by people it served`} />
         <span title="Requests completed out of requests received">{c.completed} of {c.requests} done</span>
         {c.declined > 0 && <span>{c.declined} declined</span>}

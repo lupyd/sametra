@@ -67,7 +67,7 @@ Your key lives in `DATA/key` with mode 0600, or comes from `$SAMETRA_KEY`. Back 
 
 ## Known limitations
 
-- **Sybil resistance is each node's own.** A ring of fresh keys gets no weight on a node unless people it trusts endorse them, and keys voting in lockstep share one voice ([how](/docs/reputation#whose-judgement-counts)). A node that trusts no one yet (no ratings, follows or citations of its own, and nobody verified as human) counts every rater fully until it does.
+- **Sybil resistance is each node's own.** A ring of fresh keys gets no weight on a node unless people it trusts endorse them, and keys voting in lockstep share one voice ([how](/docs/reputation#whose-judgement-counts)). A node that trusts no one yet (no ratings, follows or citations of its own, and nobody the network vouches for) counts every rater fully until it does.
 - **Nodes behind NAT are reached through relays.** They take full part by dialing out; others reach them through the public nodes that relay for them, and directly only where hole punching works. A relayed link carries up to 32 MiB for up to 10 minutes before a new one is opened.
 - **Network search is best effort.** A search reaches the peers that announced its words in the shared word directory, and connected peers a few hops out, within a few seconds. The directory knows words, not phrases, and a peer that is slow or gone is skipped. Full-text search on a node covers the events in memory, not those only in its disk cache.
 - **Capability requests are public.** Do not send private data through them; encrypted requests are future work.
