@@ -30,6 +30,8 @@
     "@lupyd/sametra-linux-x64": "0.1.0",
     "@lupyd/sametra-linux-arm64": "0.1.0",
     "@lupyd/sametra-darwin-x64": "0.1.0",
-    "@lupyd/sametra-darwin-arm64": "0.1.0"
+    "@lupyd/sametra-darwin-arm64": "0.1.0",
+    "@lupyd/sametra-win32-x64": "0.1.0",
+    "@lupyd/sametra-win32-arm64": "0.1.0"
   }
 }

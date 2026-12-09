@@ -25,6 +25,15 @@ pkg-url = "{ repo }/releases/download/v{ version }/sametra-{ target }.tar.gz"
 bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "tgz"
 
+# Windows builds come as .zip
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/sametra-{ target }.zip"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/sametra-{ target }.zip"
+pkg-fmt = "zip"
+
 [features]
 default = ["tls", "mcp-http", "ipfs", "embed"]
 tls = ["sametra-transport/tls", "sametra-mcp/tls"]

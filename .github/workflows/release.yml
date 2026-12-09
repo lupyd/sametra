@@ -76,6 +76,9 @@ jobs:
           - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, tool: zigbuild }
           - { os: macos-14, target: aarch64-apple-darwin, tool: cargo }
           - { os: macos-14, target: x86_64-apple-darwin, tool: cargo }
+          # Windows, with the C runtime linked in: one .exe, nothing to install
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, tool: cargo }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, tool: cargo }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -100,19 +103,34 @@ jobs:
         run: |
           build=build
           [ "${{ matrix.tool }}" = zigbuild ] && build=zigbuild
+          case "${{ matrix.target }}" in
+            *-windows-msvc) export RUSTFLAGS="-C target-feature=+crt-static" ;;
+          esac
           cargo $build --release --locked --target ${{ matrix.target }} -p sametra -p sametra-mcp
       - name: Package
         shell: bash
         run: |
           t=${{ matrix.target }}
           dir=target/$t/release
-          "$dir/sametra" --version || echo "(built for another architecture, so not run here)"
-          tar -czf sametra-$t.tar.gz -C "$dir" sametra sametra-mcp
-          shasum -a 256 sametra-$t.tar.gz > sametra-$t.tar.gz.sha256
+          case "$t" in
+            *-windows-*)
+              # it must start where it was built: a missing DLL fails here
+              "$dir/sametra.exe" --version
+              (cd "$dir" && 7z a -tzip "$OLDPWD/sametra-$t.zip" sametra.exe sametra-mcp.exe >/dev/null)
+              sha256sum sametra-$t.zip > sametra-$t.zip.sha256
+              ;;
+            *)
+              "$dir/sametra" --version || echo "(built for another architecture, so not run here)"
+              tar -czf sametra-$t.tar.gz -C "$dir" sametra sametra-mcp
+              shasum -a 256 sametra-$t.tar.gz > sametra-$t.tar.gz.sha256
+              ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: sametra-${{ matrix.target }}
-          path: sametra-${{ matrix.target }}.tar.gz*
+          path: |
+            sametra-${{ matrix.target }}.tar.gz*
+            sametra-${{ matrix.target }}.zip*
 
   github:
     needs: [version, build]
@@ -232,7 +250,7 @@ jobs:
           fi
           # platform packages first: the launcher depends on them. A version
           # already on npm (a re-run) is skipped; any other failure fails the job.
-          for d in npm/dist/linux-x64 npm/dist/linux-arm64 npm/dist/darwin-x64 npm/dist/darwin-arm64 npm/dist/sametra; do
+          for d in npm/dist/linux-x64 npm/dist/linux-arm64 npm/dist/darwin-x64 npm/dist/darwin-arm64 npm/dist/win32-x64 npm/dist/win32-arm64 npm/dist/sametra; do
             name=$(node -p "require('./$d/package.json').name")
             if npm view "$name@${{ needs.version.outputs.version }}" version >/dev/null 2>&1; then
               echo "$name@${{ needs.version.outputs.version }} is already published"
