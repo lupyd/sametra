@@ -196,9 +196,11 @@ async fn spa_renders_node_data() {
     assert!(help.contains("Plasma marker assay"));
     let thread = run(&format!("/t/{}", hexid(&need.id))).await.unwrap();
     assert!(thread.contains("Who can help") && thread.contains("proteomics"));
-    // the node panel, public, on the account page
-    let account = run("/account").await.unwrap();
-    assert!(account.contains("This node") && account.contains("reading as a guest"));
+    // the node panel, public, at /node; a guest's profile page says how to take part
+    let node = run("/node").await.unwrap();
+    assert!(node.contains("This node"));
+    let me = run("/me").await.unwrap();
+    assert!(me.contains("reading as a guest"));
     let search = run("/search?q=marker&scope=network").await.unwrap();
     assert!(search.contains("Who can quantify marker X?") && search.contains("best effort"));
     let within = run(&format!("/search?q=assay&w={}", hexid(&root.id)))
