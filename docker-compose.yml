@@ -56,8 +56,10 @@ services:
       # SAMETRA_EMBED_MODEL: nomic-embed-text
     command: ["run", "--listen", "0.0.0.0:42424"]
     ports:
-      # the app, the API, the nostr relay and /ipfs/ on one port; only on this
-      # machine by default (write tools trust localhost; see the docs on security)
+      # the app, the API, the nostr relay and /ipfs/ on one port. Only on this
+      # machine by default: put a TLS reverse proxy in front (it must pass
+      # WebSocket upgrades), or publish "42424:42424" with --tls-cert/--tls-key.
+      # Exposing it is safe: the node's own key and management need its API token.
       - "127.0.0.1:42424:42424"
       # libp2p (QUIC): other nodes reach this one here
       - "42424:42424/udp"
