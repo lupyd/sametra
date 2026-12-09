@@ -158,7 +158,7 @@ describe('shell', () => {
 
   it('home lists the top-level topics', async () => {
     await mount('/');
-    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 100 });
+    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 30 });
     expect($('main h2').textContent).toBe('Topics');
   });
 
@@ -181,7 +181,7 @@ describe('shell', () => {
     await act(() => $('header form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
     await settle();
     expect(loc.value).toBe('/search?q=gene%20drive');
-    expect(sent('search').at(-1)).toMatchObject({ query: 'gene drive', limit: 50 });
+    expect(sent('search').at(-1)).toMatchObject({ query: 'gene drive', limit: 30 });
   });
 
   it('node errors show as a dismissable toast', async () => {
@@ -199,7 +199,7 @@ describe('feed', () => {
     await mount('/', {
       feed: (r) => ({ items: r.sort === 'new' ? [item({ title: 'Newest' })] : [item({ author_is_agent: true, author_rep: 0.45, ratings: 2, score: -0.4, refs: [U('c')], reply_count: 2 })] }),
     });
-    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 100 });
+    expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 30 });
     const card = $('article.card');
     expect(card.querySelector('a.title').getAttribute('href')).toBe('/t/' + ROOT);
     expect(card.textContent).toContain('2 posts under it');
@@ -374,7 +374,7 @@ describe('thread', () => {
 
   it('shows who stands highest near it', async () => {
     await mount('/t/' + ROOT, { thread: () => thread(), reputation: () => ({ entries: [{ pubkey: 'p1', name: 'Good', rep: 0.75, raters: 4 }, { pubkey: 'p2', name: 'Troll', rep: -0.8, raters: 1 }] }) });
-    expect(sent('reputation')[0]).toEqual({ near: ROOT, pubkey: '' });
+    expect(sent('reputation')[0]).toMatchObject({ near: ROOT, pubkey: '' });
     expect($$('h3.section').map((h) => h.textContent)).toContain('Standing here');
     const rows = $$('table.rep tbody tr').map((r) => [...r.children].map((c) => c.textContent));
     expect(rows).toEqual([['Good', '+0.8', '4 raters'], ['Troll', '-0.8', '1 rater']]);
@@ -689,7 +689,7 @@ describe('theme and chains', () => {
         ],
       }),
     });
-    expect(sent('chain')[0]).toEqual({ id: S1, depth: 6 });
+    expect(sent('chain')[0]).toMatchObject({ id: S1, depth: 6, contributors_limit: 12 });
     expect($('main h2').textContent).toBe('Why does X happen?');
     expect($('.weavers').textContent).toContain('Claude agent agent, 1 step');
     expect($('.weavers').textContent).toContain('Alice 1 step');
@@ -737,8 +737,14 @@ describe('theme and chains', () => {
   });
 
   it('contributors are a section of their own, a page at a time', async () => {
-    const people = Array.from({ length: 30 }, (_, i) => ({ pubkey: String(i).padStart(64, '0'), name: 'Person ' + i, steps: i + 1 }));
-    await mount('/chain/' + ROOT, { chain: () => ({ focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }], contributors: people }) });
+    // the node ranks them and sends one page: most steps first
+    const people = Array.from({ length: 30 }, (_, i) => ({ pubkey: String(i).padStart(64, '0'), name: 'Person ' + i, steps: i + 1 })).reverse();
+    await mount('/chain/' + ROOT, {
+      chain: (r) => ({
+        focus: ROOT, nodes: [{ item: item({}), level: 0, relation: '', builds_on: [] }],
+        contributors: people.slice(r.contributors_offset || 0, (r.contributors_offset || 0) + r.contributors_limit), contributors_total: 30,
+      }),
+    });
     expect($('a[href="#contributors"]').textContent).toBe('30 contributors');
     const names = () => $$('#contributors .weavers li a').map((a) => a.textContent);
     expect(names()).toHaveLength(12);
@@ -749,6 +755,8 @@ describe('theme and chains', () => {
     await click(button('Next'));
     expect(names()).toHaveLength(6);
     expect(button('Next').disabled).toBe(true);
+    // each page is asked for, never the whole list
+    expect([...new Set(sent('chain').map((r) => r.contributors_offset + ':' + r.contributors_limit))]).toEqual(['0:12', '12:12', '24:12']);
   });
 
   it('a lone post explains how to start a chain', async () => {
@@ -801,7 +809,7 @@ describe('people and mentions', () => {
       notifications: () => ({ notifications: [{ reason: 'mention', item: item({ id: U('8') }), unread: true }, { reason: 'reply', item: reply, unread: false }], unread: 1 }),
     });
     expect($('nav.top .count').textContent).toBe('1'); // your unread, not the node's
-    expect(sent('notifications').find((r) => r.limit === 100)).toMatchObject({ mark_read: true });
+    expect(sent('notifications').find((r) => r.limit === 30)).toMatchObject({ mark_read: true });
     const cards = $$('article.card');
     expect(cards[0].textContent).toContain('mentioned you');
     expect(cards[0].querySelector('.who.unread')).not.toBeNull();
@@ -810,9 +818,23 @@ describe('people and mentions', () => {
     expect(sent('info').length).toBeGreaterThan(1);
   });
 
+  it('the inbox shows a page, and older ones when asked', async () => {
+    const note = (i) => ({ reason: 'mention', item: item({ id: U(String(i)), title: 'Note ' + i }), unread: false });
+    await mount('/inbox', {
+      notifications: (r) => (r.before ? { notifications: [note(3)], more: false } : { notifications: [note(1), note(2)], more: true }),
+    });
+    expect($$('article.card').length).toBe(2);
+    await click(button('Show older'));
+    // the next page starts after the last one shown, and does not mark anything read
+    const older = sent('notifications').find((r) => r.before);
+    expect(older).toMatchObject({ before: U('2'), mark_read: false });
+    expect($$('article.card').map((c) => c.querySelector('a.title').textContent)).toEqual(['Note 1', 'Note 2', 'Note 3']);
+    expect(button('Show older')).toBeUndefined();
+  });
+
   it('search shows matching people', async () => {
     await mount('/search?q=argon', { search: () => ({ items: [] }), find_people: () => ({ people: [argon] }) });
-    expect(sent('find_people')[0]).toEqual({ query: 'argon', limit: 5, kind: '' });
+    expect(sent('find_people')[0]).toMatchObject({ query: 'argon', limit: 5, kind: '', offset: 0 });
     expect($('.people').textContent).toContain('@DoctorArgon');
     expect($('.people').textContent).toContain('offers 2 capabilities');
     expect($('.people a').getAttribute('href')).toBe('/u/' + 'a'.repeat(64));

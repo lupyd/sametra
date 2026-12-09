@@ -349,3 +349,4 @@ button.drift { position: sticky; bottom: 14px; display: block; margin: 8px auto 
 /* touch screens (a coarse pointer, no hover): always shown */
 @media (pointer: coarse) { .reply > .acts, .card > .acts { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .reply > .acts, .card > .acts { transition: none; } }
+.more-row { display: flex; justify-content: center; margin: 14px 0 6px; }

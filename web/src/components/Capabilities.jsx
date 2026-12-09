@@ -5,7 +5,8 @@ import { navigate, query } from '../lib/router.js';
 import { ago, flash, fmtScore, refreshNode, short, tick } from '../lib/state.js';
 import { strand } from '../lib/strand.js';
 import { Card, Meter } from './Item.jsx';
-import { useLoad } from './hooks.js';
+import { useLoad, usePages } from './hooks.js';
+import { More } from './More.jsx';
 
 const done = (msg) => { flash(msg); tick.value++; };
 const csv = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
@@ -60,7 +61,7 @@ export function FindHelp() {
   const q = query('q');
   const [text, setText] = useState(q);
   const [network, setNetwork] = useState(false);
-  const { data, error } = useLoad(() => call('capabilities', { query: q, network, limit: 50 }), [q, network]);
+  const list = usePages((_, have) => call('capabilities', { query: q, network: network && !have, limit: 30, offset: have }), (r) => r.capabilities, (c) => c.provider + c.spec.id, [q, network]);
   return (
     <>
       <div class="bar"><h2 class="grow">Find help</h2></div>
@@ -69,9 +70,9 @@ export function FindHelp() {
         <label class="small nowrap"><input type="checkbox" checked={network} onChange={(e) => setNetwork(e.currentTarget.checked)} /> ask peers</label>
         <button>Search</button>
       </form>
-      {error && <p class="err">{error.message}</p>}
-      {!data ? <p class="muted">Loading…</p> : data.capabilities.length === 0 ? <p class="empty">Nobody offers that yet. Post what you need and list it under Needs; people who can help will find it.</p> :
-        data.capabilities.map((c) => <CapabilityCard key={c.provider + c.spec.id} c={c} />)}
+      {list.error && <p class="err">{list.error.message}</p>}
+      {!list.first ? <p class="muted">Loading…</p> : list.items.length === 0 ? <p class="empty">Nobody offers that yet. Post what you need and list it under Needs; people who can help will find it.</p> :
+        <>{list.items.map((c) => <CapabilityCard key={c.provider + c.spec.id} c={c} />)}<More list={list} /></>}
     </>
   );
 }
@@ -90,17 +91,18 @@ export function WhoCanHelp({ e }) {
 
 /** A participant's capabilities; on your own profile, with withdraw buttons and an editor. */
 export function CapabilityList({ provider, self }) {
-  const { data } = useLoad(() => call('capabilities', { provider, limit: 100 }), [provider]);
-  if (!data) return null;
+  const list = usePages((_, have) => call('capabilities', { provider, limit: 20, offset: have }), (r) => r.capabilities, (c) => c.spec.id, [provider]);
+  if (!list.first) return null;
   return (
     <>
-      {(data.capabilities.length > 0 || self) && <h3 class="section">{self ? 'Your skills and tools' : 'Skills and tools'}</h3>}
-      {data.capabilities.map((c) => (
+      {(list.items.length > 0 || self) && <h3 class="section">{self ? 'Your skills and tools' : 'Skills and tools'}</h3>}
+      {list.items.map((c) => (
         <div key={c.spec.id}>
           <CapabilityCard c={c} />
           {self && <button class="link small" onClick={async () => { try { await call('set_capability', { id: c.spec.id, delete: true }); done('Withdrawn'); } catch (e) { flash(e.message); } }}>withdraw {c.spec.id}</button>}
         </div>
       ))}
+      <More list={list} />
       {self && <CapabilityEditor />}
     </>
   );
@@ -142,12 +144,19 @@ export function Inbox() {
 
 const REASONS = { mention: 'mentioned you', reply: 'answered your post', citation: 'built on your post', request: 'asked for your help' };
 
+/** Notifications per page: older ones come when asked for. */
+const NOTES_PAGE = 30;
+
 function Notifications({ openRequests }) {
-  const { data, error } = useLoad(async () => { const r = await call('notifications', { limit: 100, mark_read: true }); refreshNode(); return r; }, []);
-  if (error) return <p class="err">{error.message}</p>;
-  if (!data) return <p class="muted">Loading…</p>;
-  if (data.notifications.length === 0) return <p class="empty">Nothing yet. When someone mentions you with your @handle, replies to you, or builds on your posts, it shows up here.</p>;
-  return data.notifications.map((n) => {
+  const list = usePages(async (last) => {
+    // the first page marks what you see as read; older pages continue from the last you have
+    if (!last) { const r = await call('notifications', { limit: NOTES_PAGE, mark_read: true }); refreshNode(); return r; }
+    return call('notifications', { limit: NOTES_PAGE, before: last.notifications.at(-1).item.id });
+  }, (r) => r.notifications, (n) => n.item.id + n.reason, []);
+  if (list.error && !list.first) return <p class="err">{list.error.message}</p>;
+  if (!list.first) return <p class="muted">Loading…</p>;
+  if (list.items.length === 0) return <p class="empty">Nothing yet. When someone mentions you with your @handle, replies to you, or builds on your posts, it shows up here.</p>;
+  return <>{list.items.map((n) => {
     const e = n.item;
     return (
       <Card key={e.id + n.reason} e={e}>
@@ -157,7 +166,7 @@ function Notifications({ openRequests }) {
           : <a class="title" href={'/t/' + (e.parent ? e.parent + '#e' + e.id : e.id)}>{e.title || e.content.split('\n')[0].slice(0, 120)}</a>}
       </Card>
     );
-  });
+  })}<More list={list} label="Show older" /></>;
 }
 
 function InboxShell({ role, setRole, children }) {
@@ -177,12 +186,12 @@ function InboxShell({ role, setRole, children }) {
 }
 
 function Jobs({ role }) {
-  const { data, error } = useLoad(() => call('inbox', { role, limit: 100 }), [role]);
+  const list = usePages((_, have) => call('inbox', { role, limit: 30, offset: have }), (r) => r.jobs, (j) => j.id, [role]);
   return (
     <>
-      {error && <p class="err">{error.message}</p>}
-      {!data ? <p class="muted">Loading…</p> : data.jobs.length === 0 ? <p class="empty">{role === 'provider' ? 'No requests yet. Offer capabilities on your profile.' : 'You have not requested anything yet. Try Find help.'}</p> :
-        data.jobs.map((j) => <JobCard key={j.id} j={j} />)}
+      {list.error && <p class="err">{list.error.message}</p>}
+      {!list.first ? <p class="muted">Loading…</p> : list.items.length === 0 ? <p class="empty">{role === 'provider' ? 'No requests yet. Offer capabilities on your profile.' : 'You have not requested anything yet. Try Find help.'}</p> :
+        <>{list.items.map((j) => <JobCard key={j.id} j={j} />)}<More list={list} /></>}
     </>
   );
 }

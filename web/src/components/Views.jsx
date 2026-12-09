@@ -11,7 +11,8 @@ import { CapabilityList, WhoCanHelp } from './Capabilities.jsx';
 import { Accepts, Body } from './Body.jsx';
 import { MentionHints } from './Mentions.jsx';
 import { following as followed, toggleFollow } from '../lib/identity.js';
-import { useLoad } from './hooks.js';
+import { useLoad, usePages } from './hooks.js';
+import { More } from './More.jsx';
 import { ThreadList } from './Threads.jsx';
 
 const Err = ({ error }) => error && <p class="err">{error.message}</p>;
@@ -41,7 +42,9 @@ function Welcome() {
 export function Feed() {
   const [sort, setSort] = useState('top');
   const [reload, setReload] = useState(0);
-  const { data, error } = useLoad(() => call('feed', { sort, limit: 100 }), [sort, reload]);
+  // a page at a time: "top" by rank (offset), "new" after the last one you have
+  const list = usePages((last, have) => call('feed', { sort, limit: 30, ...(last ? (sort === 'new' ? { after: last.items.at(-1).id } : { offset: have }) : {}) }),
+    (r) => r.items, (e) => e.id, [sort, reload]);
   // new topics, live: say how many arrived rather than move the list under you
   const [fresh, setFresh] = useState(0);
   useEffect(() => watchThread(TOPICS, () => setFresh((n) => n + 1)), []);
@@ -57,9 +60,9 @@ export function Feed() {
         <a class="btn" href="/new"><SquarePen size={15} aria-hidden="true" /> New post</a>
       </div>
       {fresh > 0 && <button class="fresh" onClick={showFresh}>{fresh} new {fresh === 1 ? 'topic' : 'topics'}: show</button>}
-      <Err error={error} />
-      {!data ? <Loading /> : data.items.length === 0 ? <Welcome /> :
-        data.items.map((e) => (
+      <Err error={list.error} />
+      {!list.first ? <Loading /> : list.items.length === 0 ? <Welcome /> :
+        <>{list.items.map((e) => (
           <Card key={e.id} e={e}>
             <Meta e={e} extra={<a href={'/t/' + e.id}>{plural(e.reply_count, 'post', 'posts')} under it</a>} />
             <a class="title" href={'/t/' + e.id}>{titleOf(e)}</a>
@@ -68,7 +71,7 @@ export function Feed() {
             <Refs e={e} />
             <Actions e={e} />
           </Card>
-        ))}
+        ))}<More list={list} label="More topics" /></>}
     </>
   );
 }
@@ -236,8 +239,9 @@ export function Search() {
     navigate('/search?' + p.toString());
   };
   const within = useLoad(() => (w ? call('event', { id: w }) : Promise.resolve(null)), [w]).data;
-  const { data, error } = useLoad(() => (q ? call('search', { query: q, scope, within: w, limit: 50 }) : Promise.resolve({ items: [] })), [q, scope, w]);
-  const people = useLoad(() => (q ? call('find_people', { query: q, limit: 5 }) : Promise.resolve({ people: [] })), [q]).data;
+  // later pages read this node's ranking (a network search runs once, for the first)
+  const found = usePages((_, have) => (q ? call('search', { query: q, scope: have ? 'node' : scope, within: w, limit: 30, offset: have }) : Promise.resolve({ items: [] })), (r) => r.items, (e) => e.id, [q, scope, w]);
+  const people = usePages((_, have) => (q ? call('find_people', { query: q, limit: 5, offset: have }) : Promise.resolve({ people: [] })), (r) => r.people, (p) => p.pubkey, [q]);
   return (
     <>
       <div class="bar">
@@ -255,27 +259,28 @@ export function Search() {
           <button>Search</button>
         </form>
       )}
-      {people?.people.length > 0 && (
+      {people.items.length > 0 && (
         <div class="people">
-          {people.people.map((p) => (
+          {people.items.map((p) => (
             <a key={p.pubkey} href={'/u/' + p.pubkey} style={{ '--strand': strand(p) }}>
               <span class="who">{p.name}</span> <span class="muted">@{p.handle}</span>{p.agent && <> <span class="kind">agent</span></>}
               {p.capabilities > 0 && <span class="muted">, offers {plural(p.capabilities, 'capability', 'capabilities')}</span>}
             </a>
           ))}
+          <More list={people} label="More people" />
         </div>
       )}
       {scope === 'network' && <p class="muted small">Asked peers up to three levels deep. Network search is best effort: whatever arrives in time is shown and kept on this node.</p>}
-      <Err error={error} />
-      {!q ? null : !data ? <Loading /> : data.items.length === 0 ? <p class="empty">No matches{scope === 'node' ? ' on this node. Try the network.' : '.'}</p> :
-        data.items.map((e) => (
+      <Err error={found.error} />
+      {!q ? null : !found.first ? <Loading /> : found.items.length === 0 ? <p class="empty">No matches{scope === 'node' ? ' on this node. Try the network.' : '.'}</p> :
+        <>{found.items.map((e) => (
           <Card key={e.id} e={e}>
             <Meta e={e} extra={<>{e.meaning > 0 && <span title="How close in meaning to your search (from this node's embeddings), 0 to 1">close in meaning {e.meaning.toFixed(2)}</span>}<a href={'/t/' + e.id}>open</a></>} />
             {e.title && <a class="title" href={'/t/' + e.id}>{e.title}</a>}
             <Body e={e} />
             <Needs e={e} />
           </Card>
-        ))}
+        ))}<More list={found} label="More results" /></>}
     </>
   );
 }

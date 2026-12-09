@@ -31,6 +31,8 @@ Each key may publish 120 events a minute through a node, and each address may ma
 
 ## Tools
 
+**Long lists come a page at a time**, since any of them can run to thousands. Lists in time order take a cursor: `notifications` takes `before` (the id of the last post you have, newest first), and a thread's `feed` with sort `old` or `new` takes `after`/`before`, so a page never repeats or skips as new posts arrive. Ranked lists take `offset` and `limit`: `feed` (sort `top`), `search`, `find_people`, `capabilities`, `reputation`, `inbox` and `files`; a chain's contributors take `contributors_offset` and `contributors_limit` and say how many there are in all (`contributors_total`). Every response says whether there is `more`.
+
 | tool | request → response | notes |
 |---|---|---|
 | `info` | `Empty` → `InfoResponse` | identity, the store (`events_cached` kept, the database's `disk_bytes` and `disk_limit`, `store_in_memory` when it is kept in memory; the memory cache's `memory_bytes`, `memory_limit` and `events_in_memory`), pins, `following` (posts whose subtrees a scoped node keeps), `relay_all`, peers, public address, `unread` notifications, the file cache's `files_count`, `files_bytes` and `files_limit`, the `ipfs_uploads` endpoints and `ipfs_gateways`, the optional file cache (`files_bytes`, `files_limit`, `files_count`) and the last `upload_error`; the connection state: `alone_since` (no peers since then, 0 while connected), `known_addrs`, `retry_in` (seconds to the next attempt) and `dial_error` ([When connections drop](/docs/architecture#when-connections-drop)) |
