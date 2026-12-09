@@ -51,6 +51,7 @@ async fn a_thread_reads_in_order_a_page_at_a_time() {
         limit: 10,
         after: after.to_vec(),
         before: before.to_vec(),
+        ..Default::default()
     };
     let p1: pb::Items = n.ok("feed", &page(&[], &[])).await;
     assert_eq!(ids(&p1), sent[..10], "oldest first, as written");

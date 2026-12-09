@@ -128,6 +128,7 @@ async fn a_browser_key_writes_through_any_node() {
                 limit: 10,
                 mark_read: true,
                 seen_until: seen,
+                ..Default::default()
             }),
         )
     };

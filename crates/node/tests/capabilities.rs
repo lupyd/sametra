@@ -485,6 +485,7 @@ async fn request_accept_deliver_and_rate() {
             &pb::ReputationRequest {
                 near: vec![],
                 pubkey: cap.provider.clone(),
+                ..Default::default()
             },
         )
         .await;

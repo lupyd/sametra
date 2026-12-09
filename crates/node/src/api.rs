@@ -93,6 +93,15 @@ fn profile_of(st: &Store, pk: &H32) -> Profile {
         .unwrap_or_default()
 }
 
+/// One page of a sorted list: `limit` items from `offset`, and whether more follow.
+fn page<T>(mut v: Vec<T>, offset: u32, limit: usize) -> (Vec<T>, bool) {
+    let from = (offset as usize).min(v.len());
+    let more = v.len() > from + limit;
+    v.drain(..from);
+    v.truncate(limit);
+    (v, more)
+}
+
 /// Per-request context for building items: who is asking.
 pub struct Cx {
     pub me: H32,
@@ -294,6 +303,7 @@ async fn info(node: &Arc<Node>, _: Empty) -> R<InfoResponse> {
             &node.keys.pubkey,
             node.notifications_read
                 .load(std::sync::atomic::Ordering::Relaxed),
+            None,
             1000,
         )
         .len() as u32,
@@ -501,17 +511,18 @@ async fn files(node: &Arc<Node>, r: FilesRequest) -> R<FilesResponse> {
                 authors: author.map(|a| vec![a]),
                 ..Default::default()
             },
-            limit,
+            r.offset as usize + limit + 1,
         )
     } else {
         st.search(r.query.trim(), 2000)
             .into_iter()
             .filter_map(|h| st.get(&h.id))
             .filter(|e| e.kind == K_FILE && author.is_none_or(|a| e.pubkey == a))
-            .take(limit)
+            .take(r.offset as usize + limit + 1)
             .collect()
     };
     evs.retain(|e| crate::files::nip94_cid(e).is_some());
+    let (evs, more) = page(evs, r.offset, limit);
     let files = evs
         .iter()
         .map(|e| {
@@ -532,7 +543,7 @@ async fn files(node: &Arc<Node>, r: FilesRequest) -> R<FilesResponse> {
             }
         })
         .collect();
-    Ok(FilesResponse { files })
+    Ok(FilesResponse { files, more })
 }
 
 async fn peers(node: &Arc<Node>, _: Empty) -> R<PeersResponse> {
@@ -639,11 +650,11 @@ async fn feed(node: &Arc<Node>, r: FeedRequest) -> R<Items> {
         })
         .collect();
     ranked.sort_by(|x, y| y.0.total_cmp(&x.0).then(y.2.id.cmp(&x.2.id)));
-    let more = ranked.len().saturating_sub(limit) as u32;
+    let more = ranked.len().saturating_sub(r.offset as usize + limit) as u32;
+    let (ranked, _) = page(ranked, r.offset, limit);
     Ok(Items {
         items: ranked
             .into_iter()
-            .take(limit)
             .map(|(_, n, e)| item(e, Some(n)))
             .collect(),
         more,
@@ -840,10 +851,19 @@ async fn chain(node: &Arc<Node>, r: ChainRequest) -> R<ChainResponse> {
         }
     }
     contributors.sort_by(|a, b| b.steps.cmp(&a.steps).then(a.name.cmp(&b.name)));
+    let total = contributors.len() as u32;
+    let per = if r.contributors_limit == 0 {
+        20
+    } else {
+        r.contributors_limit.min(200)
+    } as usize;
+    let (contributors, _) = page(contributors, r.contributors_offset, per);
     Ok(ChainResponse {
         focus: idb(&id),
+        more: out.len() >= MAX_NODES,
         nodes: out,
         contributors,
+        contributors_total: total,
     })
 }
 
@@ -962,14 +982,15 @@ async fn search(node: &Arc<Node>, r: SearchRequest) -> R<Items> {
         })
         .collect();
     items.sort_by(|a, b| b.0.total_cmp(&a.0));
-    items.truncate(limit);
+    let after = items.len().saturating_sub(r.offset as usize + limit) as u32;
+    let (items, _) = page(items, r.offset, limit);
     for (_, it) in &items {
         if let Some(id) = Id::from_bytes(&it.id) {
             st.bump(&id, 0.2); // found by a search
         }
     }
     Ok(Items {
-        more: 0,
+        more: after,
         items: items.into_iter().map(|x| x.1).collect(),
     })
 }
@@ -1275,8 +1296,10 @@ async fn find_people(node: &Arc<Node>, r: FindPeopleRequest) -> R<PeopleResponse
         ));
     }
     out.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.pubkey.cmp(&b.1.pubkey)));
+    let (out, more) = page(out, r.offset, limit);
     Ok(PeopleResponse {
-        people: out.into_iter().take(limit).map(|x| x.1).collect(),
+        people: out.into_iter().map(|x| x.1).collect(),
+        more,
     })
 }
 
@@ -1309,7 +1332,16 @@ fn notification_reason(
 }
 
 /// Events addressed to me newer than `since`, newest first.
-fn addressed_to_me(st: &Store, me: &H32, since: u64, cap: usize) -> Vec<(&'static str, Ev)> {
+/// What concerns `me`, newest first: after `since`, and before the post `before`
+/// (the next page), at most `cap`.
+fn addressed_to_me(
+    st: &Store,
+    me: &H32,
+    since: u64,
+    before: Option<Id>,
+    cap: usize,
+) -> Vec<(&'static str, Ev)> {
+    let older = |e: &Ev| before.is_none_or(|b| e.id < b);
     // the newest that tag me: a few more than asked for, as some are not for me
     let query = |f: &Filter| st.query(f, cap.saturating_mul(4).max(200));
     let mine: std::collections::HashSet<Id> = st
@@ -1330,16 +1362,19 @@ fn addressed_to_me(st: &Store, me: &H32, since: u64, cap: usize) -> Vec<(&'stati
     let mut cands: Vec<Ev> = query(&Filter {
         tags: vec![("p".into(), vec![(*me).into()])],
         since: Some(since + 1),
+        until: before.map(|b| b.ms() / 1000),
         ..Default::default()
     });
+    cands.retain(older);
     for id in &mine {
         cands.extend(
             st.referencing(id)
                 .into_iter()
-                .filter(|e| e.created_at > since),
+                .filter(|e| e.created_at > since && older(e)),
         );
     }
-    cands.sort_by_key(|e| std::cmp::Reverse((e.created_at, e.id)));
+    // ids begin with their time, so this is newest first, and `before` a cursor
+    cands.sort_by_key(|e| std::cmp::Reverse(e.id));
     for e in cands {
         if !seen.insert(e.id) {
             continue;
@@ -1369,7 +1404,10 @@ async fn notifications(node: &Arc<Node>, r: NotificationsRequest) -> R<Notificat
     let cx = Cx::of(node);
     let (out, newest) = {
         let st = node.store.lock();
-        let all = addressed_to_me(&st, &node.me(), 0, limit);
+        let before = opt_id(&r.before, "before")?;
+        let mut all = addressed_to_me(&st, &node.me(), 0, before, limit + 1);
+        let more = all.len() > limit;
+        all.truncate(limit);
         let unread = all.iter().filter(|(_, e)| e.created_at > read).count() as u32;
         let newest = all.iter().map(|(_, e)| e.created_at).max().unwrap_or(0);
         let list = all
@@ -1384,6 +1422,7 @@ async fn notifications(node: &Arc<Node>, r: NotificationsRequest) -> R<Notificat
             NotificationsResponse {
                 notifications: list,
                 unread,
+                more,
             },
             newest,
         )
@@ -1515,6 +1554,7 @@ async fn reputation(node: &Arc<Node>, r: ReputationRequest) -> R<ReputationRespo
         let pk = parse_pubkey(p).ok_or("bad pubkey")?;
         return Ok(ReputationResponse {
             entries: vec![entry(&pk)],
+            more: false,
         });
     }
     let people: std::collections::HashSet<H32> = match &near {
@@ -1542,8 +1582,11 @@ async fn reputation(node: &Arc<Node>, r: ReputationRequest) -> R<ReputationRespo
         .filter(|(r, _)| *r != 0.0)
         .collect();
     v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let limit = if r.limit == 0 { 50 } else { r.limit.min(200) } as usize;
+    let (v, more) = page(v, r.offset, limit);
     Ok(ReputationResponse {
-        entries: v.into_iter().take(200).map(|(_, pk)| entry(&pk)).collect(),
+        entries: v.into_iter().map(|(_, pk)| entry(&pk)).collect(),
+        more,
     })
 }
 
@@ -2070,8 +2113,10 @@ async fn capabilities(node: &Arc<Node>, r: CapabilitiesRequest) -> R<Capabilitie
         b.0.total_cmp(&a.0)
             .then(b.1.updated_at.cmp(&a.1.updated_at))
     });
+    let (out, more) = page(out, r.offset, limit);
     Ok(CapabilitiesResponse {
-        capabilities: out.into_iter().take(limit).map(|x| x.1).collect(),
+        more,
+        capabilities: out.into_iter().map(|x| x.1).collect(),
     })
 }
 
@@ -2243,9 +2288,9 @@ async fn inbox(node: &Arc<Node>, r: InboxRequest) -> R<JobsResponse> {
             mine,
         });
     }
-    jobs.sort_by_key(|j| std::cmp::Reverse(j.updated_at));
-    jobs.truncate(limit);
-    Ok(JobsResponse { jobs })
+    jobs.sort_by_key(|j| std::cmp::Reverse((j.updated_at, j.id.clone())));
+    let (jobs, more) = page(jobs, r.offset, limit);
+    Ok(JobsResponse { jobs, more })
 }
 
 /// The provider answers a request: accept, decline, deliver a result, or report an error.

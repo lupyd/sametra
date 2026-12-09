@@ -450,6 +450,7 @@ async fn ratings_and_contextual_reputation() {
     let near = |x: &Id| pb::ReputationRequest {
         near: uid(x),
         pubkey: alice.npub(),
+        ..Default::default()
     };
     let ph: pb::ReputationResponse = n.ok("reputation", &near(&physics.id)).await;
     let ma: pb::ReputationResponse = n.ok("reputation", &near(&maths.id)).await;
@@ -480,6 +481,7 @@ async fn ratings_and_contextual_reputation() {
             &pb::ReputationRequest {
                 near: uid(&physics.id),
                 pubkey: String::new(),
+                ..Default::default()
             },
         )
         .await;
@@ -555,7 +557,8 @@ async fn ratings_and_contextual_reputation() {
             "reputation",
             &pb::ReputationRequest {
                 near: vec![],
-                pubkey: "nope".into()
+                pubkey: "nope".into(),
+                ..Default::default()
             }
         )
         .await
@@ -1119,6 +1122,7 @@ async fn vouches_are_for_profiles_and_the_agent_flag_is_a_toggle() {
             &pb::ReputationRequest {
                 near: vec![],
                 pubkey: alice.npub(),
+                ..Default::default()
             },
         )
         .await;
@@ -1201,6 +1205,7 @@ async fn chains_of_reasoning_across_humans_and_models() {
             &pb::ChainRequest {
                 id: uid(&s1.id),
                 depth: 0,
+                ..Default::default()
             },
         )
         .await;
@@ -1265,6 +1270,7 @@ async fn chains_of_reasoning_across_humans_and_models() {
             &pb::ChainRequest {
                 id: uid(&s1.id),
                 depth: 1,
+                ..Default::default()
             },
         )
         .await;
@@ -1275,6 +1281,7 @@ async fn chains_of_reasoning_across_humans_and_models() {
             &pb::ChainRequest {
                 id: uid(&s4.id),
                 depth: 8,
+                ..Default::default()
             },
         )
         .await;
@@ -1297,7 +1304,8 @@ async fn chains_of_reasoning_across_humans_and_models() {
             "chain",
             &pb::ChainRequest {
                 id: uid(&Id([0xab; 16])),
-                depth: 0
+                depth: 0,
+                ..Default::default()
             }
         )
         .await
@@ -1333,6 +1341,7 @@ async fn chains_of_reasoning_across_humans_and_models() {
             &pb::ChainRequest {
                 id: uid(&answer.id),
                 depth: 0,
+                ..Default::default()
             },
         )
         .await;
@@ -1481,4 +1490,96 @@ fn profile_event(k: &Keys, name: &str, agent: bool) -> Event {
         ..Default::default()
     };
     k.sign_data(K_PROFILE, vec![], pb::encode(&p), TYPE_PROFILE, now())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_lists_come_a_page_at_a_time() {
+    let n = spawn(|_| {}).await;
+    let topic: pb::Ack = n.ok("post", &post("Many voices", "answer me")).await;
+    let topic_ev = n.node.store.lock().get(&topic.id.id()).unwrap().clone();
+    let people: Vec<Keys> = (0..25).map(|_| Keys::generate()).collect();
+    for (i, k) in people.iter().enumerate() {
+        n.node
+            .ingest(
+                profile_event(k, &format!("Person {i}"), i % 2 == 0),
+                9,
+                false,
+            )
+            .unwrap();
+        n.node
+            .ingest(under(k, &topic_ev, &format!("answer {i}")), 9, false)
+            .unwrap();
+    }
+
+    // notifications: newest first, `before` the last one you have, no gaps or repeats
+    let mut seen = vec![];
+    let mut before = vec![];
+    let mut pages = vec![];
+    loop {
+        let r: pb::NotificationsResponse = n
+            .ok(
+                "notifications",
+                &pb::NotificationsRequest {
+                    limit: 10,
+                    before: before.clone(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        pages.push((r.notifications.len(), r.more));
+        let ids: Vec<Vec<u8>> = r
+            .notifications
+            .iter()
+            .map(|x| x.item.as_ref().unwrap().id.clone())
+            .collect();
+        seen.extend(ids.iter().cloned());
+        if !r.more {
+            break;
+        }
+        before = ids.last().unwrap().clone();
+    }
+    assert_eq!(pages, [(10, true), (10, true), (5, false)]);
+    let mut sorted = seen.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 25, "every one once");
+    let newest_first: Vec<Vec<u8>> = {
+        let mut v = seen.clone();
+        v.sort_by(|a, b| b.cmp(a));
+        v
+    };
+    assert_eq!(seen, newest_first);
+
+    // people: ranked, by offset
+    let find = |offset: u32| pb::FindPeopleRequest {
+        query: "person".into(),
+        limit: 10,
+        offset,
+        ..Default::default()
+    };
+    let a: pb::PeopleResponse = n.ok("find_people", &find(0)).await;
+    let c: pb::PeopleResponse = n.ok("find_people", &find(20)).await;
+    assert_eq!(
+        (a.people.len(), a.more, c.people.len(), c.more),
+        (10, true, 5, false)
+    );
+    assert!(
+        a.people
+            .iter()
+            .all(|p| !c.people.iter().any(|q| q.pubkey == p.pubkey))
+    );
+
+    // contributors to a chain: a page of them, and how many in all
+    let ch = |offset: u32| pb::ChainRequest {
+        id: uid(&topic.id),
+        contributors_offset: offset,
+        contributors_limit: 10,
+        ..Default::default()
+    };
+    let first: pb::ChainResponse = n.ok("chain", &ch(0)).await;
+    let last: pb::ChainResponse = n.ok("chain", &ch(20)).await;
+    assert_eq!(first.contributors_total, 26);
+    assert_eq!((first.contributors.len(), last.contributors.len()), (10, 6));
+    assert_eq!(first.nodes.len(), 26, "the chain itself is whole");
+    assert!(!first.more);
 }

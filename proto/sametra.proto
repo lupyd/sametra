@@ -247,6 +247,7 @@ message FeedRequest {
   uint32 limit = 3;   // default 30
   bytes after = 4;    // "old"/"new": continue after this post (the last one you have)
   bytes before = 5;   // "old": only posts before this one (earlier pages)
+  uint32 offset = 6;  // "top": skip this many (the next page of a ranking)
 }
 
 message IdRequest {
@@ -264,7 +265,9 @@ message ThreadResponse {
 
 // The chain of reasoning around a post: what it builds on (replies' parents and
 // citations, upstream) and what builds on it (downstream), as a small graph.
-message ChainRequest { bytes id = 1; uint32 depth = 2; }   // depth: levels each way, default 4, max 8
+// depth: levels each way, default 4, max 8. Contributors come a page at a time:
+// contributors_limit (default 20, max 200) from contributors_offset, most steps first.
+message ChainRequest { bytes id = 1; uint32 depth = 2; uint32 contributors_offset = 3; uint32 contributors_limit = 4; }
 message ChainNode {
   Item item = 1;                    // without nested replies
   repeated bytes builds_on = 2;     // ids in this chain it replies to or cites
@@ -275,7 +278,9 @@ message Contributor { string pubkey = 1; string name = 2; reserved 3, 4; uint32 
 message ChainResponse {
   bytes focus = 1;
   repeated ChainNode nodes = 2;     // oldest first
-  repeated Contributor contributors = 3;
+  repeated Contributor contributors = 3;   // one page of them (see ChainRequest)
+  uint32 contributors_total = 4;           // how many took part in all
+  bool more = 5;                           // the chain goes on beyond the nodes shown
 }
 
 message EventResponse {
@@ -285,7 +290,8 @@ message EventResponse {
 
 // scope: "node" (default: this node's cache) or "network" (peers, and their peers, up to
 // three levels: lossy). within: only posts under this post (and it), here and on peers.
-message SearchRequest { string query = 1; bytes within = 2; uint32 limit = 3; string scope = 4; }
+// offset: skip this many results (the next page); Items.more says how many follow.
+message SearchRequest { string query = 1; bytes within = 2; uint32 limit = 3; string scope = 4; uint32 offset = 5; }
 
 message PostRequest {
   string title = 2;      // optional, on any post
@@ -313,9 +319,10 @@ message RateRequest {
 // Reputation is contextual: a person's standing near a post (from their rated posts
 // close to it). pubkey: one person (overall if `near` is empty); else the people who
 // stand highest near `near` (who wrote in its subtree), or overall.
-message ReputationRequest { bytes near = 1; string pubkey = 2; }
+// offset/limit: a page of the ranking (default 50, max 200).
+message ReputationRequest { bytes near = 1; string pubkey = 2; uint32 offset = 3; uint32 limit = 4; }
 message RepEntry { string pubkey = 1; string name = 2; double rep = 3; uint32 raters = 4; }
-message ReputationResponse { repeated RepEntry entries = 1; }
+message ReputationResponse { repeated RepEntry entries = 1; bool more = 2; }
 
 // A profile is exactly these fields, canonically encoded: nodes take no other
 // (no labels, no extra fields). name: 1..=64 characters; about: at most 2000;
@@ -386,8 +393,9 @@ message CapabilitiesRequest {
   string kind = 4;
   uint32 limit = 5;
   bool network = 6;           // also ask peers
+  uint32 offset = 7;          // skip this many (the next page)
 }
-message CapabilitiesResponse { repeated Capability capabilities = 1; }
+message CapabilitiesResponse { repeated Capability capabilities = 1; bool more = 2; }
 
 // Ask a provider to use one of their capabilities (public NIP-90 job request).
 message JobRequest {
@@ -401,7 +409,8 @@ message JobRequest {
 }
 
 // role: "provider" (requests to me) | "requester" (my requests) | "" both
-message InboxRequest { string role = 1; string status = 2; uint32 limit = 3; }
+// offset: skip this many (the next page; newest activity first).
+message InboxRequest { string role = 1; string status = 2; uint32 limit = 3; uint32 offset = 4; }
 
 message Job {
   bytes id = 1;
@@ -425,7 +434,7 @@ message Job {
   bytes result_data = 20;     // the result as sent
   string result_type = 21;
 }
-message JobsResponse { repeated Job jobs = 1; }
+message JobsResponse { repeated Job jobs = 1; bool more = 2; }
 
 // action: "accept" | "decline" | "result" | "error"
 // content: text; or data + content_type for a binary result (e.g. a protobuf message)
@@ -434,7 +443,8 @@ message RespondRequest { bytes request = 1; string action = 2; string content = 
 // ---------------------------------------------------------------- people and notifications
 
 // kind: "person" (not an agent) | "agent" | "" (both). An empty query lists people seen recently.
-message FindPeopleRequest { string query = 1; uint32 limit = 2; string kind = 3; }
+// offset: skip this many (the next page).
+message FindPeopleRequest { string query = 1; uint32 limit = 2; string kind = 3; uint32 offset = 4; }
 message Person {
   string pubkey = 1;
   string npub = 2;
@@ -448,15 +458,16 @@ message Person {
   double text_match = 12;
   double vouch = 13;           // -1..1, as ProfileResponse.vouch
 }
-message PeopleResponse { repeated Person people = 1; }
+message PeopleResponse { repeated Person people = 1; bool more = 2; }
 
 // Things addressed to you: mentions, replies to your posts,
 // citations of your posts, capability requests. mark_read: count them as seen.
 // seen_until: for someone using the node with their own key (Sametra-As), the
 // newest notification time they have seen; their read state lives with them.
-message NotificationsRequest { uint32 limit = 1; bool mark_read = 2; uint64 seen_until = 3; }
+// before: the next page, older than this notification's post (the last you have).
+message NotificationsRequest { uint32 limit = 1; bool mark_read = 2; uint64 seen_until = 3; bytes before = 4; }
 message Notification { string reason = 1; Item item = 2; bool unread = 3; }
-message NotificationsResponse { repeated Notification notifications = 1; uint32 unread = 2; }
+message NotificationsResponse { repeated Notification notifications = 1; uint32 unread = 2; bool more = 3; }
 
 // Files on IPFS. Posts link to them as ipfs://CID. A node uploads added files to
 // the IPFS services its operator names, and proxies /ipfs/CID to IPFS gateways.
@@ -483,13 +494,14 @@ message FilesRequest {
   string author = 1;   // hex or npub; empty: yours
   string query = 2;    // words in names and captions, across everyone
   uint32 limit = 3;    // default 50
+  uint32 offset = 4;   // skip this many (the next page, newest first)
 }
 message FileInfo {
   string cid = 1;  string url = 2;  string name = 3;  string media_type = 4;
   uint64 size = 5; string sha256 = 6; string description = 7;
   uint64 created_at = 8; string author = 9; string author_name = 10; bytes event = 11;
 }
-message FilesResponse { repeated FileInfo files = 1; }
+message FilesResponse { repeated FileInfo files = 1; bool more = 2; }
 message IpfsGetRequest {
   string path = 1;       // CID, ipfs://CID[/path] or /ipfs/CID[/path]
   uint32 max_bytes = 2;  // default 256 KiB, at most 16 MiB
