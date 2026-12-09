@@ -249,15 +249,29 @@ describe('the app', () => {
   });
 
   it('signing out asks whether the key is saved first', async () => {
-    signIn(createKey());
-    await mount('/account');
+    const a = createKey();
+    signIn(a);
+    await mount('/me');
+    // your identity is on your profile: the public key, never the secret
+    expect(root.textContent).toContain(a.npub);
+    expect(root.textContent).not.toContain(nsecOf(a));
+    expect(root.textContent).not.toContain(wordsOf(a).slice(0, 4).join(' '));
+    expect(root.querySelector('.keybox')).toBeNull();
+    expect(button('Show words')).toBeUndefined();
     await click(button('Sign out'));
-    expect(root.textContent).toContain('Have you saved your secret key?');
+    expect(root.textContent).toContain('Have you saved your 24 words?');
     expect(account.value.mode).toBe('key');
     const buttons = [...root.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Sign out');
     await click(buttons[buttons.length - 1]);
     expect(account.value).toBe(null);
     expect(localStorage.getItem('sametra.key')).toBe(null);
+  });
+
+  it('the old account address leads to your profile', async () => {
+    signIn(createKey());
+    await mount('/account');
+    expect(location.pathname).toBe('/me');
+    expect(root.querySelector('a.me').getAttribute('href')).toBe('/me');
   });
 });
 

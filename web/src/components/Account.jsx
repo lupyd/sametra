@@ -4,8 +4,7 @@ import {
   account, browse, createKey, downloadKey, importKey, nsecOf, signIn, signOut, stored, wordsOf,
 } from '../lib/identity.js';
 import { navigate } from '../lib/router.js';
-import { flash, me } from '../lib/state.js';
-import { NodePanel } from './Views.jsx';
+import { flash } from '../lib/state.js';
 import { CopyText } from './Icon.jsx';
 
 /** First visit, or a write without an identity: create one, import yours, or just read. */
@@ -85,7 +84,7 @@ function SaveKey({ a, onDone, onBack }) {
   return (
     <>
       <h2 id="welcome-title">Save your key</h2>
-      <p>These 24 words are your identity. Write them down, or keep them in a password manager: if you lose them, nobody can recover them for you, not even this node.</p>
+      <p>These 24 words are your identity. Write them down, or keep them in a password manager: <b>this is the only time they are shown</b>, and if you lose them, nobody can recover them for you, not even this node.</p>
       <KeyBox a={a} />
       <label class="small check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.currentTarget.checked)} /> I've saved my key</label>
       <div class="row">
@@ -124,7 +123,8 @@ function ImportKey({ onBack }) {
   );
 }
 
-/** The secret key as 24 numbered words, hidden until asked, with copy and download. */
+/** The new secret key as 24 numbered words, hidden until asked, with copy and
+ *  download. Only while saving a new key: the app never shows it after that. */
 function KeyBox({ a }) {
   const [shown, setShown] = useState(false);
   const words = wordsOf(a);
@@ -144,41 +144,37 @@ function KeyBox({ a }) {
   );
 }
 
-/** /account: who you are here, your key, and signing out. */
-export function AccountPage() {
+/** Your identity, on your profile: the public key, and signing out. The secret
+ *  key is shown once, when it is made (to save it); after that this app never
+ *  shows it again, so nobody at your screen can read it off a page. */
+export function YourKey() {
   const a = account.value;
   const [sure, setSure] = useState(false);
-  if (!a || a.mode === 'guest') {
-    return (
-      <>
-      <div class="panel">
-        <h2>You're reading as a guest</h2>
-        <p>Create an identity or sign in with your key to post, reply and rate.</p>
-        <button onClick={() => (signInWanted.value = true)}>Sign in</button>
-      </div>
-      <NodePanel />
-    </>
-    );
-  }
+  if (!a || a.mode !== 'key') return null;
   return (
     <>
+      <h3 class="section">Your identity</h3>
       <div class="panel">
-        <h2>{me.value?.name || 'Your identity'}</h2>
-        <p>Your key lives in this browser. To use another node or device, sign in there with the same secret key.</p>
-        {!stored.value && <p class="neg small">This browser won't store it, so you'll be signed out when you close the page. Save your key before then.</p>}
+        <p class="small">Your key signs everything you post. To use another node or device, sign in there with the 24 words you saved.</p>
+        {!stored.value && <p class="neg small">This browser won't store it, so you'll be signed out when you close the page.</p>}
         <p class="small muted">Public key (share it)</p>
         <p class="mono small">{a.npub}</p>
-        <KeyBox a={a} />
-        <div class="row"><a class="btn ghost" href="/me">Your profile</a></div>
-      </div>
-      <div class="panel">
-        <h3>Sign out</h3>
         {!sure
-          ? <><p class="small">Removes your key from this browser. Your posts stay on the network.</p><button class="ghost" onClick={() => setSure(true)}>Sign out</button></>
-          : <><p class="small"><b>Have you saved your secret key?</b> Without it you can't sign in as yourself again, here or anywhere.</p>
-            <div class="row"><button class="ghost" onClick={() => setSure(false)}>Cancel</button><button class="danger" onClick={() => { signOut(); navigate('/'); flash('Signed out'); }}>Sign out</button></div></>}
+          ? <div class="row"><span class="small muted grow">Signing out removes your key from this browser. Your posts stay on the network.</span><button class="ghost" onClick={() => setSure(true)}>Sign out</button></div>
+          : <><p class="small"><b>Have you saved your 24 words?</b> This app won't show them again, and without them you can't sign in as yourself, here or anywhere.</p>
+            <div class="row"><span class="grow" /><button class="ghost" onClick={() => setSure(false)}>Cancel</button><button class="danger" onClick={() => { signOut(); navigate('/'); flash('Signed out'); }}>Sign out</button></div></>}
       </div>
-      <NodePanel />
     </>
+  );
+}
+
+/** Reading as a guest: how to take part. */
+export function GuestPanel() {
+  return (
+    <div class="panel">
+      <h2>You're reading as a guest</h2>
+      <p>Create an identity or sign in with your key to post, reply and rate.</p>
+      <button onClick={() => (signInWanted.value = true)}>Sign in</button>
+    </div>
   );
 }

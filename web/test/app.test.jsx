@@ -450,7 +450,7 @@ describe('other views', () => {
     expect(root.textContent).toContain('npub1me');
     expect($$('h3.section').map((h) => h.textContent)).toContain('Where they stand highest');
     expect($('a[href="/t/' + U('5') + '"]').textContent).toBe('My best post');
-    expect(root.textContent).not.toContain('This node'); // that's on /account
+    expect(root.textContent).not.toContain('This node'); // that's on /node
     await type(byPlaceholder('Display name'), 'New name');
     expect(byPlaceholder('Display name').maxLength).toBe(64);
     const cb = $('input[type=checkbox][role=switch]');
@@ -858,10 +858,10 @@ describe('storage', () => {
   const panel = () => $$('.panel').find((p) => p.textContent.includes('This node')).textContent;
   const rest = { profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }), peers: () => ({ peers: [] }) };
   it('says how much of the store is used, where it lives and what memory caches', async () => {
-    await mount('/account', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, memory_bytes: 67108864, memory_limit: 134217728, pinned: 0 }) });
+    await mount('/node', { ...rest, info: () => ({ ...base.info(), events_cached: 120000, events_in_memory: 2000, disk_bytes: 1610612736, disk_limit: 2147483648, memory_bytes: 67108864, memory_limit: 134217728, pinned: 0 }) });
     await settle();
     expect(panel()).toContain('Keeps 120000 events, 0 pinned: 1.5 GB of its 2.0 GB store on disk, with 64 MB of 128 MB cached in memory.');
-    await mount('/account', { ...rest, info: () => ({ ...base.info(), events_cached: 50, disk_bytes: 1048576, disk_limit: 536870912, store_in_memory: true, pinned: 0 }) });
+    await mount('/node', { ...rest, info: () => ({ ...base.info(), events_cached: 50, disk_bytes: 1048576, disk_limit: 536870912, store_in_memory: true, pinned: 0 }) });
     await settle();
     expect(panel()).toContain('Keeps 50 events, 0 pinned: 1.0 MB of its 512 MB store, in memory only.');
   });
@@ -869,7 +869,7 @@ describe('storage', () => {
 
 describe('embeddings', () => {
   it('the node panel says how standing is measured', async () => {
-    await mount('/account', {
+    await mount('/node', {
       info: () => ({ ...base.info(), embed_model: 'nomic-embed-text', vectors: 120, embed_pending: 3, embed_error: 'HTTP 503' }),
       profile: () => ({ pubkey: ME, npub: 'npub1me', profile: { name: 'Me' }, last_seen: 0 }),
       peers: () => ({ peers: [] }),

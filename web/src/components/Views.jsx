@@ -13,6 +13,7 @@ import { MentionHints } from './Mentions.jsx';
 import { following as followed, toggleFollow } from '../lib/identity.js';
 import { useLoad, usePages } from './hooks.js';
 import { More } from './More.jsx';
+import { YourKey } from './Account.jsx';
 import { ThreadList } from './Threads.jsx';
 
 const Err = ({ error }) => error && <p class="err">{error.message}</p>;
@@ -322,6 +323,7 @@ export function Profile({ pk }) {
         </>
       )}
       {!self && <CapabilityList provider={data.pubkey} self={false} />}
+      {self && <YourKey />}
     </>
   );
 }
