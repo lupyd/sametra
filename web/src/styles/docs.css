@@ -5,7 +5,7 @@
 .dnav h3:first-child{margin-top:0}
 .dnav a{padding:5px 10px;border-radius:var(--r);font-size:14px}
 .dnav a:hover{background:var(--acc-soft);color:var(--ink)}
-.dnav a.on{color:var(--acc);font-weight:600;box-shadow:inset 2px 0 var(--acc);border-radius:0}
+.dnav a.on{color:var(--ink);font-weight:600;box-shadow:inset 2px 0 var(--ink);border-radius:0}
 @media (max-width:760px){
   .dwrap{grid-template-columns:1fr;gap:16px;padding:16px}
   .dnav{position:static;flex-direction:row;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line);padding-bottom:12px}
@@ -15,9 +15,9 @@
 .prose{max-width:740px;min-width:0;line-height:1.65}
 .prose p,.prose li,.prose blockquote{font-family:var(--serif);font-size:17px;line-height:1.62}
 .prose .lede{font-family:var(--serif)}
-.prose h1{font-size:30px;line-height:1.2;margin:0 0 8px;letter-spacing:-.01em}
+.prose h1{font:600 32px/1.18 var(--serif);margin:0 0 8px;letter-spacing:-.015em}
 .prose .lede{font-size:17px;color:var(--mute);margin:0 0 28px}
-.prose h2{font-size:21px;margin:40px 0 10px;padding-top:4px}
+.prose h2{font:600 22px/1.25 var(--serif);margin:40px 0 10px;padding-top:4px}
 .prose h3{font-size:16px;margin:28px 0 6px}
 .prose p,.prose ul,.prose ol{margin:0 0 14px}
 .prose li{margin:3px 0}

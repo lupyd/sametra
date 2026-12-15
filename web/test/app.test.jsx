@@ -203,9 +203,9 @@ describe('feed', () => {
     const card = $('article.card');
     expect(card.querySelector('a.title').getAttribute('href')).toBe('/t/' + ROOT);
     expect(card.textContent).toContain('2 posts under it');
-    const meters = [...card.querySelectorAll('.meter')].map((m) => m.textContent);
-    expect(meters).toEqual(['standing+0.5', 'accuracy-0.4']);
-    expect(card.querySelector('.meter.neg').textContent).toBe('accuracy-0.4');
+    const meters = [...card.querySelectorAll('.stat')].map((m) => m.textContent);
+    expect(meters).toEqual(['standing +0.5', 'accuracy -0.4']);
+    expect(card.querySelector('.stat.neg').textContent).toBe('accuracy -0.4');
     expect(card.querySelector('.kind').textContent).toBe('agent');
     expect(card.style.getPropertyValue('--strand')).toMatch(/^var\(--s[1-6]\)$/);
     expect(card.querySelector('.meta a[href="/t/' + U('c') + '"]').textContent).toBe(U('c').slice(-8));
@@ -219,7 +219,7 @@ describe('feed', () => {
     expect($('article').className).toContain('low');
     expect($('article').textContent).toContain('Body text');
     expect($('article .meta').textContent).toContain('low trust');
-    expect($('article .meter.neg').textContent).toBe('standing-0.6');
+    expect($('article .stat.neg').textContent).toBe('standing -0.6');
   });
 
   it('new posts are written on their own page, reached from the topics', async () => {
@@ -478,7 +478,7 @@ describe('relevance, needs and search scopes', () => {
   it('rates relevance separately from accuracy', async () => {
     await mount('/t/' + ROOT, { thread: () => ({ root: item({ relevance: 0.25, relevance_ratings: 3, cited_by: 4 }), quoted_by: [], ref_events: [], path: [] }), rate: () => ({ ok: true, rep: 0.31 }) });
     const meta = $('.meta').textContent;
-    expect(meta).toContain('relevance+0.3');
+    expect(meta).toContain('relevance +0.3');
     expect(meta).toContain('built on 4×');
     await click(button('Rate it'));
     await click(button('relevance'));
@@ -516,7 +516,7 @@ describe('relevance, needs and search scopes', () => {
     expect(sent('capabilities').at(-1)).toMatchObject({ query: 'plasma assay', limit: 5 });
     const card = $('.card.cap');
     expect(card.textContent).toContain('Plasma assay');
-    expect(card.querySelector('.meter').textContent).toBe('delivers+0.6');
+    expect(card.querySelector('.stat').textContent).toBe('delivers +0.6');
     await click(button('request', card));
     expect($('pre.schema').textContent).toBe('syntax = "proto3"; message Sample { string sample = 1; }');
     await type(byPlaceholder('Sample as JSON'), '{"sample":"S1"}');

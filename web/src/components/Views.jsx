@@ -6,7 +6,7 @@ import { flash, info, me, refreshNode, tick, ago, short } from '../lib/state.js'
 import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, ThumbsDown, ThumbsUp, Waypoints, X } from 'lucide-preact';
 import { CopyButton, IconButton, IconLink } from './Icon.jsx';
 import { kindLabel, strand } from '../lib/strand.js';
-import { Actions, Card, Meta, Meter, Needs, Refs } from './Item.jsx';
+import { Actions, Card, Meta, Meter, Needs, Refs, Stat } from './Item.jsx';
 import { CapabilityList, WhoCanHelp } from './Capabilities.jsx';
 import { Accepts, Body } from './Body.jsx';
 import { MentionHints } from './Mentions.jsx';
@@ -316,7 +316,7 @@ export function Profile({ pk }) {
           <h3 class="section">Where they stand highest</h3>
           {data.best.map((e) => (
             <div class="card slim" key={e.id} style={{ '--strand': strand(e) }}>
-              <div class="meta"><Meter v={e.score} label="accuracy" /><span>{ago(e.created_at)}</span></div>
+              <div class="meta"><Stat v={e.score} label="accuracy" /><span>{ago(e.created_at)}</span></div>
               <a class="title" href={'/t/' + e.id}>{titleOf(e)}</a>
             </div>
           ))}
