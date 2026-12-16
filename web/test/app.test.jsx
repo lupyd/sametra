@@ -185,6 +185,35 @@ describe('shell', () => {
     expect($('button.fresh')).toBeNull();
   });
 
+  it('with no topics yet, a new one simply appears: no notice', async () => {
+    let topics = [];
+    await mount('/', { feed: () => ({ items: topics }) });
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    await settle();
+    expect($('button.fresh')).toBeNull();
+    topics = [item({ id: U('9'), title: 'The first topic', created_at: Math.floor(Date.now() / 1000) })];
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    await settle();
+    expect($('button.fresh')).toBeNull();
+    expect($('article a.title').textContent).toBe('The first topic');
+  });
+
+  it('a signal before the list has loaded is not counted', async () => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const topics = [item({ id: U('1'), title: 'Already there', created_at: Math.floor(Date.now() / 1000) })];
+    await mount('/', { feed: async (r) => { if (r.sort !== 'new') await gate; return { items: topics }; } });
+    // connecting signals at once, before the first page arrives
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    release();
+    await settle();
+    expect($('button.fresh')).toBeNull();
+    expect($('article a.title').textContent).toBe('Already there');
+  });
+
   it('home welcomes a fresh node', async () => {
     await mount('/', { feed: () => ({ items: [] }) });
     expect(root.textContent).toContain('Welcome to Sametra');

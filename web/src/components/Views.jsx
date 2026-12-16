@@ -61,9 +61,15 @@ export function Feed() {
       clearTimeout(t);
       t = setTimeout(async () => {
         try {
+          // before the list has loaded there is nothing to compare with: what is
+          // there now is what it will show (connecting signals at once, often first)
+          if (!shown.current.since) return;
           const r = await call('feed', { sort: 'new', limit: 20 });
           const { ids, since } = shown.current;
-          setFresh(r.items.filter((e) => e.created_at >= since && !ids.has(e.id)).length);
+          const n = r.items.filter((e) => e.created_at >= since && !ids.has(e.id)).length;
+          // an empty list has nothing to move: show what arrived instead of announcing it
+          if (n && ids.size === 0) { setFresh(0); setReload((x) => x + 1); return; }
+          setFresh(n);
         } catch { /* the next signal looks again */ }
       }, 300);
     };
