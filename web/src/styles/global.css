@@ -21,7 +21,8 @@
   --ink: #1a1c1f;
   --mute: #6b7079;
   --line: #e4e5e7;
-  --line-2: #cfd2d6;  /* stronger rule: inputs, controls */
+  --line-2: #cfd2d6;  /* stronger rule: controls */
+  --field: #f2f3f4;   /* a place to write: filled, no frame */
   --acc: #23466e;     /* Prussian blue: links, the selected thing, focus */
   --acc-soft: #edf1f6;
   --neg: #a4282e;
@@ -36,14 +37,14 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #141517; --panel: #1a1c1f; --ink: #e8e8e6; --mute: #9a9fa6; --line: #2a2d31; --line-2: #3a3e44;
+    --bg: #141517; --panel: #1a1c1f; --ink: #e8e8e6; --mute: #9a9fa6; --line: #2a2d31; --line-2: #3a3e44; --field: #212428;
     --acc: #9db8dc; --acc-soft: #1f2833; --neg: #e5868a; --neg-soft: #331f21; --human: #e8e8e6;
     --s1: #8fa8cc; --s2: #d0a66a; --s3: #bf95c2; --s4: #79b5ae; --s5: #d48d7f; --s6: #a5b77a;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #141517; --panel: #1a1c1f; --ink: #e8e8e6; --mute: #9a9fa6; --line: #2a2d31; --line-2: #3a3e44;
+  --bg: #141517; --panel: #1a1c1f; --ink: #e8e8e6; --mute: #9a9fa6; --line: #2a2d31; --line-2: #3a3e44; --field: #212428;
   --acc: #9db8dc; --acc-soft: #1f2833; --neg: #e5868a; --neg-soft: #331f21; --human: #e8e8e6;
   --s1: #8fa8cc; --s2: #d0a66a; --s3: #bf95c2; --s4: #79b5ae; --s5: #d48d7f; --s6: #a5b77a;
   color-scheme: dark;
@@ -64,7 +65,7 @@ header { display: flex; align-items: center; gap: 18px; padding: 9px 24px; backg
 .brand { display: flex; align-items: center; gap: 8px; font: 600 20px/1 var(--serif); letter-spacing: -0.01em; }
 .brand .mark { color: var(--ink); }
 .search { flex: 0 1 320px; }
-.search input { background: var(--bg); }
+.search input { background: var(--field); }
 nav.top { margin-left: auto; display: flex; gap: 20px; font-size: 13.5px; color: var(--mute); white-space: nowrap; }
 nav.top a.on { color: var(--ink); box-shadow: inset 0 -2px var(--ink); padding-bottom: 2px; }
 .count { display: inline-block; min-width: 17px; margin-left: 6px; padding: 0 5px; border-radius: 3px; background: var(--ink); color: var(--panel); font-size: 11px; line-height: 17px; text-align: center; font-weight: 600; }
@@ -123,7 +124,10 @@ aside .c.find { color: var(--acc); }
 .card::before { content: ""; position: absolute; left: 0; top: 18px; bottom: 18px; width: 2px; background: var(--strand, var(--line)); }
 .card.low { opacity: .72; }
 .card.low::before { background: repeating-linear-gradient(var(--neg) 0 4px, transparent 4px 8px); }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 18px 20px; margin-bottom: 16px; }
+.panel { padding: 16px 0 8px; margin-bottom: 12px; border-top: 1px solid var(--line); }
+.panel.row, .panel.compose { border-top: 0; padding-top: 0; }
+.section + .panel { border-top: 0; padding-top: 4px; }
+.panel > h3:first-child, .panel > h2:first-child { margin-bottom: 12px; }
 .panel.card { padding: 16px 18px 16px 22px; border-bottom: 1px solid var(--line); }
 .panel.card::before { left: 9px; }
 .title { display: block; font: 600 19.5px/1.28 var(--serif); margin: 4px 0 3px; letter-spacing: -0.008em; }
@@ -159,7 +163,7 @@ a.title:hover { color: var(--acc); }
 .card > .acts .icon, .reply > .acts .icon { width: 26px; height: 26px; }
 button.link, a.link { background: none; border: 0; padding: 0; color: var(--mute); font: inherit; font-weight: 400; cursor: pointer; }
 button.link:hover, a.link:hover { color: var(--acc); }
-.box { margin-top: 10px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
+.box { margin-top: 10px; }
 
 /* threads: replies hang off their author's strand */
 .thread-root .body { font-size: 17px; }
@@ -178,9 +182,11 @@ button.link:hover, a.link:hover { color: var(--acc); }
 
 /* ---- forms ------------------------------------------------------------- */
 input, textarea, select, button { font: inherit; color: inherit; }
-input:not([type]), input[name], textarea, select { width: 100%; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--panel); }
-input::placeholder, textarea::placeholder { color: color-mix(in srgb, var(--mute) 80%, var(--panel)); }
-input:focus, textarea:focus, select:focus { outline: 2px solid var(--acc); outline-offset: -1px; border-color: transparent; }
+input:not([type]), input[name], textarea, select { width: 100%; padding: 8px 11px; border: 1px solid transparent; border-radius: var(--r); background: var(--field); transition: background-color .12s, border-color .12s; }
+input::placeholder, textarea::placeholder { color: var(--mute); opacity: .8; }
+:is(input:not([type]), input[name], textarea, select):hover { background: color-mix(in srgb, var(--field) 70%, var(--line-2)); }
+:is(input, textarea, select):focus { outline: none; background: var(--panel); border-color: var(--ink); }
+:is(input, textarea, select):focus-visible { outline: none; }
 select { width: auto; }
 textarea { min-height: 96px; resize: vertical; display: block; font-family: var(--serif); font-size: 16px; line-height: 1.55; }
 textarea.mono { font-family: var(--mono); font-size: 13px; }
@@ -371,3 +377,12 @@ button.drift { position: sticky; bottom: 14px; display: block; margin: 8px auto 
 @media (pointer: coarse) { .reply > .acts, .card > .acts { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .reply > .acts, .card > .acts { transition: none; } }
 .more-row { display: flex; justify-content: center; margin: 14px 0 6px; }
+
+/* fields stacked one under another keep apart, so each reads as its own */
+:is(input:not([type]), input[name], textarea, select) + :is(input:not([type]), input[name], textarea, select) { margin-top: 8px; }
+.row > :is(input:not([type]), input[name], textarea, select) + :is(input:not([type]), input[name], textarea, select) { margin-top: 0; }
+/* a select is a field with a quiet chevron */
+select { appearance: none; padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23858a92' stroke-width='1.5'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 11px center; cursor: pointer; }
+/* checkboxes in ink */
+input[type="checkbox"] { accent-color: var(--ink); width: 15px; height: 15px; margin: 0; vertical-align: -2px; }
+label:has(> input[type="checkbox"]) { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
