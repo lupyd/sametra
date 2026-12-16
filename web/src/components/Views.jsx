@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { TOPICS, watchThread } from '../lib/live.js';
 import { call } from '../lib/api.js';
 import { navigate, query } from '../lib/router.js';
@@ -6,7 +6,7 @@ import { flash, info, me, refreshNode, tick, ago, short } from '../lib/state.js'
 import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, ThumbsDown, ThumbsUp, Waypoints, X } from 'lucide-preact';
 import { CopyButton, IconButton, IconLink } from './Icon.jsx';
 import { kindLabel, strand } from '../lib/strand.js';
-import { Actions, Card, Meta, Meter, Needs, Refs } from './Item.jsx';
+import { Actions, Card, Meta, Meter, Needs, Refs, Stat } from './Item.jsx';
 import { CapabilityList, WhoCanHelp } from './Capabilities.jsx';
 import { Accepts, Body } from './Body.jsx';
 import { MentionHints } from './Mentions.jsx';
@@ -46,10 +46,32 @@ export function Feed() {
   // a page at a time: "top" by rank (offset), "new" after the last one you have
   const list = usePages((last, have) => call('feed', { sort, limit: 30, ...(last ? (sort === 'new' ? { after: last.items.at(-1).id } : { offset: have }) : {}) }),
     (r) => r.items, (e) => e.id, [sort, reload]);
-  // new topics, live: say how many arrived rather than move the list under you
+  // new topics, live: say how many arrived rather than move the list under you.
+  // A signal (a live post, or catching up after connecting) only prompts a look:
+  // the count is the newest topics that came after this list loaded and that it
+  // does not show, so a reconnect with nothing new says nothing.
   const [fresh, setFresh] = useState(0);
-  useEffect(() => watchThread(TOPICS, () => setFresh((n) => n + 1)), []);
-  const showFresh = () => { setFresh(0); setReload((r) => r + 1); };
+  const shown = useRef({ ids: new Set(), since: 0 });
+  const first = list.first;
+  useEffect(() => { if (first) shown.current.since = Math.floor(Date.now() / 1000) - 2; }, [first]);
+  shown.current.ids = new Set(list.items.map((e) => e.id));
+  useEffect(() => {
+    let t = 0;
+    const look = () => {
+      clearTimeout(t);
+      t = setTimeout(async () => {
+        try {
+          const r = await call('feed', { sort: 'new', limit: 20 });
+          const { ids, since } = shown.current;
+          setFresh(r.items.filter((e) => e.created_at >= since && !ids.has(e.id)).length);
+        } catch { /* the next signal looks again */ }
+      }, 300);
+    };
+    const stop = watchThread(TOPICS, look);
+    return () => { clearTimeout(t); stop(); };
+  }, []);
+  // newest first, so what arrived is at the top whatever the order was
+  const showFresh = () => { setFresh(0); setSort('new'); setReload((r) => r + 1); };
   return (
     <>
       <div class="bar">
@@ -316,7 +338,7 @@ export function Profile({ pk }) {
           <h3 class="section">Where they stand highest</h3>
           {data.best.map((e) => (
             <div class="card slim" key={e.id} style={{ '--strand': strand(e) }}>
-              <div class="meta"><Meter v={e.score} label="accuracy" /><span>{ago(e.created_at)}</span></div>
+              <div class="meta"><Stat v={e.score} label="accuracy" /><span>{ago(e.created_at)}</span></div>
               <a class="title" href={'/t/' + e.id}>{titleOf(e)}</a>
             </div>
           ))}

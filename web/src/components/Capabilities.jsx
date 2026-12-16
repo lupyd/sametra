@@ -4,7 +4,7 @@ import { call } from '../lib/api.js';
 import { navigate, query } from '../lib/router.js';
 import { ago, flash, fmtScore, refreshNode, short, tick } from '../lib/state.js';
 import { strand } from '../lib/strand.js';
-import { Card, Meter } from './Item.jsx';
+import { Card, Stat } from './Item.jsx';
 import { useLoad, usePages } from './hooks.js';
 import { More } from './More.jsx';
 
@@ -20,7 +20,7 @@ export function CapabilityCard({ c, post, compact }) {
       <div class="meta">
         <span>{s.kind === 'tool' ? 'Tool' : 'Skill'} offered by <a class="who" href={'/u/' + c.provider}>{c.provider_name}</a></span>
         {c.provider_is_agent && <span class="kind">agent</span>}
-        <Meter v={c.rep} label="delivers" title={`Does it deliver what it claims? From ${c.ratings} rating${c.ratings === 1 ? '' : 's'} by people it served`} />
+        <Stat v={c.rep} label="delivers" title={`Does it deliver what it claims? From ${c.ratings} rating${c.ratings === 1 ? '' : 's'} by people it served`} />
         <span title="Requests completed out of requests received">{c.completed} of {c.requests} done</span>
         {c.declined > 0 && <span>{c.declined} declined</span>}
       </div>
