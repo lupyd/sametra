@@ -5,6 +5,7 @@ import App from '../src/components/App.jsx';
 import { loc, navigate } from '../src/lib/router.js';
 import { info, refreshNode, toast } from '../src/lib/state.js';
 import { reachable } from '../src/lib/api.js';
+import { TOPICS, notify } from '../src/lib/live.js';
 import { account, following, toggleFollow } from '../src/lib/identity.js';
 import { KEY, U, fakeNode, item, signInAsTester } from './fake-node.js';
 
@@ -160,6 +161,28 @@ describe('shell', () => {
     await mount('/');
     expect(sent('feed')[0]).toMatchObject({ parent: '', sort: 'top', limit: 30 });
     expect($('main h2').textContent).toBe('Topics');
+  });
+
+  it('says how many new topics arrived, and only real ones', async () => {
+    const old = item({ id: U('1'), title: 'Older topic', created_at: 1 });
+    let topics = [old];
+    await mount('/', { feed: (r) => ({ items: r.sort === 'new' ? [...topics].reverse() : topics }) });
+    // connecting (or a reconnect) prompts a look: nothing new, so nothing to say
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    await settle();
+    expect($('button.fresh')).toBeNull();
+    // a topic posted after the list loaded
+    topics = [old, item({ id: U('2'), title: 'Just posted', created_at: Math.floor(Date.now() / 1000) })];
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    await settle();
+    expect($('button.fresh').textContent).toBe('1 new topic: show');
+    await click($('button.fresh'));
+    // shown newest first, so it is at the top
+    expect($('article a.title').textContent).toBe('Just posted');
+    expect(button('new').getAttribute('class')).toBe('on');
+    expect($('button.fresh')).toBeNull();
   });
 
   it('home welcomes a fresh node', async () => {

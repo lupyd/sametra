@@ -40,6 +40,13 @@ export function watchThread(parent, onNew) {
   };
 }
 
+/** Signal everyone watching `parent` that it may have gained a message. A
+ *  signal is a prompt to look, not a count: watchers fetch what is there (on
+ *  connecting, every watcher gets one to catch up). Tests use it to simulate. */
+export function notify(parent) {
+  for (const cb of [...(watchers.get(parent) || [])]) cb();
+}
+
 /** What we currently watch (for tests, and the dev console: sametra.watching()). */
 export const watching = () => [...watchers.keys()];
 if (typeof window !== 'undefined') window.sametra = { ...window.sametra, watching, sent: () => sent };
@@ -92,7 +99,7 @@ function heard(f) {
   if (f.sub_id !== 'view') return;
   const parent = parentOf(f.event.body);
   // an older node may send more than asked: only threads someone watches
-  for (const cb of watchers.get(parent) || []) cb();
+  notify(parent);
 }
 
 function connect() {
@@ -110,7 +117,7 @@ function connect() {
     me = '';
     send();
     // anything that arrived while we were away: every watcher catches up
-    for (const s of watchers.values()) for (const cb of s) cb();
+    for (const p of watchers.keys()) notify(p);
   };
   ws.onmessage = (m) => {
     try { heard(P.Frame.decode(new Uint8Array(m.data))); } catch { /* ignore */ }
