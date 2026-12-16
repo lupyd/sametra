@@ -5,6 +5,7 @@ import App from '../src/components/App.jsx';
 import { loc, navigate } from '../src/lib/router.js';
 import { info, refreshNode, toast } from '../src/lib/state.js';
 import { reachable } from '../src/lib/api.js';
+import { TOPICS, notify } from '../src/lib/live.js';
 import { account, following, toggleFollow } from '../src/lib/identity.js';
 import { KEY, U, fakeNode, item, signInAsTester } from './fake-node.js';
 
@@ -162,6 +163,57 @@ describe('shell', () => {
     expect($('main h2').textContent).toBe('Topics');
   });
 
+  it('says how many new topics arrived, and only real ones', async () => {
+    const old = item({ id: U('1'), title: 'Older topic', created_at: 1 });
+    let topics = [old];
+    await mount('/', { feed: (r) => ({ items: r.sort === 'new' ? [...topics].reverse() : topics }) });
+    // connecting (or a reconnect) prompts a look: nothing new, so nothing to say
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    await settle();
+    expect($('button.fresh')).toBeNull();
+    // a topic posted after the list loaded
+    topics = [old, item({ id: U('2'), title: 'Just posted', created_at: Math.floor(Date.now() / 1000) })];
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    await settle();
+    expect($('button.fresh').textContent).toBe('1 new topic: show');
+    await click($('button.fresh'));
+    // shown newest first, so it is at the top
+    expect($('article a.title').textContent).toBe('Just posted');
+    expect(button('new').getAttribute('class')).toBe('on');
+    expect($('button.fresh')).toBeNull();
+  });
+
+  it('with no topics yet, a new one simply appears: no notice', async () => {
+    let topics = [];
+    await mount('/', { feed: () => ({ items: topics }) });
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    await settle();
+    expect($('button.fresh')).toBeNull();
+    topics = [item({ id: U('9'), title: 'The first topic', created_at: Math.floor(Date.now() / 1000) })];
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    await settle();
+    expect($('button.fresh')).toBeNull();
+    expect($('article a.title').textContent).toBe('The first topic');
+  });
+
+  it('a signal before the list has loaded is not counted', async () => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const topics = [item({ id: U('1'), title: 'Already there', created_at: Math.floor(Date.now() / 1000) })];
+    await mount('/', { feed: async (r) => { if (r.sort !== 'new') await gate; return { items: topics }; } });
+    // connecting signals at once, before the first page arrives
+    await act(() => notify(TOPICS));
+    await new Promise((r) => setTimeout(r, 400));
+    release();
+    await settle();
+    expect($('button.fresh')).toBeNull();
+    expect($('article a.title').textContent).toBe('Already there');
+  });
+
   it('home welcomes a fresh node', async () => {
     await mount('/', { feed: () => ({ items: [] }) });
     expect(root.textContent).toContain('Welcome to Sametra');
@@ -203,9 +255,9 @@ describe('feed', () => {
     const card = $('article.card');
     expect(card.querySelector('a.title').getAttribute('href')).toBe('/t/' + ROOT);
     expect(card.textContent).toContain('2 posts under it');
-    const meters = [...card.querySelectorAll('.meter')].map((m) => m.textContent);
-    expect(meters).toEqual(['standing+0.5', 'accuracy-0.4']);
-    expect(card.querySelector('.meter.neg').textContent).toBe('accuracy-0.4');
+    const meters = [...card.querySelectorAll('.stat')].map((m) => m.textContent);
+    expect(meters).toEqual(['standing +0.5', 'accuracy -0.4']);
+    expect(card.querySelector('.stat.neg').textContent).toBe('accuracy -0.4');
     expect(card.querySelector('.kind').textContent).toBe('agent');
     expect(card.style.getPropertyValue('--strand')).toMatch(/^var\(--s[1-6]\)$/);
     expect(card.querySelector('.meta a[href="/t/' + U('c') + '"]').textContent).toBe(U('c').slice(-8));
@@ -219,7 +271,7 @@ describe('feed', () => {
     expect($('article').className).toContain('low');
     expect($('article').textContent).toContain('Body text');
     expect($('article .meta').textContent).toContain('low trust');
-    expect($('article .meter.neg').textContent).toBe('standing-0.6');
+    expect($('article .stat.neg').textContent).toBe('standing -0.6');
   });
 
   it('new posts are written on their own page, reached from the topics', async () => {
@@ -478,7 +530,7 @@ describe('relevance, needs and search scopes', () => {
   it('rates relevance separately from accuracy', async () => {
     await mount('/t/' + ROOT, { thread: () => ({ root: item({ relevance: 0.25, relevance_ratings: 3, cited_by: 4 }), quoted_by: [], ref_events: [], path: [] }), rate: () => ({ ok: true, rep: 0.31 }) });
     const meta = $('.meta').textContent;
-    expect(meta).toContain('relevance+0.3');
+    expect(meta).toContain('relevance +0.3');
     expect(meta).toContain('built on 4×');
     await click(button('Rate it'));
     await click(button('relevance'));
@@ -516,7 +568,7 @@ describe('relevance, needs and search scopes', () => {
     expect(sent('capabilities').at(-1)).toMatchObject({ query: 'plasma assay', limit: 5 });
     const card = $('.card.cap');
     expect(card.textContent).toContain('Plasma assay');
-    expect(card.querySelector('.meter').textContent).toBe('delivers+0.6');
+    expect(card.querySelector('.stat').textContent).toBe('delivers +0.6');
     await click(button('request', card));
     expect($('pre.schema').textContent).toBe('syntax = "proto3"; message Sample { string sample = 1; }');
     await type(byPlaceholder('Sample as JSON'), '{"sample":"S1"}');

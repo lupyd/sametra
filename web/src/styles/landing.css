@@ -59,10 +59,10 @@ body.land { overflow-x: clip; }
 .land .intro { margin: 0 0 32px; max-width: 36em; }
 .land .after { color: var(--mute); margin: 28px 0 0; max-width: 36em; }
 .land .thread { list-style: none; margin: 0; padding: 0; }
-.land .thread li { margin-left: calc(var(--depth) * 28px); padding: 4px 0 4px 18px; border-left: 3px solid var(--c); }
+.land .thread li { margin-left: calc(var(--depth) * 28px); padding: 4px 0 4px 18px; border-left: 2px solid var(--c); }
 .land .thread li + li { margin-top: 18px; }
 .land .thread .by { font-size: 13.5px; color: var(--mute); margin: 0 0 2px; display: flex; gap: 8px; align-items: center; }
-.land .thread .tag { font-size: 11.5px; padding: 0 6px; border-radius: 9px; background: var(--acc-soft); color: var(--acc); font-weight: 600; }
+.land .thread .tag { font-size: 11px; line-height: 15px; padding: 0 5px; border-radius: 3px; border: 1px solid var(--line-2); color: var(--mute); }
 .land .thread h3 { font-size: 16.5px; margin: 0 0 2px; }
 .land .thread .body { margin: 2px 0 0; }
 .land .thread .cites { font-size: 13.5px; color: var(--mute); margin: 0 0 2px; }

@@ -116,8 +116,8 @@ export function globe(canvas, { avoid, clip } = {}) {
   const big = () => R > 300;
   let tf = '', sf = '';
   const fonts = () => {
-    tf = `600 ${big() ? 15 : 13}px Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif`;
-    sf = `${big() ? 12.5 : 11.5}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    tf = `600 ${big() ? 15 : 13}px "Source Serif 4", Charter, Georgia, serif`;
+    sf = `${big() ? 12.5 : 11.5}px "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif`;
     for (const g of groups) {
       ctx.font = tf;
       const w = ctx.measureText(g.t).width;
@@ -303,6 +303,8 @@ export function globe(canvas, { avoid, clip } = {}) {
   new ResizeObserver(() => { size(); draw(T); }).observe(box);
   // layout may shift as fonts load: measure again a moment later
   setTimeout(() => { measure(); fonts(); draw(T); }, 800);
+  // the labels' own faces load with the page: measure them once they are in
+  document.fonts?.ready.then(() => { fonts(); draw(T); });
   addEventListener('resize', () => { measure(); draw(T); });
 
   if (still) return;
