@@ -1,9 +1,13 @@
 # A release, from a version tag (scripts/release.sh 1.2.3 makes one):
 #
 #   binaries   sametra-<target>.tar.gz for Linux (glibc and static musl, x86_64 and
-#              arm64) and macOS (x86_64 and arm64), with SHA-256 sums, on the
-#              GitHub release. install.sh and cargo-binstall use them.
-#   docker     ghcr.io/lupyd/sametra:<version> and :latest, amd64 and arm64
+#              arm64) and macOS (x86_64 and arm64), sametra-<target>.zip for Windows
+#              (x86_64 and arm64), with SHA-256 sums, on the GitHub release.
+#              install.sh and cargo-binstall use them. The macOS ones join the
+#              release when a macOS runner is free (see build-macos).
+#   docker     ghcr.io/lupyd/sametra:<version> and :latest, amd64 and arm64; also
+#              docker.io/<DOCKERHUB_USERNAME>/sametra when that secret and
+#              DOCKERHUB_TOKEN are set
 #   crates.io  sametra, sametra-mcp, sametra-transport, sametra-proto
 #   npm        @lupyd/sametra and @lupyd/sametra-<os>-<arch>
 #
@@ -62,78 +66,30 @@ jobs:
           name: web-dist
           path: web/dist
 
+  # Linux and Windows: the release goes out as soon as these are built
   build:
     needs: [version, web]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # glibc builds on the oldest supported runner, for the widest reach
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, tool: cargo }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, tool: cargo }
-          # static builds: any Linux, Alpine included; npm and Docker use these
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, tool: zigbuild }
-          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, tool: zigbuild }
-          # both macOS builds on one runner: macOS runners are the scarce ones
-          - { os: macos-latest, target: aarch64-apple-darwin, also: x86_64-apple-darwin, tool: cargo }
-          # Windows, with the C runtime linked in: one .exe, nothing to install
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, tool: cargo }
-          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, tool: cargo }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.also && format('{0},{1}', matrix.target, matrix.also) || matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      - if: matrix.tool == 'zigbuild'
-        uses: mlugg/setup-zig@v2
-      - if: matrix.tool == 'zigbuild'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-zigbuild
-      - name: Binaries
-        shell: bash
-        run: |
-          build=build
-          [ "${{ matrix.tool }}" = zigbuild ] && build=zigbuild
-          case "${{ matrix.target }}" in
-            *-windows-msvc) export RUSTFLAGS="-C target-feature=+crt-static" ;;
-          esac
-          for t in ${{ matrix.target }} ${{ matrix.also }}; do
-            cargo $build --release --locked --target "$t" -p sametra -p sametra-mcp
-          done
-      - name: Package
-        shell: bash
-        run: |
-          for t in ${{ matrix.target }} ${{ matrix.also }}; do
-          dir=target/$t/release
-          case "$t" in
-            *-windows-*)
-              # it must start where it was built: a missing DLL fails here
-              "$dir/sametra.exe" --version
-              (cd "$dir" && 7z a -tzip "$OLDPWD/sametra-$t.zip" sametra.exe sametra-mcp.exe >/dev/null)
-              sha256sum sametra-$t.zip > sametra-$t.zip.sha256
-              ;;
-            *)
-              "$dir/sametra" --version || echo "(built for another architecture, so not run here)"
-              tar -czf sametra-$t.tar.gz -C "$dir" sametra sametra-mcp
-              shasum -a 256 sametra-$t.tar.gz > sametra-$t.tar.gz.sha256
-              ;;
-          esac
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sametra-${{ matrix.target }}
-          path: |
-            sametra-*.tar.gz*
-            sametra-*.zip*
+    uses: ./.github/workflows/build.yml
+    with:
+      matrix: |
+        [
+          { "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "tool": "cargo" },
+          { "os": "ubuntu-22.04-arm", "target": "aarch64-unknown-linux-gnu", "tool": "cargo" },
+          { "os": "ubuntu-latest", "target": "x86_64-unknown-linux-musl", "tool": "zigbuild" },
+          { "os": "ubuntu-latest", "target": "aarch64-unknown-linux-musl", "tool": "zigbuild" },
+          { "os": "windows-latest", "target": "x86_64-pc-windows-msvc", "tool": "cargo" },
+          { "os": "windows-11-arm", "target": "aarch64-pc-windows-msvc", "tool": "cargo" }
+        ]
+
+  # macOS on its own: GitHub's macOS runners are often all busy, and a queued job
+  # is dropped after a while. Nothing but the macOS binaries and npm waits for it;
+  # re-run it (re-run failed jobs) and those follow.
+  build-macos:
+    needs: [version, web]
+    uses: ./.github/workflows/build.yml
+    with:
+      matrix: |
+        [ { "os": "macos-latest", "target": "aarch64-apple-darwin", "also": "x86_64-apple-darwin", "tool": "cargo" } ]
 
   github:
     needs: [version, build]
@@ -153,6 +109,28 @@ jobs:
           files: dist/*
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           generate_release_notes: true
+
+  # the macOS binaries join the release when they are built, and SHA256SUMS
+  # gains their sums
+  macos:
+    needs: [version, build-macos, github]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sametra-*-apple-darwin
+          path: dist
+          merge-multiple: true
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -D old
+          cat old/SHA256SUMS dist/*.sha256 | sort -u -k2 > SHA256SUMS
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber dist/* SHA256SUMS
 
   docker:
     needs: [version, github]
@@ -178,10 +156,28 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Docker Hub too, when its secrets are set
+      - id: hub
+        env:
+          USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          if [ -n "$USER" ] && [ "$HAS_TOKEN" = true ]; then
+            echo "image=docker.io/$USER/sametra" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Docker Hub skipped: set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN"
+          fi
+      - if: steps.hub.outputs.image != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: |
+            ghcr.io/${{ github.repository }}
+            ${{ steps.hub.outputs.image }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ needs.version.outputs.prerelease == 'false' }}
@@ -225,7 +221,7 @@ jobs:
           scripts/package.sh publish
 
   npm:
-    needs: [version, github]
+    needs: [version, github, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: read
