@@ -828,3 +828,30 @@ async fn search_finds_topics_through_the_word_directory() {
     let none: pb::Items = newcomer.ok("search", &s("axolotl")).await;
     assert!(none.items.is_empty());
 }
+
+/// The first node of a network is the default peer itself: it must not keep
+/// dialing its own address, whether it knows that address (--public) or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_never_dials_itself() {
+    // told its own address as a peer, without knowing it is its own: it finds out
+    // on the first dial, drops the address, and does not try it again
+    let n = spawn(|_| {}).await;
+    let me = n.p2p_addr().await;
+    n.node.p2p.get().unwrap().dial(me.clone());
+    let mut forgotten = false;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let i: pb::InfoResponse = n.ok("info", &pb::Empty {}).await;
+        if i.known_addrs == 0 {
+            forgotten = true;
+            break;
+        }
+    }
+    assert!(forgotten, "its own address left the address book");
+    let i: pb::InfoResponse = n.ok("info", &pb::Empty {}).await;
+    assert_eq!(
+        (i.peers, i.dial_error.as_str()),
+        (0, ""),
+        "no peer, no dial error: it is not a failure"
+    );
+}

@@ -634,8 +634,18 @@ async fn run(
     let mut ticks = 0u64;
     if let Some(n) = node.upgrade() {
         let configured: Vec<&String> = n.cfg.peers.iter().collect();
+        // this node's own address is no peer: the first node of a network (the
+        // default peer itself) would otherwise dial itself
+        let me = n
+            .cfg
+            .public_addr
+            .as_deref()
+            .and_then(|p| parse_addr(p).ok());
         for a in n.cfg.peers.iter().chain(n.saved_peers().iter()) {
             match parse_addr(a) {
+                Ok(m) if Some(&m) == me.as_ref() => {
+                    tracing::debug!(peer = %a, "skipping peer address: it is this node's own");
+                }
                 Ok(m) => {
                     book.entry(m).or_default().configured |= configured.contains(&a);
                 }
@@ -643,9 +653,15 @@ async fn run(
             }
         }
         if book.is_empty() {
-            tracing::warn!(
-                "no peers to connect to: this node is on its own until one dials it (start it with --peer host:port to join a network)"
-            );
+            if n.cfg.public_addr.is_some() {
+                tracing::info!(
+                    "no other peers to connect to: others join the network through this node"
+                );
+            } else {
+                tracing::warn!(
+                    "no peers to connect to: this node is on its own until one dials it (start it with --peer host:port to join a network)"
+                );
+            }
         }
     }
     p2p.state.lock().alone_since = now();
@@ -784,6 +800,16 @@ async fn run(
                         }
                     }
                     SwarmEvent::OutgoingConnectionError { connection_id, error, .. } => {
+                        // the address leads back to this node (its own name, or an
+                        // address that reaches it): never a peer, so not again
+                        if matches!(error, libp2p::swarm::DialError::LocalPeerId { .. }) {
+                            if let Some(a) = dialing.remove(&connection_id) {
+                                tracing::info!(addr = %a, "that address is this node itself; not dialing it again");
+                                book.remove(&a);
+                                report(&book, &dialing, &p2p);
+                            }
+                            continue;
+                        }
                         if let Some(a) = dialing.remove(&connection_id) {
                             let alone = p2p.state.lock().alone_since > 0;
                             let e = book.entry(a.clone()).or_default();

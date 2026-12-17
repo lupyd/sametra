@@ -79,6 +79,23 @@ jobs:
 
   # Windows: the release builds a static .exe; it must build, start, and pass
   # the protocol tests there (the node tests drive Unix shells and permissions)
+  # New nodes join through sametra.lupyd.com, which may run an older release:
+  # two nodes of this build must find each other through the newest released
+  # image, and posts must reach all three
+  compat:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p sametra
+      - run: scripts/compat-check.sh target/debug/sametra
+
   windows:
     needs: web
     runs-on: windows-latest
