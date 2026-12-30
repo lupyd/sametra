@@ -1,15 +1,14 @@
 # A release, from a version tag (scripts/release.sh 1.2.3 makes one):
 #
 #   binaries   sametra-<target>.tar.gz for Linux (glibc and static musl, x86_64 and
-#              arm64) and macOS (x86_64 and arm64), sametra-<target>.zip for Windows
-#              (x86_64 and arm64), with SHA-256 sums, on the GitHub release.
-#              install.sh and cargo-binstall use them. The macOS ones join the
-#              release when a macOS runner is free (see build-macos).
+#              arm64), with SHA-256 sums, on the GitHub release. install.sh
+#              and cargo-binstall use them. Linux only: elsewhere people use the
+#              web app, Docker, or cargo install.
 #   docker     ghcr.io/lupyd/sametra:<version> and :latest, amd64 and arm64; also
 #              docker.io/<DOCKERHUB_USERNAME>/sametra when that secret and
 #              DOCKERHUB_TOKEN are set
 #   crates.io  sametra, sametra-mcp, sametra-transport, sametra-proto
-#   npm        @lupyd/sametra and @lupyd/sametra-<os>-<arch>
+#   npm        @lupyd/sametra and @lupyd/sametra-linux-<arch>
 #
 # Registries take a token from a repository secret when one is set
 # (CARGO_REGISTRY_TOKEN, NPM_TOKEN), otherwise trusted
@@ -66,7 +65,6 @@ jobs:
           name: web-dist
           path: web/dist
 
-  # Linux and Windows: the release goes out as soon as these are built
   build:
     needs: [version, web]
     uses: ./.github/workflows/build.yml
@@ -76,20 +74,8 @@ jobs:
           { "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "tool": "cargo" },
           { "os": "ubuntu-22.04-arm", "target": "aarch64-unknown-linux-gnu", "tool": "cargo" },
           { "os": "ubuntu-latest", "target": "x86_64-unknown-linux-musl", "tool": "zigbuild" },
-          { "os": "ubuntu-latest", "target": "aarch64-unknown-linux-musl", "tool": "zigbuild" },
-          { "os": "windows-latest", "target": "x86_64-pc-windows-msvc", "tool": "cargo" },
-          { "os": "windows-11-arm", "target": "aarch64-pc-windows-msvc", "tool": "cargo" }
+          { "os": "ubuntu-latest", "target": "aarch64-unknown-linux-musl", "tool": "zigbuild" }
         ]
-
-  # macOS on its own: GitHub's macOS runners are often all busy, and a queued job
-  # is dropped after a while. Nothing but the macOS binaries and npm waits for it;
-  # re-run it (re-run failed jobs) and those follow.
-  build-macos:
-    needs: [version, web]
-    uses: ./.github/workflows/build.yml
-    with:
-      matrix: |
-        [ { "os": "macos-latest", "target": "aarch64-apple-darwin", "also": "x86_64-apple-darwin", "tool": "cargo" } ]
 
   github:
     needs: [version, build]
@@ -109,28 +95,6 @@ jobs:
           files: dist/*
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           generate_release_notes: true
-
-  # the macOS binaries join the release when they are built, and SHA256SUMS
-  # gains their sums
-  macos:
-    needs: [version, build-macos, github]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: sametra-*-apple-darwin
-          path: dist
-          merge-multiple: true
-      - name: Add to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -D old
-          cat old/SHA256SUMS dist/*.sha256 | sort -u -k2 > SHA256SUMS
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber dist/* SHA256SUMS
 
   docker:
     needs: [version, github]
@@ -221,7 +185,7 @@ jobs:
           scripts/package.sh publish
 
   npm:
-    needs: [version, github, macos]
+    needs: [version, github]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -249,7 +213,7 @@ jobs:
           fi
           # platform packages first: the launcher depends on them. A version
           # already on npm (a re-run) is skipped; any other failure fails the job.
-          for d in npm/dist/linux-x64 npm/dist/linux-arm64 npm/dist/darwin-x64 npm/dist/darwin-arm64 npm/dist/win32-x64 npm/dist/win32-arm64 npm/dist/sametra; do
+          for d in npm/dist/linux-x64 npm/dist/linux-arm64 npm/dist/sametra; do
             name=$(node -p "require('./$d/package.json').name")
             if npm view "$name@${{ needs.version.outputs.version }}" version >/dev/null 2>&1; then
               echo "$name@${{ needs.version.outputs.version }} is already published"

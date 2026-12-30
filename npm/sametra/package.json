@@ -28,10 +28,6 @@
   },
   "optionalDependencies": {
     "@lupyd/sametra-linux-x64": "0.1.2",
-    "@lupyd/sametra-linux-arm64": "0.1.2",
-    "@lupyd/sametra-darwin-x64": "0.1.2",
-    "@lupyd/sametra-darwin-arm64": "0.1.2",
-    "@lupyd/sametra-win32-x64": "0.1.2",
-    "@lupyd/sametra-win32-arm64": "0.1.2"
+    "@lupyd/sametra-linux-arm64": "0.1.2"
   }
 }

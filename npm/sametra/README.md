@@ -8,6 +8,6 @@ npx @lupyd/sametra run             # run a node: the app and API at http://127.0
 npm install -g @lupyd/sametra      # or install it, then: sametra run
 ```
 
-This package holds a small launcher. npm installs the native binary for your machine alongside it from `@lupyd/sametra-<os>-<arch>`. Builds exist for Linux (x64, arm64; static, so any distribution works) and macOS (x64, arm64). On other systems, use `cargo install sametra`.
+This package holds a small launcher. npm installs the native binary for your machine alongside it from `@lupyd/sametra-linux-<arch>`. Builds exist for Linux (x64, arm64; static, so any distribution works). On other systems, use Docker (`ghcr.io/lupyd/sametra`) or `cargo install sametra`.
 
 Docs: https://sametra.lupyd.com/docs/start

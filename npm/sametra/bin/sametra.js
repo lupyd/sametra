@@ -8,10 +8,6 @@ const path = require('node:path');
 const PLATFORMS = {
   'linux-x64': '@lupyd/sametra-linux-x64',
   'linux-arm64': '@lupyd/sametra-linux-arm64',
-  'darwin-x64': '@lupyd/sametra-darwin-x64',
-  'darwin-arm64': '@lupyd/sametra-darwin-arm64',
-  'win32-x64': '@lupyd/sametra-win32-x64',
-  'win32-arm64': '@lupyd/sametra-win32-arm64',
 };
 
 function binary() {
@@ -19,13 +15,12 @@ function binary() {
   const pkg = PLATFORMS[key];
   if (!pkg) {
     console.error(
-      `sametra: no build for ${key} on npm. Build from source: cargo install sametra`,
+      `sametra: no build for ${key} (Linux only). Run it in Docker (docker run ghcr.io/lupyd/sametra), or build it: cargo install sametra`,
     );
     process.exit(1);
   }
   try {
-    const exe = process.platform === 'win32' ? 'sametra.exe' : 'sametra';
-    return path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'bin', exe);
+    return path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'bin', 'sametra');
   } catch {
     console.error(
       `sametra: ${pkg} is not installed. It is an optional dependency, so it was ` +

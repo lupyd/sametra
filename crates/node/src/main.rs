@@ -122,6 +122,23 @@ fn num<T: std::str::FromStr>(args: &[String], name: &str, d: T) -> T {
 /// Where a node joins the network when told nothing else.
 const DEFAULT_PEERS: &[&str] = &["sametra.lupyd.com:42424"];
 
+/// The addresses in $SAMETRA_PEERS; `none` is an empty list. Blank (as when a
+/// compose file passes on a variable nobody set) counts as not given.
+fn peer_list(env: &str) -> Option<Vec<String>> {
+    let given: Vec<&str> = env
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!given.is_empty()).then(|| {
+        given
+            .into_iter()
+            .filter(|s| *s != "none")
+            .map(String::from)
+            .collect()
+    })
+}
+
 /// Bootstrap peers: `--peer` (repeatable), else $SAMETRA_PEERS (comma-separated;
 /// `none` for none), else the default; `--no-default-peers` turns the default off.
 fn peers(args: &[String]) -> Vec<String> {
@@ -129,12 +146,11 @@ fn peers(args: &[String]) -> Vec<String> {
     if !given.is_empty() {
         return given;
     }
-    if let Ok(env) = std::env::var("SAMETRA_PEERS") {
-        return env
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s != "none")
-            .collect();
+    if let Some(given) = std::env::var("SAMETRA_PEERS")
+        .ok()
+        .and_then(|v| peer_list(&v))
+    {
+        return given;
     }
     if args.iter().any(|a| a == "--no-default-peers") {
         return vec![];
@@ -673,6 +689,18 @@ mod tests {
         assert_eq!(parse_size("4096"), Some(4096));
         assert_eq!(parse_size("lots"), None);
         assert_eq!(opt(&a(&["--data"]), "--data"), None, "flag without value");
+    }
+
+    #[test]
+    fn peers_from_the_environment() {
+        assert_eq!(
+            peer_list("a.example:42424, b.example:42424,"),
+            Some(a(&["a.example:42424", "b.example:42424"]))
+        );
+        assert_eq!(peer_list("none"), Some(vec![]));
+        // blank is not given: the node still joins the network
+        assert_eq!(peer_list(""), None);
+        assert_eq!(peer_list(" , "), None);
     }
 
     #[test]

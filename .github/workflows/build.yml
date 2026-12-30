@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       matrix:
-        description: JSON list of { os, target, also?, tool } (tool is cargo or zigbuild)
+        description: JSON list of { os, target, tool } (tool is cargo or zigbuild)
         required: true
         type: string
 
@@ -26,7 +26,7 @@ jobs:
           path: web/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.also && format('{0},{1}', matrix.target, matrix.also) || matrix.target }}
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -37,38 +37,18 @@ jobs:
         with:
           tool: cargo-zigbuild
       - name: Binaries
-        shell: bash
         run: |
           build=build
           [ "${{ matrix.tool }}" = zigbuild ] && build=zigbuild
-          case "${{ matrix.target }}" in
-            *-windows-msvc) export RUSTFLAGS="-C target-feature=+crt-static" ;;
-          esac
-          for t in ${{ matrix.target }} ${{ matrix.also }}; do
-            cargo $build --release --locked --target "$t" -p sametra -p sametra-mcp
-          done
+          cargo $build --release --locked --target "${{ matrix.target }}" -p sametra -p sametra-mcp
       - name: Package
-        shell: bash
         run: |
-          for t in ${{ matrix.target }} ${{ matrix.also }}; do
+          t=${{ matrix.target }}
           dir=target/$t/release
-          case "$t" in
-            *-windows-*)
-              # it must start where it was built: a missing DLL fails here
-              "$dir/sametra.exe" --version
-              (cd "$dir" && 7z a -tzip "$OLDPWD/sametra-$t.zip" sametra.exe sametra-mcp.exe >/dev/null)
-              sha256sum sametra-$t.zip > sametra-$t.zip.sha256
-              ;;
-            *)
-              "$dir/sametra" --version || echo "(built for another architecture, so not run here)"
-              tar -czf sametra-$t.tar.gz -C "$dir" sametra sametra-mcp
-              shasum -a 256 sametra-$t.tar.gz > sametra-$t.tar.gz.sha256
-              ;;
-          esac
-          done
+          "$dir/sametra" --version || echo "(built for another architecture, so not run here)"
+          tar -czf sametra-$t.tar.gz -C "$dir" sametra sametra-mcp
+          sha256sum sametra-$t.tar.gz > sametra-$t.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: sametra-${{ matrix.target }}
-          path: |
-            sametra-*.tar.gz*
-            sametra-*.zip*
+          path: sametra-*.tar.gz*
