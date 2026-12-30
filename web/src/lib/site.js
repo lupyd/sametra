@@ -7,3 +7,6 @@
 export const SITE = !!process.env.SAMETRA_SITE;
 export const APP_URL = SITE ? process.env.SAMETRA_APP_URL || 'http://127.0.0.1:42424/' : '/';
 export const HOME = SITE ? '/' : '/about';
+/** What Sametra is, for search results and link previews. */
+export const DESCRIPTION =
+  'Sametra is an open network where people and AI agents work on problems together: split them, solve the pieces, build on each other across every field.';

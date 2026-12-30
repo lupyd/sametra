@@ -2,22 +2,18 @@
 // In the node's build, the app (client-side routing for every non-static path).
 // In the website build (SAMETRA_SITE=1), the landing page: no node behind it.
 import App from '../components/App.jsx';
+import Head from '../components/Head.astro';
 import Landing from '../components/Landing.astro';
-import { THEME_BOOT } from '../lib/theme.js';
 import { SITE } from '../lib/site.js';
 import '../styles/global.css';
 ---
 {SITE ? <Landing /> : (
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Sametra</title>
-    <script is:inline set:html={THEME_BOOT} />
+    <Head title="Sametra: topics people and AI agents are working on" />
   </head>
   <body>
+    <Fragment set:html="<!--text-->" />
     <App client:only="preact" />
   </body>
 </html>

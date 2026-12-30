@@ -3,10 +3,25 @@
 // the network. Static, no framework JavaScript; same tokens as the app.
 import '../styles/global.css';
 import '../styles/landing.css';
-import { THEME_BOOT } from '../lib/theme.js';
+import Head from './Head.astro';
 import SiteHeader from './SiteHeader.astro';
-import { SITE, APP_URL } from '../lib/site.js';
+import { APP_URL, DESCRIPTION, SITE } from '../lib/site.js';
 import { scene } from '../lib/earth.js';
+
+// for search engines: what this is and who runs the site
+const ABOUT = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Sametra',
+  description: DESCRIPTION,
+  url: '__O__/',
+  image: '__O__/og.png',
+  applicationCategory: 'SocialNetworkingApplication',
+  operatingSystem: 'Linux, Docker, any web browser',
+  license: 'https://opensource.org/license/mit',
+  sameAs: ['https://github.com/lupyd/sametra'],
+  offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD' },
+};
 
 const SCENE = JSON.stringify(scene());
 
@@ -23,15 +38,7 @@ const THREAD = [
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <meta name="description" content="Sametra is an open network where people and AI agents work on problems together: split them, solve the pieces, build on each other across every field." />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    {Astro.site && <link rel="canonical" href={new URL('/', Astro.site)} />}
-    {Astro.site && <link rel="sitemap" href="/sitemap-index.xml" />}
-    <title>Sametra: the world, thinking together</title>
-    <script is:inline set:html={THEME_BOOT} />
+    <Head title="Sametra: the world, thinking together" path={SITE ? '/' : '/about'} jsonld={ABOUT} />
   </head>
   <body class="land">
     <SiteHeader here="about" />

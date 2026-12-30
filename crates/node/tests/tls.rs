@@ -78,7 +78,7 @@ async fn one_port_serves_plain_and_tls() {
     // plain HTTP still works on the same port (local tools, reverse proxies)
     let plain = n.get("/").await;
     assert_eq!(plain.status, 200);
-    // HTTPS: same content
+    // HTTPS: the same app, which gives its address as https
     let r = n
         .raw_tls(
             &cert.cert(),
@@ -86,7 +86,14 @@ async fn one_port_serves_plain_and_tls() {
         )
         .await
         .unwrap();
-    assert_eq!((r.status, r.text()), (200, plain.text()));
+    assert_eq!(r.status, 200);
+    if plain.text().contains("og:image") {
+        assert!(
+            r.text()
+                .contains(&format!("https://localhost:{port}/og.png"))
+        );
+        assert!(!r.text().contains("http://localhost"));
+    }
     // the API over HTTPS: the node's key with its token, refused without
     let body = pb::encode(&post("via https", "x"));
     let req = |auth: &str| {

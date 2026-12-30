@@ -5,7 +5,8 @@
 //! open with a TLS ClientHello get HTTPS/WSS, the rest plain HTTP/WS.
 
 use crate::node::{self, Node};
-use crate::{api, pb};
+use crate::{api, pages, pb};
+use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,18 +72,19 @@ async fn conn(node: Arc<Node>, sock: TcpStream, peer: SocketAddr) -> std::io::Re
             let tls = tokio::time::timeout(TIMEOUT, acceptor.accept(sock))
                 .await
                 .map_err(timed_out)??;
-            return handle(node, tls, peer).await;
+            return handle(node, tls, peer, true).await;
         }
     }
-    handle(node, sock, peer).await
+    handle(node, sock, peer, false).await
 }
 
 async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(
     node: Arc<Node>,
     mut sock: S,
     peer: SocketAddr,
+    tls: bool,
 ) -> std::io::Result<()> {
-    let r = route(node, &mut sock, peer).await;
+    let r = route(node, &mut sock, peer, tls).await;
     if r.is_ok() {
         linger(&mut sock).await;
     }
@@ -111,6 +113,7 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
     node: Arc<Node>,
     mut sock: &mut S,
     peer: SocketAddr,
+    tls: bool,
 ) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(2048);
     let head_end = loop {
@@ -168,7 +171,7 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
     }
 
     let Some(tool) = r.path.strip_prefix("/api/") else {
-        return static_file(&mut sock, &r).await;
+        return static_file(&node, &mut sock, &r, tls).await;
     };
     let tool = tool.trim_end_matches('/').to_string();
     if r.method != "POST" {
@@ -486,7 +489,14 @@ async fn write_chunk<S: AsyncWrite + Unpin>(sock: &mut S, c: &[u8]) -> std::io::
 }
 
 /// Embedded SPA: exact file match, else index.html so client-side routes deep-link.
-async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::Result<()> {
+/// Pages carry this node's address, and the topic or person they are about, for
+/// search engines and link previews (see pages.rs).
+async fn static_file<S: AsyncWrite + Unpin>(
+    node: &Arc<Node>,
+    sock: &mut S,
+    r: &Req,
+    tls: bool,
+) -> std::io::Result<()> {
     if r.method != "GET" {
         return respond(sock, 405, "text/plain", b"method not allowed").await;
     }
@@ -496,6 +506,19 @@ async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::R
             .find(|(n, _, _)| *n == p)
             .map(|(_, b, e)| (*b, Some(*e)))
     };
+    let proto = r.header("x-forwarded-proto").or(tls.then_some("https"));
+    let origin =
+        pages::origin(r.header("host"), proto).unwrap_or_else(|| "http://localhost".into());
+    // these two name the address they are read at
+    if r.path == "/robots.txt" {
+        let body = pages::robots(&origin);
+        return respond(sock, 200, "text/plain; charset=utf-8", body.as_bytes()).await;
+    }
+    if r.path == "/sitemap.xml" {
+        let files = web::FILES.iter().map(|(n, _, _)| *n);
+        let body = pages::sitemap(node, files, &origin);
+        return respond(sock, 200, "application/xml", body.as_bytes()).await;
+    }
     // static pages (the docs) are built as `<dir>/index.html`
     let dir_index = format!("{}/index.html", r.path.trim_end_matches('/'));
     let (path, (body, etag)) = match find(&r.path) {
@@ -507,6 +530,24 @@ async fn static_file<S: AsyncWrite + Unpin>(sock: &mut S, r: &Req) -> std::io::R
             Some(f) => (dir_index.as_str(), f),
             None => ("/index.html", find("/index.html").unwrap_or((NO_UI, None))),
         },
+    };
+    // a page as this reader gets it has a tag of its own
+    let mut page = None;
+    if etag.is_some()
+        && path.ends_with(".html")
+        && let Ok(html) = std::str::from_utf8(body)
+    {
+        let html = if path == "/index.html" {
+            pages::app(node, html, &r.path, &origin)
+        } else {
+            pages::fixed(html, &origin)
+        };
+        let tag = hex::encode(&Sha256::digest(html.as_bytes())[..12]);
+        page = Some((html, format!("\"{tag}\"")));
+    }
+    let (body, etag) = match &page {
+        Some((html, tag)) => (html.as_bytes(), Some(tag.as_str())),
+        None => (body, etag),
     };
     let ct = match path.rsplit('.').next().unwrap_or("") {
         "html" => "text/html; charset=utf-8",

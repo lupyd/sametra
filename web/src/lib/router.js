@@ -12,6 +12,11 @@ export function navigate(to, replace = false) {
 
 addEventListener('popstate', () => (loc.value = location.pathname + location.search));
 
+/** The page's name in the tab, history and bookmarks. */
+export function setTitle(name) {
+  document.title = name ? `${name} · Sametra` : 'Sametra';
+}
+
 // Static pages outside the app (the docs, the landing page) load normally.
 const NATIVE = /^\/(docs|about)(\/|$|#|\?)/;
 

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { call, reachable, signInWanted } from '../lib/api.js';
 import { following as followed } from '../lib/identity.js';
-import { loc, match, navigate } from '../lib/router.js';
+import { loc, match, navigate, setTitle } from '../lib/router.js';
 import { info, me, refreshNode, retryAt, retryNow, short, tick, toast } from '../lib/state.js';
 import { GuestNote, GuestPanel, SignIn } from './Account.jsx';
 import { startLive } from '../lib/live.js';
@@ -44,6 +44,8 @@ function route(path) {
   return <p class="empty">There is nothing at this address. Go to the topics, or search.</p>;
 }
 
+const TITLES = { new: 'New post', search: 'Search', help: 'Find help', inbox: 'Inbox', node: 'This node', chain: 'Chain of reasoning' };
+
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 export default function App() {
@@ -53,6 +55,8 @@ export default function App() {
   const path = loc.value.split('?')[0];
   const [menu, setMenu] = useState(false);
   useEffect(() => setMenu(false), [path]);
+  // named here by address; a topic or profile puts its own name when it loads
+  useLayoutEffect(() => { if (!/^\/(t|u|me)\b/.test(path)) setTitle(TITLES[path.split('/')[1]]); }, [path]);
   const on = (p) => (path.startsWith(p) ? 'on' : '');
   return (
     <>
