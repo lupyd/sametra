@@ -102,9 +102,11 @@ aside .c.find { color: var(--acc); }
 @media (max-width: 780px) {
   header { padding: 10px 16px; gap: 12px; flex-wrap: wrap; }
   .burger { display: block; }
-  .search { order: 5; flex: 1 1 100%; }
+  .search { order: 5; flex: 1 1 200px; }
+  button.me, header button.theme { order: 6; }
   nav.top { gap: 12px; }
-  nav.top a[href="/docs"], .me { display: none; }
+  nav.top a[href="/docs"], a.me { display: none; }
+  button.me { max-width: none; }
   .wrap { grid-template-columns: 1fr; padding: 16px 16px 48px; gap: 16px; }
   aside { display: none; position: static; max-height: none; }
   aside.open { display: block; }
@@ -292,6 +294,17 @@ div.math { padding: 6px 0; overflow-x: auto; white-space: pre; }
 .banner.down b { color: var(--neg); }
 .banner.alone { background: color-mix(in srgb, var(--line) 40%, var(--panel)); }
 @media (max-width: 780px) { .banner { padding: 10px 16px; flex-wrap: wrap; } }
+
+/* a guest's reminder: a tab in the corner that opens on request, never by itself */
+.guest { position: fixed; right: 20px; bottom: 0; z-index: 4; width: min(340px, calc(100vw - 32px)); display: flex; flex-direction: column; align-items: flex-end; pointer-events: none; }
+.guest > * { pointer-events: auto; }
+.guest section { width: 100%; background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r); padding: 16px 18px 12px; margin-bottom: 8px; box-shadow: 0 10px 30px rgb(0 0 0 / .12); font-size: 14.5px; }
+.guest section p { margin: 0 0 14px; }
+.guest section .row { margin: 0 0 10px; }
+.guest button.tab { display: inline-flex; align-items: center; gap: 8px; background: var(--panel); color: var(--mute); border: 1px solid var(--line-2); border-bottom: 0; border-radius: var(--r) var(--r) 0 0; padding: 7px 14px; font-size: 13px; font-weight: 500; }
+.guest button.tab:hover, .guest button.tab[aria-expanded="true"] { background: var(--panel); color: var(--ink); border-color: var(--line-2); }
+@media (max-width: 780px) { .guest { right: 16px; } }
+@media print { .guest { display: none; } }
 
 /* sign-in: a sheet over the app */
 .veil { position: fixed; inset: 0; background: rgb(12 13 15 / .42); display: grid; place-items: center; padding: 16px; z-index: 20; overscroll-behavior: contain; }

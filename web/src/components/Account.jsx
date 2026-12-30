@@ -7,15 +7,13 @@ import { navigate } from '../lib/router.js';
 import { flash } from '../lib/state.js';
 import { CopyText } from './Icon.jsx';
 
-/** First visit, or a write without an identity: create one, import yours, or just read. */
-export function Welcome() {
-  const [step, setStep] = useState('choose'); // choose | created | import
-  const [made, setMade] = useState(null);
-  const first = account.value === null;
-  const close = () => {
-    signInWanted.value = false;
-    if (account.value === null) browse();
-  };
+/** Create an identity or import yours. Opens only when someone asks for it, or
+ *  tries to write without an identity; `signInWanted` can name the step. */
+export function SignIn() {
+  const want = signInWanted.value;
+  const [step, setStep] = useState(want === 'created' || want === 'import' ? want : 'choose'); // choose | created | import
+  const [made, setMade] = useState(() => (want === 'created' ? createKey() : null));
+  const close = () => (signInWanted.value = false);
   const box = useRef(null);
   useModal(box, close, step);
 
@@ -24,7 +22,7 @@ export function Welcome() {
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="welcome-title" ref={box} tabIndex={-1}>
         {step === 'choose' && (
           <>
-            <h2 id="welcome-title">{first ? 'Welcome to Sametra' : 'Sign in to write'}</h2>
+            <h2 id="welcome-title">Sign in to write</h2>
             <p>Your identity here is a key, and it stays in this browser. The node you're using never holds it, and the same key works on every Sametra node.</p>
             <div class="choices">
               <button onClick={() => { setMade(createKey()); setStep('created'); }}>Create a new identity</button>
@@ -165,6 +163,34 @@ export function YourKey() {
             <div class="row"><span class="grow" /><button class="ghost" onClick={() => setSure(false)}>Cancel</button><button class="danger" onClick={() => { signOut(); navigate('/'); flash('Signed out'); }}>Sign out</button></div></>}
       </div>
     </>
+  );
+}
+
+/** Someone new can browse at once: a small tab in the corner says they are a
+ *  guest and opens, when they want it, into how to take part. Hiding it is
+ *  remembered; the header keeps its Sign in. */
+export function GuestNote() {
+  const [open, setOpen] = useState(false);
+  const tab = useRef(null);
+  if (account.value !== null) return null;
+  const shut = () => { setOpen(false); tab.current?.focus(); };
+  return (
+    <div class="guest" onKeyDown={(e) => e.key === 'Escape' && open && shut()}>
+      {open && (
+        <section id="guest-note" aria-label="Reading as a guest">
+          <p>Read as much as you like. To post, reply or rate you need an identity: a key that stays in this browser. There is no email or password.</p>
+          <div class="row">
+            <button onClick={() => (signInWanted.value = 'created')}>Create an identity</button>
+            <button class="ghost" onClick={() => (signInWanted.value = 'import')}>I have a key</button>
+          </div>
+          <button class="link small" onClick={browse}>Don't show this again</button>
+        </section>
+      )}
+      <button class="tab" ref={tab} aria-expanded={open} aria-controls="guest-note" onClick={() => setOpen(!open)}>
+        Reading as a guest
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d={open ? 'M2 4l4 4 4-4' : 'M2 8l4-4 4 4'} fill="none" stroke="currentColor" stroke-width="1.6" /></svg>
+      </button>
+    </div>
   );
 }
 

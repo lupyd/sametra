@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
 import { call, reachable, signInWanted } from '../lib/api.js';
-import { account, following as followed } from '../lib/identity.js';
+import { following as followed } from '../lib/identity.js';
 import { loc, match, navigate } from '../lib/router.js';
 import { info, me, refreshNode, retryAt, retryNow, short, tick, toast } from '../lib/state.js';
-import { GuestPanel, Welcome } from './Account.jsx';
+import { GuestNote, GuestPanel, SignIn } from './Account.jsx';
 import { startLive } from '../lib/live.js';
 import { FindHelp, Inbox } from './Capabilities.jsx';
 import { Chain } from './Chain.jsx';
@@ -78,7 +78,8 @@ export default function App() {
         <aside class={menu ? 'open' : ''}><Sidebar path={path} /></aside>
         <main>{route(path)}</main>
       </div>
-      {(account.value === null || signInWanted.value) && <Welcome />}
+      <GuestNote />
+      {signInWanted.value && <SignIn />}
       {toast.value && <div class="toast" role="status" onClick={() => (toast.value = '')}>{toast.value}</div>}
     </>
   );
