@@ -22,3 +22,4 @@ mod pages;
 pub mod rep;
 pub mod schema;
 pub mod store;
+pub mod ws;

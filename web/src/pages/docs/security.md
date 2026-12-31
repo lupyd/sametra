@@ -35,7 +35,7 @@ The API also requires `Content-Type: application/x-protobuf` and grants no CORS,
 ## TLS
 
 - Built in by default (rustls, no OpenSSL), and can be compiled out.
-- The certificate (`--tls-cert`, `--tls-key`) is for HTTPS and WSS to browsers and clients. Nodes do not use it: they talk over QUIC, which is always encrypted (TLS 1.3 with each node's own libp2p key, so a peer proves it holds the key behind its peer id).
+- The certificate (`--tls-cert`, `--tls-key`) is for HTTPS and WSS to browsers and clients. Nodes do not use it: they talk over QUIC, which is always encrypted (TLS 1.3 with each node's own libp2p key, so a peer proves it holds the key behind its peer id), or over WebSocket with libp2p's Noise encryption inside.
 - Tools that connect over `https://` (`sametra call`, `sametra mcp`, `sametra-mcp`) verify the node's certificate and name against the bundled Mozilla root store plus any `--tls-ca` you give them; an untrusted or mismatched certificate refuses the connection.
 - With a certificate, the node's TCP port serves TLS and plain connections side by side. Plain HTTP stays useful on one machine; send the API token over HTTPS anywhere else.
 - TLS protects the link, not the content: events are public and signed either way. Its job is to keep tokens and API traffic private and to stop tampering in transit.

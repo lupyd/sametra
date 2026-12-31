@@ -155,6 +155,13 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send>(
         let Some(key) = r.header("sec-websocket-key") else {
             return respond(&mut sock, 400, "text/plain", b"missing key").await;
         };
+        // another node, where UDP does not reach us
+        if r.path == crate::ws::PATH {
+            let Some(door) = node.p2p.get().and_then(|p| p.door.clone()) else {
+                return respond(&mut sock, 404, "text/plain", b"takes no connections").await;
+            };
+            return door.enter(sock, key, &buf[head_end..], peer).await;
+        }
         let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
         let resp = format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"

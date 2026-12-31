@@ -149,16 +149,16 @@ pub fn imeta(meta: &Event) -> Option<Vec<String>> {
     Some(t)
 }
 
-/// `ws://host:port` or `wss://host` (a node's public address) -> its HTTP base.
+/// `https://host` or `http://host:port` (a node's public address; also `wss://`,
+/// `ws://`) -> its HTTP base.
 pub fn http_base(public: &str) -> Option<String> {
-    public
-        .strip_prefix("wss://")
-        .map(|r| format!("https://{}", r.trim_end_matches('/')))
-        .or_else(|| {
-            public
-                .strip_prefix("ws://")
-                .map(|r| format!("http://{}", r.trim_end_matches('/')))
-        })
+    let (scheme, host) = public.split_once("://")?;
+    let scheme = match scheme {
+        "https" | "wss" => "https",
+        "http" | "ws" => "http",
+        _ => return None,
+    };
+    Some(format!("{scheme}://{}", host.trim_end_matches('/')))
 }
 
 #[cfg(test)]

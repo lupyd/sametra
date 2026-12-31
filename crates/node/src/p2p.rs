@@ -4,6 +4,9 @@
 //!   listener (`--listen 0.0.0.0:42424` also listens on `udp/42424`). The libp2p
 //!   identity is the node's own secp256k1 key, so its peer id and its npub are the
 //!   same key.
+//!   Where UDP does not get through, the same over WebSocket on the HTTP port
+//!   (`/p2p`, see [`crate::ws`]): for peers given as `https://host`, and in turn
+//!   with QUIC for a `host:port` that does not answer.
 //! - **Discovery**: Kademlia (`/sametra/kad/1.0.0`) over the peers we know, fed
 //!   by identify; the node keeps dialing until it has `max_peers` connections.
 //! - **Reconnection**: an address book of where peers were reached (`--peer`
@@ -25,12 +28,13 @@
 //!   answered from the peer's store; searches may be forwarded `hops` further.
 //!
 //! The WebSocket relay on the HTTP port stays for browsers, agents and other
-//! light clients; nodes do not use it to talk to each other.
+//! light clients; nodes do not use it to talk to each other (`/p2p` is separate).
 
 use crate::event::*;
 use crate::node::{Node, ORIGIN_P2P, ORIGIN_SYNC};
 use crate::pb;
 use crate::store::Ev;
+use crate::ws;
 use libp2p::futures::{AsyncReadExt, AsyncWriteExt, StreamExt};
 use libp2p::gossipsub::{self, IdentTopic, MessageAcceptance, MessageId};
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
@@ -118,29 +122,33 @@ const NEG_FRAME: u64 = 256 << 10;
 /// Round trips of one reconciliation, at most.
 const NEG_ROUNDS: usize = 24;
 
-/// `host:port` (QUIC on that UDP port), `/ip4/…/udp/…/quic-v1[/p2p/…]` or any
-/// other multiaddr.
+/// `host:port` (QUIC on that UDP port, see also [`ws::fallback`]), `https://host`
+/// (libp2p over WebSocket), `/ip4/…/udp/…/quic-v1[/p2p/…]` or any other multiaddr.
 pub fn parse_addr(s: &str) -> Result<Multiaddr, String> {
     let s = s.trim();
     if s.starts_with('/') {
         return s.parse().map_err(|e| format!("bad multiaddr '{s}': {e}"));
     }
-    if s.contains("://") {
-        return Err(format!(
-            "'{s}': nodes connect over libp2p now; give host:port (QUIC, UDP) or a multiaddr"
-        ));
+    if let Some(a) = ws::from_url(s) {
+        return a;
     }
+    let (base, port) = host_port(s)?;
+    Ok(base.with(Protocol::Udp(port)).with(Protocol::QuicV1))
+}
+
+/// `host:port` -> the address of the host, and the port.
+pub(crate) fn host_port(s: &str) -> Result<(Multiaddr, u16), String> {
     let (host, port) = s
         .rsplit_once(':')
-        .ok_or_else(|| format!("'{s}': expected host:port or a multiaddr"))?;
+        .filter(|(h, _)| !h.is_empty() && !h.contains('/'))
+        .ok_or_else(|| format!("'{s}': expected host:port, https://host or a multiaddr"))?;
     let port: u16 = port.parse().map_err(|_| format!("'{s}': bad port"))?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let base = match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => Multiaddr::empty().with(Protocol::Ip4(ip)),
-        Ok(std::net::IpAddr::V6(ip)) => Multiaddr::empty().with(Protocol::Ip6(ip)),
+        Ok(ip) => Multiaddr::from(ip),
         Err(_) => Multiaddr::empty().with(Protocol::Dns(host.to_string().into())),
     };
-    Ok(base.with(Protocol::Udp(port)).with(Protocol::QuicV1))
+    Ok((base, port))
 }
 
 /// The libp2p identity for the node's key.
@@ -288,6 +296,16 @@ struct Entry {
     fails: u32,
     next: u64,
     configured: bool,
+    /// who answered there: no need to dial it while they are connected
+    peer: Option<PeerId>,
+}
+
+/// Where to try an address that failed `fails` times in a row: a QUIC address and
+/// the same node over WebSocket take turns, so blocked UDP costs one attempt.
+fn attempt(a: &Multiaddr, fails: u32) -> Multiaddr {
+    ws::fallback(a)
+        .filter(|_| fails % 2 == 1)
+        .unwrap_or_else(|| a.clone())
 }
 
 /// Wait before retrying an address that failed `fails` times in a row: 4 s,
@@ -325,7 +343,8 @@ fn worth_dialing(addr: &Multiaddr, via: &Multiaddr) -> bool {
         matches!(p, Protocol::Ip4(ip) if ip.is_unspecified())
             || matches!(p, Protocol::Ip6(ip) if ip.is_unspecified())
     });
-    !unspecified && (global(addr) || !global(via))
+    // over WebSocket, `via` may be a proxy in front of us: it says nothing about the peer
+    !unspecified && (global(addr) || !(global(via) || ws::is_ws(via)))
 }
 
 enum Cmd {
@@ -350,6 +369,8 @@ enum Cmd {
 pub struct P2p {
     pub peer_id: PeerId,
     cmd: mpsc::UnboundedSender<Cmd>,
+    /// for WebSocket connections from the HTTP port; none on an outbound-only node
+    pub door: Option<ws::Door>,
     pub state: Mutex<State>,
 }
 
@@ -445,14 +466,17 @@ fn fill(
     let t = now();
     let mut due: Vec<(Multiaddr, Entry)> = book
         .iter()
-        .filter(|(a, e)| e.next <= t && !dialing.values().any(|d| d == *a) && !matches!(a.iter().last(), Some(Protocol::P2p(p)) if connected.contains(&p) || p == me))
+        .filter(|(a, e)| e.next <= t && !dialing.values().any(|d| d == *a) && !e.peer.is_some_and(|p| connected.contains(&p))
+            && !matches!(a.iter().last(), Some(Protocol::P2p(p)) if connected.contains(&p) || p == me))
         .map(|(a, e)| (a.clone(), *e))
         .collect();
     // the operator's addresses first, then those that failed least
     due.sort_by_key(|(_, e)| (!e.configured, e.fails));
     let mut started = 0;
-    for (a, _) in due.into_iter().take(want) {
-        let opts = DialOpts::unknown_peer_id().address(a.clone()).build();
+    for (a, e) in due.into_iter().take(want) {
+        let opts = DialOpts::unknown_peer_id()
+            .address(attempt(&a, e.fails))
+            .build();
         dialing.insert(opts.connection_id(), a.clone());
         // not again until this attempt has had its chance
         book.entry(a.clone()).or_default().next = t + 30;
@@ -498,11 +522,11 @@ fn report(
 pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
     let key = identity(&node.keys)?;
     let peer_id = key.public().to_peer_id();
+    let (transport, door) = ws::transport(&key)?;
     let mut swarm = libp2p::SwarmBuilder::with_existing_identity(key)
         .with_tokio()
-        .with_quic()
-        .with_dns()
-        .map_err(|e| format!("p2p dns: {e}"))?
+        .with_other_transport(|_| transport)
+        .map_err(|e| format!("p2p transport: {e}"))?
         .with_relay_client(noise::Config::new, yamux::Config::default)
         .map_err(|e| format!("p2p relay: {e}"))?
         .with_behaviour(|key, relay_client| {
@@ -567,6 +591,12 @@ pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
         swarm
             .listen_on(listen.clone())
             .map_err(|e| format!("p2p listen {listen}: {e}"))?;
+        // and over WebSocket, through the HTTP port
+        if let Some(a) = ws::fallback(&listen) {
+            swarm
+                .listen_on(a.clone())
+                .map_err(|e| format!("p2p listen {a}: {e}"))?;
+        }
     }
     if let Some(p) = &node.cfg.public_addr {
         let a = parse_addr(p)?;
@@ -577,6 +607,7 @@ pub fn start(node: &Arc<Node>) -> Result<Arc<P2p>, String> {
     let p2p = Arc::new(P2p {
         peer_id,
         cmd: tx,
+        door: (!node.cfg.outbound_only).then_some(door),
         state: Mutex::default(),
     });
     tokio::spawn(run(swarm, rx, Arc::downgrade(node), p2p.clone()));
@@ -747,7 +778,7 @@ async fn run(
                         let addr = endpoint.get_remote_address().clone();
                         if let Some(a) = dialing.remove(&connection_id) {
                             let e = book.entry(a).or_default();
-                            (e.fails, e.next) = (0, 0);
+                            (e.fails, e.next, e.peer) = (0, 0, Some(peer_id));
                         }
                         let was_alone = std::mem::take(&mut p2p.state.lock().alone_since);
                         if was_alone > 0 {
@@ -817,16 +848,17 @@ async fn run(
                             let wait = backoff(e.fails, e.configured, alone);
                             e.next = now() + wait;
                             let (fails, configured) = (e.fails, e.configured);
+                            let tried = attempt(&a, fails - 1);
                             if fails == 1 {
-                                tracing::warn!(addr = %a, %error, retry_in = wait, "dial failed");
+                                tracing::warn!(addr = %tried, %error, retry_in = wait, "dial failed");
                             } else {
-                                tracing::debug!(addr = %a, %error, fails, retry_in = wait, "dial failed again");
+                                tracing::debug!(addr = %tried, %error, fails, retry_in = wait, "dial failed again");
                             }
                             // addresses peers announced are forgotten after 8 failures in a row
                             if !configured && fails >= 8 {
                                 book.remove(&a);
                             }
-                            p2p.state.lock().dial_error = format!("{a}: {error}");
+                            p2p.state.lock().dial_error = format!("{tried}: {error}");
                             report(&book, &dialing, &p2p);
                         }
                     }
@@ -1676,7 +1708,11 @@ mod tests {
             "/dns/node.example/udp/42424/quic-v1"
         );
         assert!(parse_addr("/ip4/1.2.3.4/udp/1/quic-v1").is_ok());
-        assert!(parse_addr("ws://x:1").unwrap_err().contains("libp2p"));
+        assert_eq!(
+            parse_addr("https://node.example").unwrap().to_string(),
+            "/dns/node.example/tcp/443/x-parity-wss/%2Fp2p"
+        );
+        assert!(parse_addr("ftp://x:1").is_err());
         assert!(parse_addr("nope").is_err());
         assert_eq!(
             listen_addr("0.0.0.0:42424").unwrap().to_string(),

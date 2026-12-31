@@ -9,8 +9,10 @@
 # The node joins the network through sametra.lupyd.com. To join through another
 # node, put SAMETRA_PEERS=node.example:42424 in a .env file beside this one
 # (several: separate them with commas; none: connect to nobody).
-# For a public node, add "--public", "your.host:42424" to its command below.
-# Nodes talk to each other over libp2p (QUIC) on UDP 42424, published below.
+# For a public node, put SAMETRA_PUBLIC=your.host:42424 there too, or
+# SAMETRA_PUBLIC=https://your.host when others reach it through a web proxy.
+# Nodes talk to each other over libp2p: QUIC on UDP 42424, published below, or
+# WebSocket on the HTTP port where UDP does not get through.
 #
 # Optional: your own IPFS node to upload attached files to (pinned there); without
 # one, or a pinning service, the node reads files but cannot add them:
@@ -49,7 +51,8 @@ services:
       # SAMETRA_IPFS_UPLOAD: http://kubo:5001     # with --profile kubo
       # SAMETRA_IPFS_GATEWAYS: http://kubo:8080,https://ipfs.io
       SAMETRA_LOG: info
-      SAMETRA_PEERS: ${SAMETRA_PEERS:-sametra.lupyd.com:42424}
+      SAMETRA_PEERS: ${SAMETRA_PEERS:-https://sametra.lupyd.com}
+      SAMETRA_PUBLIC: ${SAMETRA_PUBLIC:-}
       # people post from the web app with their own keys. The node's own key and
       # node management take its API token, kept in the volume (/data/api-token):
       #   docker compose exec sametra sametra call post '{"content":"hi"}'

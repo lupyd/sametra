@@ -113,11 +113,11 @@ Ratings rate messages, not people. The `d` tag makes one rating slot per message
 
 ## Talking to a node
 
-Nodes talk to each other over libp2p on the node's UDP port; browsers, agents and other clients talk to it over WebSocket on the TCP port with the same number (42424 by default).
+Nodes talk to each other over libp2p on the node's UDP port, or over WebSocket at `/p2p` on its TCP port; browsers, agents and other clients talk to it over WebSocket on the TCP port with the same number (42424 by default).
 
 ### Between nodes
 
-Nodes connect over QUIC (`/ip4/…/udp/42424/quic-v1`), with the node's own secp256k1 key as its libp2p identity, so a node's peer id and its npub are the same key. On top run identify (`/sametra/id/1`), Kademlia (`/sametra/kad/1.0.0`) for finding peers, and two Sametra protocols:
+Nodes connect over QUIC (`/ip4/…/udp/42424/quic-v1`), with the node's own secp256k1 key as its libp2p identity, so a node's peer id and its npub are the same key. Where UDP does not get through they connect over WebSocket at the path `/p2p` of the HTTP port (`/dns/<host>/tcp/443/x-parity-wss/%2Fp2p`), with libp2p's Noise and Yamux inside, and everything above is the same. On top run identify (`/sametra/id/1`), Kademlia (`/sametra/kad/1.0.0`) for finding peers, and two Sametra protocols:
 
 - **Gossip** (GossipSub). A message is one encoded `Event`. Topics: `sametra/1/all` (every event), `sametra/1/meta` (profiles, ratings, capabilities, capability jobs, file metadata, heartbeats and mentions) and `sametra/1/tree/<root id hex>` (the posts of one tree). The message id is the topic plus the event id. See [Architecture](/docs/architecture#gossip-by-topic).
 - **Lookups** (request-response, `/sametra/req/1`): one `PeerRequest`, one `PeerResponse`, used to catch up when peers connect, to fetch what a node lacks, and for network searches.
