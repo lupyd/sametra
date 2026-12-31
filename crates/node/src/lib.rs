@@ -18,6 +18,8 @@ pub mod index;
 pub mod ipfs;
 pub mod node;
 pub mod p2p;
+mod pages;
 pub mod rep;
 pub mod schema;
 pub mod store;
+pub mod ws;

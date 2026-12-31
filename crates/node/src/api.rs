@@ -195,6 +195,76 @@ fn view(st: &Store, m: &Model, e: &Event, full: bool, cx: &Cx) -> Item {
     }
 }
 
+// ---- pages (see pages.rs): what this node holds, read without counting a view
+
+/// A post as a page for crawlers shows it.
+pub(crate) struct PageItem {
+    pub id: Id,
+    pub title: String,
+    pub text: String,
+    pub author: String,
+    pub pubkey: String,
+    pub created_at: u64,
+    pub replies: usize,
+    pub low_trust: bool,
+}
+
+fn page_item(st: &Store, m: &Model, e: &Event) -> PageItem {
+    PageItem {
+        id: e.id,
+        title: e.tag("title").unwrap_or("").into(),
+        text: e.text().into(),
+        author: name_of(st, &e.pubkey),
+        pubkey: e.pubkey.hex(),
+        created_at: e.created_at,
+        replies: st.replies_under(&e.id),
+        low_trust: m.near(&e.pubkey, &e.id) < LOW_TRUST || m.event(&e.id) < LOW_TRUST,
+    }
+}
+
+/// A post, the one it answers, and up to `limit` trusted replies, best first.
+pub(crate) fn page_topic(
+    node: &Arc<Node>,
+    id: &Id,
+    limit: usize,
+) -> Option<(PageItem, Option<PageItem>, Vec<PageItem>)> {
+    let m = node.model();
+    let st = node.store.lock();
+    let e = st.get(id).filter(|e| e.kind == K_POST)?;
+    let parent = e.parent().and_then(|p| st.get(&p));
+    let replies = page_ranked(&st, &m, st.children(id), limit);
+    Some((
+        page_item(&st, &m, &e),
+        parent.map(|p| page_item(&st, &m, &p)),
+        replies,
+    ))
+}
+
+/// The leading top-level topics, best first, without distrusted ones.
+pub(crate) fn page_topics(node: &Arc<Node>, limit: usize) -> Vec<PageItem> {
+    let m = node.model();
+    let st = node.store.lock();
+    page_ranked(&st, &m, st.top_level(5000), limit)
+}
+
+fn page_ranked(st: &Store, m: &Model, posts: Vec<Ev>, limit: usize) -> Vec<PageItem> {
+    let mut v: Vec<(f64, PageItem)> = posts
+        .iter()
+        .map(|e| {
+            let it = page_item(st, m, e);
+            (rank(m, e, it.replies, st.cited_by(&e.id)), it)
+        })
+        .filter(|(_, it)| !it.low_trust)
+        .collect();
+    v.sort_by(|x, y| y.0.total_cmp(&x.0).then(y.1.id.cmp(&x.1.id)));
+    v.truncate(limit);
+    v.into_iter().map(|(_, it)| it).collect()
+}
+
+pub(crate) fn page_person(node: &Arc<Node>, pk: &H32) -> Profile {
+    profile_of(&node.store.lock(), pk)
+}
+
 /// Below this (author reputation or message score) content is flagged low trust.
 pub const LOW_TRUST: f64 = -0.3;
 

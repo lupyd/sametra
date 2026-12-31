@@ -179,11 +179,32 @@ describe('the app', () => {
     toast.value = '';
   });
 
-  it('the first visit offers a new identity, which must be saved before use', async () => {
+  it('a first visit goes straight to reading: the guest tab opens only when asked', async () => {
     account.value = null;
     await mount('/');
-    expect(root.textContent).toContain('Welcome to Sametra');
-    await click(button('Create a new identity'));
+    expect(root.querySelector('.veil')).toBe(null);
+    expect(document.body.style.overflow).toBe('');
+    expect(root.querySelector('.guest section')).toBe(null);
+    const tab = button('Reading as a guest');
+    expect(tab.getAttribute('aria-expanded')).toBe('false');
+    await click(tab);
+    expect(root.querySelector('.guest section').textContent).toContain('Read as much as you like');
+    expect(root.querySelector('.veil')).toBe(null); // still not in the way
+    await act(() => { root.querySelector('.guest section').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(root.querySelector('.guest section')).toBe(null);
+    // hiding it is remembered, and signing in stays possible
+    await click(button('Reading as a guest'));
+    await click(button("Don't show this again"));
+    expect(root.querySelector('.guest')).toBe(null);
+    expect(localStorage.getItem('sametra.account')).toBe('guest');
+    expect(button('Sign in')).toBeTruthy();
+  });
+
+  it('a new identity must be saved before use', async () => {
+    account.value = null;
+    await mount('/');
+    await click(button('Reading as a guest'));
+    await click(button('Create an identity'));
     expect(root.textContent).toContain('Save your key');
     expect(root.querySelectorAll('ol.words.hidden li')).toHaveLength(24); // hidden until shown
     expect(root.textContent).not.toMatch(/nsec1/);
@@ -209,6 +230,7 @@ describe('the app', () => {
   it('the dialog keeps focus and scrolling to itself, and Escape closes it', async () => {
     account.value = null;
     await mount('/');
+    await click(button('Sign in'));
     expect(document.body.style.overflow).toBe('hidden'); // the page behind doesn't scroll
     const sheet = root.querySelector('.sheet');
     expect(sheet.contains(document.activeElement)).toBe(true);
@@ -222,13 +244,14 @@ describe('the app', () => {
     await act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await settle();
     expect(root.querySelector('.sheet')).toBe(null);
-    expect(account.value.mode).toBe('guest');
+    expect(account.value).toBe(null); // closing it decides nothing
     expect(document.body.style.overflow).toBe('');
   });
 
   it('importing a key signs you in; a wrong one says why', async () => {
     account.value = null;
     await mount('/');
+    await click(button('Reading as a guest'));
     await click(button('I have a key'));
     const ta = root.querySelector('textarea');
     await act(() => { ta.value = 'npub1abc'; ta.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -240,11 +263,12 @@ describe('the app', () => {
     expect(account.value.pubkey).toBe(a.pubkey);
   });
 
-  it('just reading is fine, and the header offers sign-in', async () => {
+  it('the header offers sign-in, and you can go back to reading', async () => {
     account.value = null;
     await mount('/');
+    await click(button('Sign in'));
     await click(button('Just read for now'));
-    expect(account.value.mode).toBe('guest');
+    expect(root.querySelector('.veil')).toBe(null);
     expect(button('Sign in')).toBeTruthy();
   });
 

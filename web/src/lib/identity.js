@@ -2,9 +2,9 @@
 // you use never holds it. Writes are drafted by the node, signed here, and
 // published back (see call() in api.js), so the same key works on every node.
 //
-// account: null until you choose (first visit), then one of
+// account: null until you choose (you can read meanwhile), then one of
 //   { mode: 'key', sk, pubkey, npub }  your own key, kept in this browser
-//   { mode: 'guest' }                   reading only
+//   { mode: 'guest' }                   reading only, and don't remind me
 // Nobody uses a node's own key from the web: that takes the node's API token,
 // which only its operator's tools on its machine hold.
 import { signal } from '@preact/signals';

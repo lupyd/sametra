@@ -23,15 +23,18 @@ USAGE:
    --print; see `sametra mcp --help`)
 
 RUN OPTIONS:
-  --listen ADDR          HTTP, API, app and client relay on TCP; nodes connect over libp2p
-                         (QUIC) on the UDP port with the same number [default: 0.0.0.0:42424]
+  --listen ADDR          HTTP, API, app and client relay on TCP; nodes connect over libp2p:
+                         QUIC on the UDP port with the same number, or WebSocket (/p2p) on the
+                         TCP one where UDP is blocked [default: 0.0.0.0:42424]
   --data DIR             data directory              [default: $SAMETRA_DATA or ~/.local/share/sametra]
-  --peer ADDR            bootstrap peer: host:port (QUIC on that UDP port) or a multiaddr
-                         such as /ip4/1.2.3.4/udp/42424/quic-v1/p2p/<id> (repeatable)
-                         [or $SAMETRA_PEERS, comma-separated; default: sametra.lupyd.com:42424]
+  --peer ADDR            bootstrap peer: host:port (QUIC on that UDP port, else WebSocket on
+                         that TCP port), https://host (WebSocket, through any web proxy) or a
+                         multiaddr such as /ip4/1.2.3.4/udp/42424/quic-v1/p2p/<id> (repeatable)
+                         [or $SAMETRA_PEERS, comma-separated; default: https://sametra.lupyd.com]
   --no-default-peers     without --peer, join no network until a peer dials in
-  --public ADDR          address others can dial you at (host:port or multiaddr); makes the node
-                         a Kademlia server and a relay for nodes that take no inbound connections
+  --public ADDR          address others can dial you at (host:port, https://host or multiaddr);
+                         makes the node a Kademlia server and a relay for nodes that take no
+                         inbound connections [or $SAMETRA_PUBLIC]
   --outbound-only        take no inbound connections: dial out only, and be reached through the
                          public nodes that relay for this one (nodes without --public keep a
                          relay slot on up to two of them either way)
@@ -120,7 +123,24 @@ fn num<T: std::str::FromStr>(args: &[String], name: &str, d: T) -> T {
         .unwrap_or(d)
 }
 /// Where a node joins the network when told nothing else.
-const DEFAULT_PEERS: &[&str] = &["sametra.lupyd.com:42424"];
+const DEFAULT_PEERS: &[&str] = &["https://sametra.lupyd.com"];
+
+/// The addresses in $SAMETRA_PEERS; `none` is an empty list. Blank (as when a
+/// compose file passes on a variable nobody set) counts as not given.
+fn peer_list(env: &str) -> Option<Vec<String>> {
+    let given: Vec<&str> = env
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!given.is_empty()).then(|| {
+        given
+            .into_iter()
+            .filter(|s| *s != "none")
+            .map(String::from)
+            .collect()
+    })
+}
 
 /// Bootstrap peers: `--peer` (repeatable), else $SAMETRA_PEERS (comma-separated;
 /// `none` for none), else the default; `--no-default-peers` turns the default off.
@@ -129,12 +149,11 @@ fn peers(args: &[String]) -> Vec<String> {
     if !given.is_empty() {
         return given;
     }
-    if let Ok(env) = std::env::var("SAMETRA_PEERS") {
-        return env
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s != "none")
-            .collect();
+    if let Some(given) = std::env::var("SAMETRA_PEERS")
+        .ok()
+        .and_then(|v| peer_list(&v))
+    {
+        return given;
     }
     if args.iter().any(|a| a == "--no-default-peers") {
         return vec![];
@@ -434,7 +453,13 @@ fn run(args: &[String]) {
         listen: opt(args, "--listen").unwrap_or_else(|| "0.0.0.0:42424".into()),
         data,
         peers: peers(args),
-        public_addr: opt(args, "--public"),
+        public_addr: opt(args, "--public")
+            .or(std::env::var("SAMETRA_PUBLIC").ok())
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .inspect(|a| {
+                sametra_node::p2p::parse_addr(a).unwrap_or_else(|e| die(&format!("--public {e}")));
+            }),
         outbound_only: args.iter().any(|a| a == "--outbound-only"),
         follow: opts(args, "--follow")
             .iter()
@@ -614,7 +639,7 @@ fn run(args: &[String]) {
         node.start_p2p().unwrap_or_else(|e| die(&format!("starting the network: {e}")));
         if !json_logs {
             let id = node.p2p.get().map(|p| p.peer_id.to_string()).unwrap_or_default();
-            eprintln!("  p2p       QUIC on udp/{} (peer {id})", listen_port);
+            eprintln!("  p2p       QUIC on udp/{listen_port}, WebSocket on tcp/{listen_port} (peer {id})");
         }
         node::spawn_background(node.clone());
         tokio::select! {
@@ -673,6 +698,18 @@ mod tests {
         assert_eq!(parse_size("4096"), Some(4096));
         assert_eq!(parse_size("lots"), None);
         assert_eq!(opt(&a(&["--data"]), "--data"), None, "flag without value");
+    }
+
+    #[test]
+    fn peers_from_the_environment() {
+        assert_eq!(
+            peer_list("a.example:42424, b.example:42424,"),
+            Some(a(&["a.example:42424", "b.example:42424"]))
+        );
+        assert_eq!(peer_list("none"), Some(vec![]));
+        // blank is not given: the node still joins the network
+        assert_eq!(peer_list(""), None);
+        assert_eq!(peer_list(" , "), None);
     }
 
     #[test]

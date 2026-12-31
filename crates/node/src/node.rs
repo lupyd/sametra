@@ -234,6 +234,8 @@ pub struct Node {
     pub cap_cache: Mutex<Option<Arc<CapScores>>>,
     /// vouches table (network-wide "person" ratings), rebuilt on demand
     vouch_cache: Mutex<Option<Arc<RepTable>>>,
+    /// the leading topics, as pages list them for crawlers (see pages.rs)
+    pub(crate) front: Mutex<Option<(std::time::Instant, Arc<Vec<crate::pages::Topic>>)>>,
     tx: broadcast::Sender<(Ev, u64)>,
     pub(crate) next_conn: AtomicU64,
     /// Present when the node serves TLS (`tls_cert` + `tls_key`).
@@ -346,6 +348,7 @@ impl Node {
             search_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             cap_cache: Mutex::new(None),
             vouch_cache: Mutex::new(None),
+            front: Mutex::new(None),
             tx,
             next_conn: AtomicU64::new(1),
             #[cfg(feature = "tls")]

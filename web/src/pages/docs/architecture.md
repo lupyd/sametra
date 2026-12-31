@@ -81,7 +81,7 @@ A few event kinds take a different branch:
 
 ### Connections
 
-Nodes talk to each other over [libp2p](https://libp2p.io): QUIC on the UDP port with the same number as the node's HTTP port (`--listen 0.0.0.0:42424` also listens on `udp/42424`). A node's libp2p peer id comes from its own secp256k1 key, the same key as its npub. QUIC is encrypted end to end (TLS 1.3 with those keys), so no certificate is needed between nodes.
+Nodes talk to each other over [libp2p](https://libp2p.io): QUIC on the UDP port with the same number as the node's HTTP port (`--listen 0.0.0.0:42424` also listens on `udp/42424`). A node's libp2p peer id comes from its own secp256k1 key, the same key as its npub. QUIC is encrypted end to end (TLS 1.3 with those keys), so no certificate is needed between nodes. Where UDP is blocked, or the node sits behind a web proxy, the same traffic runs over WebSocket at `/p2p` on the HTTP port, encrypted end to end by libp2p's Noise handshake, so a proxy in between cannot read it.
 
 Once a connection is up it works the same both ways, whoever dialed: both sides gossip, answer lookups and ask for what they missed. Many nodes sit behind NAT and cannot be dialed; they dial out and take full part all the same. What they write travels out over their own links and is kept by the nodes that receive it, so they add to what the network holds even while nobody can reach them.
 
@@ -119,7 +119,7 @@ A node that stores an event new to it publishes it on every other topic the even
 
 ### Finding peers
 
-1. You give at least one `--peer` to bootstrap: `host:port` (QUIC on that UDP port) or a multiaddr such as `/ip4/1.2.3.4/udp/42424/quic-v1/p2p/<peer id>`.
+1. You give at least one `--peer` to bootstrap: `host:port` (QUIC on that UDP port, else WebSocket on the TCP one), `https://host` (WebSocket) or a multiaddr such as `/ip4/1.2.3.4/udp/42424/quic-v1/p2p/<peer id>`.
 2. Connected nodes tell each other their addresses and protocols (libp2p identify, `/sametra/id/1`), which feeds a [Kademlia](https://github.com/libp2p/specs/blob/master/kad-dht/README.md) routing table (`/sametra/kad/1.0.0`). A node started with `--public ADDR` announces that address and answers Kademlia queries, so others learn about it; a node without it only uses the table, since nobody could dial it anyway.
 3. Every 5 seconds the node tops up its outbound connections to `--max-peers` (default 8): first from its address book, then from peers in its Kademlia routing table. The address book holds the `--peer` addresses, those saved from earlier runs, and the public addresses that DHT peers announce, so a node can find them again later.
 

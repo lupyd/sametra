@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { TOPICS, watchThread } from '../lib/live.js';
 import { call } from '../lib/api.js';
-import { navigate, query } from '../lib/router.js';
+import { navigate, query, setTitle } from '../lib/router.js';
 import { flash, info, me, refreshNode, tick, ago, short } from '../lib/state.js';
 import { Bookmark, BookmarkCheck, Link, Search as Magnifier, SquarePen, ThumbsDown, ThumbsUp, Waypoints, X } from 'lucide-preact';
 import { CopyButton, IconButton, IconLink } from './Icon.jsx';
@@ -197,6 +197,8 @@ export function Thread({ id }) {
   // the post alone: its threads load a page at a time below (ThreadList)
   const { data, error } = useLoad(() => call('thread', { id, shallow: true }), [id]);
   const [bump, setBump] = useState(0);
+  const name = data && titleOf(data.root);
+  useEffect(() => { if (name) setTitle(name); }, [name]);
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const r = data.root;
@@ -317,6 +319,8 @@ export function Search() {
 export function Profile({ pk }) {
   const self = !!me.value && (!pk || pk === me.value.pubkey);
   const { data, error } = useLoad(() => call('profile', { pubkey: pk || me.value?.pubkey || '' }), [pk]);
+  const name = data && (data.profile?.name || short(data.pubkey));
+  useEffect(() => { if (name) setTitle(name); }, [name]);
   if (error && !data) return <Err error={error} />;
   if (!data) return <Loading />;
   const p = data.profile || {};
@@ -432,7 +436,7 @@ export function NodePanel() {
       <p class="small">{i.embed_model
         ? <>Standing by meaning: {plural(i.vectors, 'post', 'posts')} embedded with <code>{i.embed_model}</code>{i.embed_pending > 0 && <>, {i.embed_pending} waiting</>}.{i.embed_error && <span class="neg"> The service is not answering ({i.embed_error}); the post tree stands in.</span>}</>
         : <span class="muted">Standing by the post tree. Give the node an embeddings service (<code>--embed-api</code>) to carry it across close subjects. <a href="/docs/reputation">How</a></span>}</p>
-      {data && (data.peers.length === 0 ? <p class="muted small">No peers connected. Start the node with <code>--peer ws://host:42424</code>.</p> :
+      {data && (data.peers.length === 0 ? <p class="muted small">No peers connected. Start the node with <code>--peer host:42424</code>, or set <code>SAMETRA_PEERS</code>.</p> :
         <table class="rep"><tbody>{data.peers.map((p, k) => <tr key={k}><td class="mono small">{p.addr}</td><td class="muted small">{p.outbound ? 'outbound' : 'inbound'}</td><td class="muted small">{ago(p.since)}</td></tr>)}</tbody></table>)}
     </div>
   );

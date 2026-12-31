@@ -116,8 +116,9 @@ async fn spa_renders_node_data() {
         "a reply opens as a topic, with where it sits"
     );
 
-    // a first visit: no identity chosen yet, so the app offers one
-    assert!(feed.contains("Welcome to Sametra") && feed.contains("Create a new identity"));
+    // a first visit goes straight to reading; a tab in the corner offers an
+    // identity to whoever opens it
+    assert!(feed.contains("Reading as a guest") && !feed.contains("aria-modal"));
     let me = run("/me").await.unwrap();
     assert!(
         me.contains("reading as a guest"),

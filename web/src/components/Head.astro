@@ -1,0 +1,36 @@
+---
+// What search engines and link previews read, the same on every page. Previews
+// need absolute addresses: the website knows its own; a node learns its address
+// from each request, and writes it in place of __ORIGIN__ (crates/node/src/pages.rs).
+import { THEME_BOOT } from '../lib/theme.js';
+import { DESCRIPTION } from '../lib/site.js';
+
+const { title, description = DESCRIPTION, path = Astro.site ? Astro.url.pathname : Astro.url.pathname.replace(/(.)\/$/, '$1'), type = 'website', jsonld } = Astro.props;
+const origin = Astro.site ? Astro.site.origin : '__ORIGIN__';
+const url = origin + path;
+---
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#fcfcfb" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#141517" media="(prefers-color-scheme: dark)" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<meta property="og:site_name" content="Sametra" />
+<meta property="og:image" content={origin + '/og.png'} />
+<meta property="og:image:type" content="image/png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="Sametra: every mind on Earth, working on the same problems." />
+<meta name="twitter:card" content="summary_large_image" />
+<Fragment set:html="<!--page-->" />
+<title>{title}</title>
+<meta name="description" content={description} />
+<link rel="canonical" href={url} />
+<meta property="og:type" content={type} />
+<meta property="og:title" content={title} />
+<meta property="og:description" content={description} />
+<meta property="og:url" content={url} />
+{jsonld && <script is:inline type="application/ld+json" set:html={JSON.stringify(jsonld).replaceAll('__O__', origin).replaceAll('<', '\\u003c')} />}
+<Fragment set:html="<!--/page-->" />
+{Astro.site && <link rel="sitemap" href="/sitemap-index.xml" />}
+<script is:inline set:html={THEME_BOOT} />

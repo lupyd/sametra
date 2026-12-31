@@ -67,7 +67,9 @@ async fn spa_routes_and_assets() {
         );
     }
 
-    // client-side routes deep-link to the same document
+    // client-side routes deep-link to the app, which draws them (what a page says
+    // about itself depends on the address: see pages_describe_themselves)
+    let shell = |s: &str| s.split_once("<body").unwrap_or((s, "")).1.replace(' ', "");
     for p in [
         "/c/math",
         "/c/math/reputation",
@@ -78,7 +80,11 @@ async fn spa_routes_and_assets() {
         "/index.html",
     ] {
         let r = n.get(p).await;
-        assert_eq!((r.status, r.text()), (200, html.clone()), "{p}");
+        assert_eq!(r.status, 200, "{p}");
+        assert!(
+            shell(&r.text()).contains("astro-island") == shell(&html).contains("astro-island"),
+            "{p}"
+        );
     }
     // missing files are real 404s, not the app
     assert_eq!(n.get("/missing.js").await.status, 404);
@@ -451,5 +457,112 @@ async fn docs_are_static_pages_with_working_links() {
         );
     }
     // unknown docs paths fall back to the app, which shows its own not-found view
-    assert_eq!(n.get("/docs/nope").await.text(), app);
+    assert_eq!(
+        n.get("/docs/nope").await.text(),
+        n.get("/nope").await.text()
+    );
+}
+
+/// What crawlers and link previews read: no script runs for them, so the node
+/// writes the topic or person into the page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pages_describe_themselves() {
+    let n = spawn(|_| {}).await;
+    // (not the front page, whose list of topics is kept for a minute)
+    if n.get("/about").await.header("etag").is_none() {
+        return; // the web app isn't built
+    }
+    let hostile = r#""><script>alert(1)</script> __ORIGIN__"#;
+    n.call::<_, pb::Ack>(
+        "set_profile",
+        &pb::Profile {
+            name: "Dr <b>Page</b>".into(),
+            about: "Studies marker X.".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let id = n
+        .call::<_, pb::Ack>(
+            "post",
+            &post("Is marker X predictive?", "We saw it in **40** patients."),
+        )
+        .await
+        .unwrap()
+        .id;
+    let bad = n
+        .call::<_, pb::Ack>("post", &post(hostile, "</script><!--text-->"))
+        .await
+        .unwrap()
+        .id;
+    let as_site = async |path: &str| {
+        n.raw(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: sametra.example\r\nX-Forwarded-Proto: https\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .text()
+    };
+    let t = as_site(&format!("/t/{}", hexid(&id))).await;
+    for s in [
+        "<title>Is marker X predictive? · Sametra</title>",
+        r#"<meta property="og:title" content="Is marker X predictive?">"#,
+        r#"<meta property="og:description" content="We saw it in 40 patients.">"#,
+        r#"content="https://sametra.example/og.png""#,
+        r#"<meta name="twitter:card" content="summary_large_image">"#,
+        "DiscussionForumPosting",
+        "Dr &lt;b&gt;Page&lt;/b&gt;",
+        "<noscript><article>",
+    ] {
+        assert!(t.contains(s), "missing {s}");
+    }
+    assert!(t.contains(&format!(
+        r#"<link rel="canonical" href="https://sametra.example/t/{}">"#,
+        hexid(&id)
+    )));
+    assert_eq!(t.matches("<title>").count(), 1);
+    assert_eq!(t.matches(r#"name="description""#).count(), 1);
+    assert!(!t.contains("__ORIGIN__") && !t.contains("noindex"));
+
+    // what people write stays text, wherever it lands
+    let b = as_site(&format!("/t/{}", hexid(&bad))).await;
+    assert!(!b.contains("<script>alert") && b.contains("&lt;script&gt;alert(1)"));
+
+    let home = as_site("/").await;
+    assert!(home.contains("Is marker X predictive?</a>") && !home.contains("noindex"));
+    let who = as_site(&format!("/u/{}", n.node.keys.pubkey.hex())).await;
+    assert!(who.contains(r#"<meta property="og:description" content="Studies marker X.">"#));
+    // your own pages and unknown addresses stay out of search results
+    for p in ["/me", "/inbox", "/search", "/nope", "/t/abc", "/u/npub1x"] {
+        assert!(as_site(p).await.contains("noindex"), "{p}");
+    }
+
+    assert!(
+        as_site("/robots.txt")
+            .await
+            .contains("Sitemap: https://sametra.example/sitemap.xml")
+    );
+    let map = as_site("/sitemap.xml").await;
+    for s in ["/</loc>", "/about</loc>", "/docs/start</loc>"] {
+        assert!(
+            map.contains(&format!("<loc>https://sametra.example{s}")),
+            "{s}"
+        );
+    }
+    assert!(map.contains(&format!("/t/{}</loc><lastmod>20", hexid(&id))));
+
+    let img = n.get("/og.png").await;
+    assert_eq!(
+        (img.status, img.header("content-type")),
+        (200, Some("image/png"))
+    );
+    // a Host that isn't an address is not repeated
+    let odd = n
+        .raw(b"GET / HTTP/1.1\r\nHost: \"><script>x\r\n\r\n")
+        .await
+        .text();
+    assert!(!odd.contains("<script>x"));
 }

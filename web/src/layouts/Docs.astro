@@ -1,7 +1,7 @@
 ---
 // Static documentation pages: no JavaScript, same look as the app.
 import '../styles/global.css';
-import { THEME_BOOT } from '../lib/theme.js';
+import Head from '../components/Head.astro';
 import SiteHeader from '../components/SiteHeader.astro';
 import '../styles/docs.css';
 
@@ -39,15 +39,7 @@ const next = flat[i + 1];
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <meta name="description" content={frontmatter.description} />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    {Astro.site && <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />}
-    {Astro.site && <link rel="sitemap" href="/sitemap-index.xml" />}
-    <title>{frontmatter.title} · Sametra docs</title>
-    <script is:inline set:html={THEME_BOOT} />
+    <Head title={`${frontmatter.title} · Sametra docs`} description={frontmatter.description} type="article" />
   </head>
   <body class="docs">
     <SiteHeader here="docs" />

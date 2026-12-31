@@ -38,11 +38,9 @@ target() {
     arm64 | aarch64) arch=aarch64 ;;
     *) return 1 ;;
   esac
-  case "$os" in
-    Linux) echo "$arch-unknown-linux-$(libc)" ;;
-    Darwin) echo "$arch-apple-darwin" ;;
-    *) return 1 ;;
-  esac
+  # release builds are for Linux; elsewhere, build from source
+  [ "$os" = Linux ] || return 1
+  echo "$arch-unknown-linux-$(libc)"
 }
 
 fetch() {
@@ -89,7 +87,7 @@ install_release() {
 
 install_source() {
   command -v cargo >/dev/null 2>&1 ||
-    die "no release build for this machine, and no cargo to build one: install Rust from https://rustup.rs and run this again"
+    die "no release build for this machine, and no cargo to build one: install Rust from https://rustup.rs and run this again, or use Docker (ghcr.io/lupyd/sametra)"
   say "building from source with cargo (a few minutes)"
   root=$(mktemp -d)
   # from crates.io, else straight from the repository
