@@ -146,3 +146,31 @@ async fn a_restarted_node_finds_the_network_without_the_first_node() {
         "it dialed the node it remembered"
     );
 }
+
+/// Whoever joins first hears about those who come later, and soon: its first
+/// question came too early for an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_joined_first_hears_about_later_ones() {
+    let hub = spawn(public).await;
+    let join = hub.host();
+    let first = spawn(|c| {
+        c.outbound_only = true;
+        c.peers = vec![join.clone()];
+    })
+    .await;
+    assert!(eventually(T, || first.node.peer_count() == 1).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let t = std::time::Instant::now();
+    let later = spawn(|c| {
+        public(c);
+        c.peers = vec![join.clone()];
+    })
+    .await;
+    let ok = eventually(Duration::from_secs(40), || knows(&first, &later)).await;
+    eprintln!("took {:?}", t.elapsed());
+    assert!(
+        ok && t.elapsed() < Duration::from_secs(25),
+        "{:?}",
+        t.elapsed()
+    );
+}

@@ -90,6 +90,8 @@ const SUGGEST: usize = 16;
 /// fewer than `FEW` connections it made asks at every turn of anti-entropy.
 const ASK_AGAIN: u64 = 600;
 const FEW: usize = 3;
+/// Ticks (5 s) after the start during which such a node asks at each.
+const EAGER: u64 = 36;
 /// Addresses in the book before suggestions are no longer added.
 const MAX_BOOK: usize = 1000;
 /// A public node's address is checked this often (seconds).
@@ -373,8 +375,10 @@ fn bare(a: &Multiaddr) -> Multiaddr {
         .filter(|p| !matches!(p, Protocol::P2p(_)))
         .collect()
 }
+/// Through a relay (where a relayed peer dialed us, its address is its id alone)?
 fn is_relayed(a: &Multiaddr) -> bool {
     a.iter().any(|p| matches!(p, Protocol::P2pCircuit))
+        || matches!(a.iter().next(), None | Some(Protocol::P2p(_)))
 }
 
 /// Wait before retrying an address that failed `fails` times in a row: 4 s,
@@ -819,6 +823,13 @@ async fn run(
                     Cmd::Learn(from, addrs) => {
                         let mut new = 0;
                         for a in addrs {
+                            // one we are connected to, but only through a relay: try it directly
+                            if let Some(Protocol::P2p(p)) = a.iter().last()
+                                && p2p.state.lock().peers.get(&p).is_some_and(|i| is_relayed(&i.addr))
+                                && !checks.contains_key(&p)
+                            {
+                                checks.insert(p, Check { addrs: vec![bare(&a)], next: 0, fails: 0 });
+                            }
                             if book.len() < MAX_BOOK && !book.contains_key(&a) {
                                 book.insert(a, Entry::default());
                                 new += 1;
@@ -826,6 +837,10 @@ async fn run(
                         }
                         if new > 0 {
                             tracing::info!(%from, new, "a peer suggested nodes to connect to");
+                            if let Some(n) = node.upgrade() {
+                                let outbound = p2p.state.lock().peers.values().filter(|p| p.outbound).count();
+                                fill(&mut swarm, &mut book, &mut dialing, &n.history, p2p.peer_id, n.cfg.max_peers.saturating_sub(outbound));
+                            }
                         }
                     }
                     Cmd::Publish(topics, data) => {
@@ -893,8 +908,15 @@ async fn run(
                                 (c.fails, c.next) = (0, now() + CHECK);
                                 tracing::debug!(peer = %p, addr = %a, "a public node: reached at its address");
                             }
-                            if num_established.get() > 1 {
-                                swarm.close_connection(connection_id);
+                            // one connection is enough, unless the other is through a
+                            // relay: then this is the better one
+                            if let Some(i) = p2p.state.lock().peers.get_mut(&p) {
+                                if is_relayed(&i.addr) {
+                                    tracing::info!(peer = %p, %addr, "connected directly, no longer through a relay");
+                                    (i.addr, i.outbound) = (addr.clone(), true);
+                                } else {
+                                    swarm.close_connection(connection_id);
+                                }
                             }
                         }
                         let was_alone = std::mem::take(&mut p2p.state.lock().alone_since);
@@ -1194,6 +1216,16 @@ async fn run(
                         tokio::spawn(async move { catch_up(&n, &p, peer).await });
                     }
                 }
+                // soon after start, with few connections: ask again at every tick, as
+                // nodes that joined around the same time become known one by one
+                // (later, every catch-up asks)
+                if ticks < EAGER && outbound < FEW {
+                    let peers: Vec<PeerId> = p2p.state.lock().peers.keys().copied().collect();
+                    if let Some(peer) = peers.get(ticks as usize % peers.len().max(1)).copied() {
+                        let (n, p) = (n.clone(), p2p.clone());
+                        tokio::spawn(async move { ask_for_peers(&n, &p, peer).await });
+                    }
+                }
                 // every minute (and soon after start): announce the anchors we hold posts under
                 if ticks % 12 == 1 {
                     let (n, p) = (n.clone(), p2p.clone());
@@ -1261,7 +1293,8 @@ async fn ask_for_peers(node: &Node, p2p: &P2p, peer: PeerId) {
                     && !is_relayed(a)
                     && worth_dialing(a, &via)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        tracing::debug!(from = %peer, suggested = r.peers.len(), usable = good.len(), "asked whom to connect to");
         let _ = p2p.cmd.send(Cmd::Learn(peer, good));
     }
 }
