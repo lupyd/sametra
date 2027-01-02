@@ -3749,7 +3749,7 @@ dependencies = [
 
 [[package]]
 name = "sametra"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "futures-util",
  "getrandom 0.2.17",
@@ -3785,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "sametra-mcp"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "hyper",
  "hyper-util",
@@ -3803,7 +3803,7 @@ dependencies = [
 
 [[package]]
 name = "sametra-proto"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "getrandom 0.2.17",
  "hex",
@@ -3817,7 +3817,7 @@ dependencies = [
 
 [[package]]
 name = "sametra-transport"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "rustls",
  "sametra-proto",
