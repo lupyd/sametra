@@ -101,6 +101,8 @@ message PeerRequest {
   // a search: also search by meaning, if the peer has an embeddings service
   // (it embeds the query itself; vectors never travel)
   bool semantic = 5;
+  // suggest nodes to connect to; no filters (feature "peers/1")
+  bool peers = 6;
 }
 message PeerResponse {
   repeated Event events = 1;
@@ -110,6 +112,23 @@ message PeerResponse {
   // /docs/compatibility): a node uses a feature with a peer only once the peer
   // has listed it. Every answer carries it.
   repeated string features = 4;
+  // suggested nodes: multiaddrs ending in /p2p/<id>, each reached by the answering
+  // node itself, mostly the most reliable and a few new ones
+  repeated string peers = 5;
+}
+
+// What a node has seen of another public node, by dialing it itself (kept in
+// NodeState and shown by the `peers` call; never sent to other nodes).
+message PeerRecord {
+  string peer = 1;
+  string addr = 2;          // where it was reached
+  uint64 first_seen = 3;
+  uint64 last_seen = 4;
+  uint64 uptime = 5;        // seconds it was known to be up
+  uint32 reached = 6;       // checks of its address that succeeded
+  uint32 failed = 7;        // and that failed
+  uint32 failing = 8;       // failures since the last success
+  double reliability = 9;   // 0 to 1, worked out from the above when read
 }
 
 // Post embeddings this node computed (DATA/vectors.pb; never sent on the network).
@@ -123,6 +142,7 @@ message NodeState {
   repeated bytes pins = 3;
   repeated Popularity popularity = 4;
   uint64 notifications_read = 5;   // notifications up to this time have been seen
+  repeated PeerRecord history = 6; // public nodes this node has reached
 }
 
 // Local, decaying usage counter of an event (views, fetches, search hits).
@@ -349,7 +369,10 @@ message Peer {
   repeated string features = 4;   // what it said it supports (empty until it has answered)
   string agent = 5;               // its software and version, e.g. sametra/0.1.0
 }
-message PeersResponse { repeated Peer peers = 1; }
+message PeersResponse {
+  repeated Peer peers = 1;         // connected now
+  repeated PeerRecord history = 2; // public nodes this node has reached, the most reliable first
+}
 
 message MemoryEntry { string key = 1; string value = 2; }
 message MemoryGetRequest { string key = 1; }                // empty = all

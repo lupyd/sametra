@@ -533,6 +533,31 @@ fn bootstrap_peer_and_gossip_between_processes() {
     assert_eq!(peers["peers"][0]["outbound"], true);
 }
 
+/// A node stopped soon after joining still knows, when it starts again, the public
+/// nodes it reached: its state is saved on the way out, not only once a minute.
+#[test]
+fn a_stopped_node_remembers_the_nodes_it_reached() {
+    let (a, b) = (tempdir("hist-a"), tempdir("hist-b"));
+    let port = free_port();
+    let public = format!("127.0.0.1:{port}");
+    let (_a, pa) = run_node(&a.0, port, &["--public", &public]);
+    let peer = format!("127.0.0.1:{pa}");
+    let known = |p: u16| {
+        let r = call(&b.0, p, "peers", json!({})).unwrap();
+        r["history"].as_array().map_or(0, |h| h.len())
+    };
+    let (pb, p) = run_node(&b.0, free_port(), &["--peer", &peer, "--outbound-only"]);
+    assert!(wait(Duration::from_secs(25), || known(p) == 1), "reached");
+    pb.interrupt();
+    let (_b, p) = run_node(&b.0, free_port(), &["--outbound-only"]);
+    assert_eq!(known(p), 1, "remembered");
+    let connected = || {
+        let r = call(&b.0, p, "info", json!({})).unwrap();
+        r["peers"].as_u64() == Some(1)
+    };
+    assert!(wait(Duration::from_secs(25), connected), "and dialed again");
+}
+
 #[cfg(feature = "tls")]
 #[test]
 fn tls_node_and_https_calls() {

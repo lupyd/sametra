@@ -209,6 +209,8 @@ pub struct Node {
     pub clients: Mutex<HashMap<u64, Client>>,
     /// peer addresses to try on the next start (all but those that kept failing)
     saved_peers: Mutex<Vec<String>>,
+    /// public nodes this one has reached, and how reliable they were
+    pub history: Mutex<crate::history::History>,
     /// the libp2p swarm (absent outside a tokio runtime, e.g. in unit tests)
     pub p2p: std::sync::OnceLock<Arc<crate::p2p::P2p>>,
     seen: Mutex<HashMap<Id, u64>>, // recent ephemeral ids
@@ -318,6 +320,7 @@ impl Node {
             .collect();
         following.extend(cfg.follow.iter().copied());
         let saved_peers = state.peers;
+        let history = crate::history::History::load(&state.history);
         let memory = std::fs::read(cfg.data.join("memory.pb"))
             .ok()
             .and_then(|b| pb::decode::<pb::MemoryResponse>(&b).ok())
@@ -332,6 +335,7 @@ impl Node {
             following: Mutex::new(following),
             clients: Mutex::new(HashMap::new()),
             saved_peers: Mutex::new(saved_peers),
+            history: Mutex::new(history),
             p2p: std::sync::OnceLock::new(),
             seen: Mutex::new(HashMap::new()),
             model_cache: Mutex::new(None),
@@ -404,6 +408,7 @@ impl Node {
             pins,
             popularity,
             notifications_read: self.notifications_read.load(Ordering::Relaxed),
+            history: self.history.lock().export(now()),
         };
         write_atomic(&self.cfg.data.join("state.pb"), &pb::encode(&st));
     }

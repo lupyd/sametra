@@ -9,6 +9,10 @@
 //!   with QUIC for a `host:port` that does not answer.
 //! - **Discovery**: Kademlia (`/sametra/kad/1.0.0`) over the peers we know, fed
 //!   by identify; the node keeps dialing until it has `max_peers` connections.
+//!   Every node also keeps a history of the public nodes it has reached itself
+//!   ([`crate::history`]): it checks the address of each once an hour, dials the
+//!   reliable ones first, and suggests them to peers that ask (`PeerRequest.peers`,
+//!   feature `peers/1`), as this node asks its peers while it wants more.
 //! - **Reconnection**: an address book of where peers were reached (`--peer`
 //!   addresses, saved ones, and those peers announce), each retried with
 //!   exponential backoff: up to 5 minutes for `--peer` addresses, which are never
@@ -31,6 +35,7 @@
 //! light clients; nodes do not use it to talk to each other (`/p2p` is separate).
 
 use crate::event::*;
+use crate::history::{History, is_global};
 use crate::node::{Node, ORIGIN_P2P, ORIGIN_SYNC};
 use crate::pb;
 use crate::store::Ev;
@@ -39,7 +44,10 @@ use libp2p::futures::{AsyncReadExt, AsyncWriteExt, StreamExt};
 use libp2p::gossipsub::{self, IdentTopic, MessageAcceptance, MessageId};
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
 use libp2p::swarm::behaviour::toggle::Toggle;
-use libp2p::swarm::{NetworkBehaviour, SwarmEvent, dial_opts::DialOpts};
+use libp2p::swarm::{
+    NetworkBehaviour, SwarmEvent,
+    dial_opts::{DialOpts, PeerCondition},
+};
 pub use libp2p::{Multiaddr, PeerId};
 use libp2p::{
     StreamProtocol, dcutr, identify, identity, kad, multiaddr::Protocol, noise, ping, relay, yamux,
@@ -73,7 +81,21 @@ fn neg_id(id: &Id) -> negentropy::Id {
 /// What this node supports beyond the protocol 1 baseline, told to every peer it
 /// answers (`PeerResponse.features`). Add a name here when adding a feature that
 /// changes what a request means; use it only with peers that list it.
-pub const FEATURES: &[&str] = &["base/1"];
+pub const FEATURES: &[&str] = &["base/1", PEERS];
+/// Suggests peers (`PeerRequest.peers`).
+const PEERS: &str = "peers/1";
+/// Peers suggested in one answer, and taken from one.
+const SUGGEST: usize = 16;
+/// Ask the same peer for suggestions at most this often (seconds); a node with
+/// fewer than `FEW` connections it made asks at every turn of anti-entropy.
+const ASK_AGAIN: u64 = 600;
+const FEW: usize = 3;
+/// Ticks (5 s) after the start during which such a node asks at each.
+const EAGER: u64 = 36;
+/// Addresses in the book before suggestions are no longer added.
+const MAX_BOOK: usize = 1000;
+/// A public node's address is checked this often (seconds).
+const CHECK: u64 = 3600;
 
 /// Relays a node without a public address keeps a slot on.
 const RELAYS: usize = 2;
@@ -278,6 +300,8 @@ pub struct State {
     pub retry_at: u64,
     /// why the last connection attempt failed
     pub dial_error: String,
+    /// when each peer was last asked for suggestions
+    asked: HashMap<PeerId, u64>,
 }
 
 /// The network side of `info`.
@@ -308,6 +332,55 @@ fn attempt(a: &Multiaddr, fails: u32) -> Multiaddr {
         .unwrap_or_else(|| a.clone())
 }
 
+/// The public addresses of a node, to check that it can be reached there.
+struct Check {
+    addrs: Vec<Multiaddr>,
+    next: u64,
+    fails: u32,
+}
+
+/// Dial one public node whose check is due, on a connection of its own (from a new
+/// port, so a hole our connection made in its NAT does not help it answer).
+fn check(
+    swarm: &mut libp2p::Swarm<Behaviour>,
+    checks: &mut HashMap<PeerId, Check>,
+    checking: &mut HashMap<libp2p::swarm::ConnectionId, PeerId>,
+) {
+    let t = now();
+    let due = checks
+        .iter_mut()
+        .filter(|(_, c)| c.next <= t)
+        .min_by_key(|(_, c)| c.next);
+    let Some((p, c)) = due else { return };
+    // not again until this one has had its chance
+    c.next = t + 60;
+    let both = c
+        .addrs
+        .iter()
+        .flat_map(|a| [Some(a.clone()), ws::fallback(a)]);
+    let opts = DialOpts::peer_id(*p)
+        .condition(PeerCondition::Always)
+        .addresses(both.flatten().collect())
+        .allocate_new_port()
+        .build();
+    checking.insert(opts.connection_id(), *p);
+    if let Err(e) = swarm.dial(opts) {
+        tracing::debug!(peer = %p, error = %e, "check failed");
+    }
+}
+
+/// An address without its `/p2p/<id>` ending.
+fn bare(a: &Multiaddr) -> Multiaddr {
+    a.iter()
+        .filter(|p| !matches!(p, Protocol::P2p(_)))
+        .collect()
+}
+/// Through a relay (where a relayed peer dialed us, its address is its id alone)?
+fn is_relayed(a: &Multiaddr) -> bool {
+    a.iter().any(|p| matches!(p, Protocol::P2pCircuit))
+        || matches!(a.iter().next(), None | Some(Protocol::P2p(_)))
+}
+
 /// Wait before retrying an address that failed `fails` times in a row: 4 s,
 /// doubling, at most a minute while alone, else 5 minutes for `--peer`
 /// addresses and an hour for the rest.
@@ -325,30 +398,18 @@ fn backoff(fails: u32, configured: bool, alone: bool) -> u64 {
 /// Addresses worth remembering from those a peer announces: public ones, or any
 /// when we reached that peer on a private network ourselves (a LAN, tests).
 fn worth_dialing(addr: &Multiaddr, via: &Multiaddr) -> bool {
-    let global = |a: &Multiaddr| {
-        a.iter().all(|p| match p {
-            Protocol::Ip4(ip) => {
-                !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified())
-            }
-            Protocol::Ip6(ip) => {
-                !(ip.is_loopback()
-                    || ip.is_unspecified()
-                    || (ip.segments()[0] & 0xfe00) == 0xfc00
-                    || (ip.segments()[0] & 0xffc0) == 0xfe80)
-            }
-            _ => true,
-        })
-    };
     let unspecified = addr.iter().any(|p| {
         matches!(p, Protocol::Ip4(ip) if ip.is_unspecified())
             || matches!(p, Protocol::Ip6(ip) if ip.is_unspecified())
     });
     // over WebSocket, `via` may be a proxy in front of us: it says nothing about the peer
-    !unspecified && (global(addr) || !(global(via) || ws::is_ws(via)))
+    !unspecified && (is_global(addr) || !(is_global(via) || ws::is_ws(via)))
 }
 
 enum Cmd {
     Dial(Multiaddr),
+    /// addresses a peer suggested
+    Learn(PeerId, Vec<Multiaddr>),
     Publish(Vec<String>, Vec<u8>),
     Subscribe(String),
     Unsubscribe(String),
@@ -459,6 +520,7 @@ fn fill(
     swarm: &mut libp2p::Swarm<Behaviour>,
     book: &mut HashMap<Multiaddr, Entry>,
     dialing: &mut HashMap<libp2p::swarm::ConnectionId, Multiaddr>,
+    history: &Mutex<History>,
     me: PeerId,
     mut want: usize,
 ) -> usize {
@@ -470,8 +532,22 @@ fn fill(
             && !matches!(a.iter().last(), Some(Protocol::P2p(p)) if connected.contains(&p) || p == me))
         .map(|(a, e)| (a.clone(), *e))
         .collect();
-    // the operator's addresses first, then those that failed least
-    due.sort_by_key(|(_, e)| (!e.configured, e.fails));
+    // the operator's addresses first, then those that failed least, and of these
+    // the nodes that were the most reliable
+    {
+        let h = history.lock();
+        let rank = |a: &Multiaddr, e: &Entry| {
+            let id = e.peer.or_else(|| match a.iter().last() {
+                Some(Protocol::P2p(p)) => Some(p),
+                _ => None,
+            });
+            id.map_or(0.0, |p| h.reliability(&p, t))
+        };
+        due.sort_by_cached_key(|(a, e)| {
+            let r = (rank(a, e) * 1e6) as u32;
+            (!e.configured, e.fails, std::cmp::Reverse(r))
+        });
+    }
     let mut started = 0;
     for (a, e) in due.into_iter().take(want) {
         let opts = DialOpts::unknown_peer_id()
@@ -663,6 +739,9 @@ async fn run(
     // relays holding a slot for us: peer -> the listener on its circuit address
     let mut relays: HashMap<PeerId, libp2p::core::transport::ListenerId> = HashMap::new();
     let mut ticks = 0u64;
+    // public nodes whose addresses this node checks, for its history
+    let mut checks: HashMap<PeerId, Check> = HashMap::new();
+    let mut checking: HashMap<libp2p::swarm::ConnectionId, PeerId> = HashMap::new();
     if let Some(n) = node.upgrade() {
         let configured: Vec<&String> = n.cfg.peers.iter().collect();
         // this node's own address is no peer: the first node of a network (the
@@ -681,6 +760,21 @@ async fn run(
                     book.entry(m).or_default().configured |= configured.contains(&a);
                 }
                 Err(e) => tracing::warn!(peer = %a, error = %e, "skipping peer address"),
+            }
+        }
+        for (p, r) in n.history.lock().iter() {
+            let a = r.addr.clone();
+            checks.insert(
+                *p,
+                Check {
+                    addrs: vec![a.clone()],
+                    next: r.last + CHECK,
+                    fails: 0,
+                },
+            );
+            if r.streak < 8 {
+                book.entry(a.with_p2p(*p).unwrap_or_else(|a| a))
+                    .or_default();
             }
         }
         if book.is_empty() {
@@ -724,6 +818,29 @@ async fn run(
                         dialing.insert(id, a.clone());
                         if let Err(e) = swarm.dial(opts) {
                             tracing::debug!(addr = %a, error = %e, "dial failed");
+                        }
+                    }
+                    Cmd::Learn(from, addrs) => {
+                        let mut new = 0;
+                        for a in addrs {
+                            // one we are connected to, but only through a relay: try it directly
+                            if let Some(Protocol::P2p(p)) = a.iter().last()
+                                && p2p.state.lock().peers.get(&p).is_some_and(|i| is_relayed(&i.addr))
+                                && !checks.contains_key(&p)
+                            {
+                                checks.insert(p, Check { addrs: vec![bare(&a)], next: 0, fails: 0 });
+                            }
+                            if book.len() < MAX_BOOK && !book.contains_key(&a) {
+                                book.insert(a, Entry::default());
+                                new += 1;
+                            }
+                        }
+                        if new > 0 {
+                            tracing::info!(%from, new, "a peer suggested nodes to connect to");
+                            if let Some(n) = node.upgrade() {
+                                let outbound = p2p.state.lock().peers.values().filter(|p| p.outbound).count();
+                                fill(&mut swarm, &mut book, &mut dialing, &n.history, p2p.peer_id, n.cfg.max_peers.saturating_sub(outbound));
+                            }
                         }
                     }
                     Cmd::Publish(topics, data) => {
@@ -780,6 +897,28 @@ async fn run(
                             let e = book.entry(a).or_default();
                             (e.fails, e.next, e.peer) = (0, 0, Some(peer_id));
                         }
+                        if let Some(p) = checking.remove(&connection_id)
+                            && let Some(c) = checks.get_mut(&p)
+                        {
+                            // the address as it was announced, whichever way got through
+                            let got = bare(&addr);
+                            let at = c.addrs.iter().find(|a| **a == got || ws::fallback(a).is_some_and(|f| bare(&f) == got));
+                            if let Some(a) = at {
+                                n.history.lock().reached(p, a.clone(), now());
+                                (c.fails, c.next) = (0, now() + CHECK);
+                                tracing::debug!(peer = %p, addr = %a, "a public node: reached at its address");
+                            }
+                            // one connection is enough, unless the other is through a
+                            // relay: then this is the better one
+                            if let Some(i) = p2p.state.lock().peers.get_mut(&p) {
+                                if is_relayed(&i.addr) {
+                                    tracing::info!(peer = %p, %addr, "connected directly, no longer through a relay");
+                                    (i.addr, i.outbound) = (addr.clone(), true);
+                                } else {
+                                    swarm.close_connection(connection_id);
+                                }
+                            }
+                        }
                         let was_alone = std::mem::take(&mut p2p.state.lock().alone_since);
                         if was_alone > 0 {
                             // back on the network: rejoin the DHT and announce what we hold
@@ -826,7 +965,7 @@ async fn run(
                             for e in book.values_mut() {
                                 (e.fails, e.next) = (0, 0);
                             }
-                            fill(&mut swarm, &mut book, &mut dialing, p2p.peer_id, n.cfg.max_peers);
+                            fill(&mut swarm, &mut book, &mut dialing, &n.history, p2p.peer_id, n.cfg.max_peers);
                             report(&book, &dialing, &p2p);
                         }
                     }
@@ -838,6 +977,23 @@ async fn run(
                                 tracing::info!(addr = %a, "that address is this node itself; not dialing it again");
                                 book.remove(&a);
                                 report(&book, &dialing, &p2p);
+                            }
+                            continue;
+                        }
+                        if let Some(p) = checking.remove(&connection_id) {
+                            // with no peers at all, the trouble is likely on our side
+                            let alone = p2p.state.lock().alone_since > 0;
+                            if let Some(c) = checks.get_mut(&p) {
+                                if !alone {
+                                    c.fails += 1;
+                                    n.history.lock().failed(&p);
+                                }
+                                c.next = now() + (300u64 << c.fails.min(4)).min(CHECK);
+                                tracing::debug!(peer = %p, %error, fails = c.fails, "not reached at its address");
+                                // one that never answered is not worth checking for long
+                                if c.fails >= 8 && n.history.lock().get(&p).is_none() {
+                                    checks.remove(&p);
+                                }
                             }
                             continue;
                         }
@@ -888,6 +1044,19 @@ async fn run(
                             // a peer that serves the DHT: remember where it can be dialed,
                             // so it can be found again if we lose touch
                             let via = p2p.state.lock().peers.get(&peer_id).map(|p| p.addr.clone());
+                            // and check that it is a public node, for the history
+                            let direct: Vec<Multiaddr> = info.listen_addrs.iter()
+                                .filter(|a| !is_relayed(a) && via.as_ref().is_some_and(|v| worth_dialing(a, v)))
+                                .map(bare)
+                                .take(4)
+                                .collect();
+                            if !direct.is_empty() && (checks.contains_key(&peer_id) || checks.len() < MAX_BOOK) {
+                                let c = checks.entry(peer_id).or_insert(Check { addrs: vec![], next: 0, fails: 0 });
+                                if c.addrs.iter().any(|a| !direct.contains(a)) || c.addrs.is_empty() {
+                                    c.next = 0;
+                                }
+                                c.addrs = direct;
+                            }
                             for a in info.listen_addrs {
                                 if via.as_ref().is_some_and(|v| worth_dialing(&a, v)) {
                                     let full = if matches!(a.iter().last(), Some(Protocol::P2p(_))) { a.clone() } else { a.clone().with(Protocol::P2p(peer_id)) };
@@ -1019,7 +1188,16 @@ async fn run(
                 // then peers Kademlia knows about
                 let outbound = p2p.state.lock().peers.values().filter(|p| p.outbound).count();
                 if outbound < n.cfg.max_peers {
-                    fill(&mut swarm, &mut book, &mut dialing, p2p.peer_id, n.cfg.max_peers - outbound);
+                    fill(&mut swarm, &mut book, &mut dialing, &n.history, p2p.peer_id, n.cfg.max_peers - outbound);
+                }
+                check(&mut swarm, &mut checks, &mut checking);
+                {
+                    let (t, mut h) = (now(), n.history.lock());
+                    for p in swarm.connected_peers() {
+                        h.seen(p, t);
+                    }
+                    // checks follow what the history and the connections still hold
+                    checks.retain(|p, _| h.get(p).is_some() || swarm.is_connected(p));
                 }
                 report(&book, &dialing, &p2p);
                 // refresh the DHT routing table every 30 s
@@ -1038,6 +1216,16 @@ async fn run(
                         tokio::spawn(async move { catch_up(&n, &p, peer).await });
                     }
                 }
+                // soon after start, with few connections: ask again at every tick, as
+                // nodes that joined around the same time become known one by one
+                // (later, every catch-up asks)
+                if ticks < EAGER && outbound < FEW {
+                    let peers: Vec<PeerId> = p2p.state.lock().peers.keys().copied().collect();
+                    if let Some(peer) = peers.get(ticks as usize % peers.len().max(1)).copied() {
+                        let (n, p) = (n.clone(), p2p.clone());
+                        tokio::spawn(async move { ask_for_peers(&n, &p, peer).await });
+                    }
+                }
                 // every minute (and soon after start): announce the anchors we hold posts under
                 if ticks % 12 == 1 {
                     let (n, p) = (n.clone(), p2p.clone());
@@ -1052,7 +1240,7 @@ async fn run(
 
 /// Pull what we missed from a peer that just connected: reconcile everything we
 /// keep (or, on a scoped node, what it follows and needs) and fetch the difference.
-async fn catch_up(node: &Arc<Node>, _p2p: &P2p, peer: PeerId) {
+async fn catch_up(node: &Arc<Node>, p2p: &P2p, peer: PeerId) {
     let filters: Vec<Filter> = node
         .sync_filters(0)
         .into_iter()
@@ -1066,6 +1254,64 @@ async fn catch_up(node: &Arc<Node>, _p2p: &P2p, peer: PeerId) {
         Ok((fetched, they_lack)) => tracing::debug!(peer = %peer, fetched, they_lack, "caught up"),
         Err(e) => tracing::debug!(peer = %peer, error = %e, "catch-up failed"),
     }
+    ask_for_peers(node, p2p, peer).await;
+}
+
+/// While this node wants more connections, ask `peer` whom to connect to (once its
+/// answers have shown that it can tell). They go in the address book: this node
+/// dials them itself before it counts or passes on any.
+async fn ask_for_peers(node: &Node, p2p: &P2p, peer: PeerId) {
+    if !p2p.supports(&peer, PEERS) {
+        return;
+    }
+    let via = {
+        let mut st = p2p.state.lock();
+        let t = now();
+        st.asked.retain(|_, at| *at + ASK_AGAIN > t);
+        let outbound = st.peers.values().filter(|p| p.outbound).count();
+        if outbound >= node.cfg.max_peers || (outbound >= FEW && st.asked.contains_key(&peer)) {
+            return;
+        }
+        let Some(via) = st.peers.get(&peer).map(|p| p.addr.clone()) else {
+            return;
+        };
+        st.asked.insert(peer, t);
+        via
+    };
+    let req = pb::PeerRequest {
+        peers: true,
+        ..Default::default()
+    };
+    if let Ok(r) = p2p.request(peer, req).await {
+        let good = r
+            .peers
+            .iter()
+            .take(SUGGEST)
+            .filter_map(|a| a.parse::<Multiaddr>().ok())
+            .filter(|a| {
+                matches!(a.iter().last(), Some(Protocol::P2p(p)) if p != p2p.peer_id)
+                    && !is_relayed(a)
+                    && worth_dialing(a, &via)
+            })
+            .collect::<Vec<_>>();
+        tracing::debug!(from = %peer, suggested = r.peers.len(), usable = good.len(), "asked whom to connect to");
+        let _ = p2p.cmd.send(Cmd::Learn(peer, good));
+    }
+}
+
+/// The nodes to suggest to `peer`, by this node's own history.
+fn suggest(node: &Node, peer: PeerId) -> Vec<String> {
+    let via = node
+        .p2p
+        .get()
+        .and_then(|p| p.state.lock().peers.get(&peer).map(|i| i.addr.clone()));
+    let Some(via) = via else { return vec![] };
+    node.history
+        .lock()
+        .suggest(SUGGEST, now(), |p, a| *p != peer && worth_dialing(a, &via))
+        .iter()
+        .map(|a| a.to_string())
+        .collect()
 }
 /// Events fetched in one catch-up, at most (the newest first is not guaranteed;
 /// later catch-ups and gossip fill the rest).
@@ -1093,6 +1339,12 @@ fn neg_storage(
 
 /// Answer a peer's request from our store; forward searches that may travel on.
 async fn answer(node: &Arc<Node>, peer: PeerId, r: pb::PeerRequest) -> pb::PeerResponse {
+    if r.peers {
+        return pb::PeerResponse {
+            peers: suggest(node, peer),
+            ..Default::default()
+        };
+    }
     let filters: Vec<Filter> = r.filters.iter().take(16).map(Filter::from_pb).collect();
     if !r.negentropy.is_empty() {
         // one reconciliation round: answer with the next message, no events

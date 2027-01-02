@@ -12,6 +12,7 @@ pub mod body;
 pub mod db;
 pub mod embed;
 pub mod files;
+pub mod history;
 pub mod http;
 pub mod index;
 #[cfg(feature = "ipfs")]

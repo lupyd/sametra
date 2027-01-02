@@ -129,13 +129,18 @@ message PeerRequest {
   string search_id = 3;   // loop guard for forwarded searches
   bytes negentropy = 4;   // one round of set reconciliation over `filters`
   bool semantic = 5;      // a search: also by meaning, if the peer has embeddings
+  bool peers = 6;         // suggest nodes to connect to (feature "peers/1")
 }
 message PeerResponse {
   repeated Event events = 1;
   string error = 2;
   bytes negentropy = 3;   // the answer to a reconciliation round
+  repeated string features = 4; // what the answering node supports
+  repeated string peers = 5;    // suggested nodes: multiaddrs ending in /p2p/<id>
 }
 ```
+
+A request with `peers` set asks whom to connect to, and is sent only to nodes that list the feature `peers/1`. The answer holds at most 16 public nodes, each of which the answering node has reached at that address itself. The asker dials them before it counts on any. See [Reliable peers](/docs/architecture#reliable-peers).
 
 A request with `negentropy` set is one round of [Negentropy](https://github.com/hoytech/negentropy) reconciliation (protocol version 1, as in NIP-77) over the (created_at, id) set of the events matching `filters`. The asker (initiator, frame size limit 256 KiB) sends rounds until it knows which ids it lacks and which the peer lacks, then fetches what it lacks with an `ids` filter, 200 at a time. The answering side keeps no state between rounds.
 
