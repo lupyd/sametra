@@ -650,6 +650,7 @@ fn run(args: &[String]) {
         if let Some(p) = node.p2p.get() {
             p.stop().await;
         }
+        node.save_state();
         node.store.lock().close();
         node.save_vectors();
     });
