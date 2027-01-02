@@ -125,6 +125,16 @@ A node that stores an event new to it publishes it on every other topic the even
 
 The address book is saved with the node's state, minus addresses that failed eight times in a row, so a restarted node reconnects without its bootstrap peer.
 
+### Reliable peers
+
+Every node keeps a history of the public nodes it has met: when it first and last saw each, how long it was up, and how often it answered. The history is saved with the node's state (the 500 most reliable, forgotten after a month of silence), and the `peers` tool shows it.
+
+- **Only what it saw itself.** A node enters the history once this node has dialed the address it announces, from a fresh port, and found that node's key there. The address is checked again every hour. What a peer claims about itself or others never counts.
+- **Reliability** is a number from 0 to 1: the share of checks it answered, times how long it has been up (half the weight after one day), halved for every week of silence. The address book is dialed in this order.
+- **Suggestions.** While a node wants more connections, it asks its peers whom to connect to. The answer is up to 16 nodes that answer now: three in four the most reliable, the rest the newest, so that a new node gets its first connections. At most two come from one network (an IPv4 /16, an IPv6 /32 or a domain), so running many nodes in one place does not fill the list.
+
+No node is special in this. `sametra.lupyd.com` is only the one a new node asks first; after that, every node it has met can answer.
+
 ### When connections drop
 
 Connections drop: a peer restarts, a laptop sleeps, a network changes. The node repairs this on its own:

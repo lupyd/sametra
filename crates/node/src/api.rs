@@ -619,6 +619,7 @@ async fn files(node: &Arc<Node>, r: FilesRequest) -> R<FilesResponse> {
 async fn peers(node: &Arc<Node>, _: Empty) -> R<PeersResponse> {
     Ok(PeersResponse {
         peers: node.peer_list(),
+        history: node.history.lock().export(now()),
     })
 }
 
